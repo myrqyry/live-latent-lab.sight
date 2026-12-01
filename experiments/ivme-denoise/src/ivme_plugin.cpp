@@ -7,5 +7,5 @@ bool obs_module_load(void) {
     obs_register_source(&sight_ivme_denoise_filter_info);
     return true;
 }
-const char* obs_module_name(void) {return "Sight: Camera Denoise (Ivme)";}
+const char* obs_module_name(void) {return "lll.sight Camera Denoise (Ivme)";}
 const char* obs_module_description(void) {return "Native noise removal using Ivme ONNX, asynchronous and local";}

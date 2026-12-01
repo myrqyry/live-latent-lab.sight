@@ -101,7 +101,7 @@ int main(int argc,char**argv){
   auto* absent=obs_data_create();
   obs_data_set_bool(absent,"effect_enabled",true);
   obs_data_set_string(absent,"model_path","/tmp/nonexistent-ivme-denoiser-model.onnx");
-  auto* missing=obs_source_create("sight_ivme_denoise_filter","Ivme missing",absent,nullptr);
+  auto* missing=obs_source_create("lll.sight.ivme_denoise_filter","Ivme missing",absent,nullptr);
   obs_data_release(absent);
   if(!missing)return 9;
   obs_source_filter_add(source,missing);
@@ -121,7 +121,7 @@ int main(int argc,char**argv){
  obs_data_set_double(opts,"blend_strength",1.0);
  // Stop-motion: explicitly retain last successful image across slow inference.
  obs_data_set_bool(opts,"hold_last_output",true);
- auto* filter=obs_source_create("sight_ivme_denoise_filter","Ivme Denoise",opts,nullptr);
+ auto* filter=obs_source_create("lll.sight.ivme_denoise_filter","Ivme Denoise",opts,nullptr);
  obs_data_release(opts);
  if(!filter){std::cerr<<"FILTER_NOT_REGISTERED\n";return 7;}
  obs_source_filter_add(source,filter);

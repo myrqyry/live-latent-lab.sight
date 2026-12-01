@@ -19,7 +19,7 @@
 #include "core/onnx_ivme_denoiser.hpp"
 
 namespace {
-constexpr auto NAME="Sight: Camera Denoise (Ivme)";
+constexpr auto NAME="lll.sight Camera Denoise (Ivme)";
 constexpr auto MODEL="model_path";
 constexpr auto EDGE="capture_edge";
 constexpr auto SIGMA="noise_sigma";
@@ -379,7 +379,7 @@ void render(void* data,gs_effect_t*){
 }
 }
 obs_source_info sight_ivme_denoise_filter_info={
- .id="sight_ivme_denoise_filter",
+ .id="lll.sight.ivme_denoise_filter",
  .type=OBS_SOURCE_TYPE_FILTER,
  .output_flags=OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW,
  .get_name=get_name,.create=create,.destroy=destroy,
