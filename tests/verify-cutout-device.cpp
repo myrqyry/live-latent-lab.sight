@@ -37,11 +37,11 @@ int main(int argc,char**argv){
     v.base_width=v.output_width=64;v.base_height=v.output_height=64;v.output_format=VIDEO_FORMAT_RGBA;
     CHECK(obs_reset_video(&v)==OBS_VIDEO_SUCCESS);
     obs_module_t*m=nullptr;CHECK(obs_open_module(&m,argv[1],argv[2])==MODULE_SUCCESS&&obs_init_module(m));
-    auto*defaults=obs_get_source_defaults("sight_u2net_filter");
+    auto*defaults=obs_get_source_defaults("lll.sight.u2net_filter");
     CHECK(defaults&&obs_data_get_int(defaults,"cutout_device")==0);obs_data_release(defaults);
     auto*d=obs_data_create();obs_data_set_string(d,"model_path",argv[3]);obs_data_set_int(d,"cutout_device",1);
-    auto*a=obs_source_create_private("sight_u2net_filter","explicit CPU",d);
-    auto*b=obs_source_create_private("sight_u2net_filter","independent CPU",d);obs_data_release(d);
+    auto*a=obs_source_create_private("lll.sight.u2net_filter","explicit CPU",d);
+    auto*b=obs_source_create_private("lll.sight.u2net_filter","independent CPU",d);obs_data_release(d);
     CHECK(a&&b);
     auto*p=obs_source_properties(a),*q=obs_source_properties(b);CHECK(p&&q);
     auto*list=obs_properties_get(p,"cutout_device");

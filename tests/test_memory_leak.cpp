@@ -35,7 +35,7 @@ void test_lifecycle() {
     // 3. Create and Destroy object
     // Test: Image Generator Source
     {
-        obs_source_t *source = obs_source_create("ai_image_generator", "Test Source", NULL, NULL);
+        obs_source_t *source = obs_source_create("lll.sight.generator", "Test Source", NULL, NULL);
         if (!source) {
              std::cerr << "Failed to create ai_image_generator source" << std::endl;
              obs_shutdown();

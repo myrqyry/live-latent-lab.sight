@@ -84,7 +84,7 @@ obs_data_t* tracking_settings(obs_data_t* raw,const std::string& mode) {
 }
 obs_source_t* create_tracker(const char* name,obs_data_t* raw,const std::string& mode){
     auto* settings=tracking_settings(raw,mode);
-    auto* result=obs_source_create("sight_unified_tracking_filter",name,settings,nullptr);
+    auto* result=obs_source_create("lll.sight.unified_tracking_filter",name,settings,nullptr);
     obs_data_release(settings);return result;
 }
 // Let CTest exercise square, landscape, portrait and misaligned aspect ratios.
@@ -353,7 +353,7 @@ int main(int argc, char **argv)
 #endif
     const char *selected_filter = std::getenv("SIGHT_SMOKE_EFFECT");
     if (!selected_filter || !*selected_filter)
-        selected_filter = "neural_enhance_filter";
+        selected_filter = "lll.sight.neural_enhance_filter";
     while (obs_enum_filter_types(count++, &name)) {
         std::cout << "registered_filter=" << name << "\n";
         const auto* label = obs_source_get_display_name(name);
@@ -361,70 +361,70 @@ int main(int argc, char **argv)
             std::cerr << "FAIL: filter display namespace: " << name << "\n";
             obs_shutdown();return 1;
         }
-        if (std::strcmp(name, "neural_enhance_filter") == 0)
+        if (std::strcmp(name, "lll.sight.neural_enhance_filter") == 0)
             found_sketch = true;
-        else if (std::strcmp(name, "sight_u2net_filter") == 0)
+        else if (std::strcmp(name, "lll.sight.u2net_filter") == 0)
             found_u2net = true;
-        else if (std::strcmp(name, "sight_depth_filter") == 0)
+        else if (std::strcmp(name, "lll.sight.depth_filter") == 0)
             found_depth = true;
-        else if(std::strcmp(name,"sight_unified_tracking_filter")==0)
+        else if(std::strcmp(name,"lll.sight.unified_tracking_filter")==0)
             found_unified=true;
-        else if (std::strcmp(name,"sight_privacy_v2_filter")==0)
+        else if (std::strcmp(name,"lll.sight.privacy_v2_filter")==0)
             found_privacy=true;
-        else if (std::strcmp(name, "sight_tracking_receiver_filter") == 0)
+        else if (std::strcmp(name, "lll.sight.tracking_receiver_filter") == 0)
             found_receiver = true;
-        else if (std::strcmp(name,"sight_value_router_filter")==0)
+        else if (std::strcmp(name,"lll.sight.value_router_filter")==0)
             found_router = true;
-        else if (std::strcmp(name,"sight_text_obfuscation_filter")==0)
+        else if (std::strcmp(name,"lll.sight.text_obfuscation_filter")==0)
             found_ocr=true;
-        else if(std::strcmp(name,"sight_preprocessors_filter")==0)
+        else if(std::strcmp(name,"lll.sight.preprocessors_filter")==0)
             found_preprocessors=true;
-        else if(std::strcmp(name,"sight_spatial_motion_filter")==0)
+        else if(std::strcmp(name,"lll.sight.spatial_motion_filter")==0)
             found_flow=true;
-        else if(std::strcmp(name,"sight_native_sd_live_filter")==0)
+        else if(std::strcmp(name,"lll.sight.native_sd_live_filter")==0)
             found_native_sd_live=true;
-        else if(std::strcmp(name,"sight_neural_rendering_filter")==0)
+        else if(std::strcmp(name,"lll.sight.neural_rendering_filter")==0)
             found_neural_rendering=true;
         else
             verified_only = false;
     }
-    const char *display_name = obs_source_get_display_name("neural_enhance_filter");
+    const char *display_name = obs_source_get_display_name("lll.sight.neural_enhance_filter");
     if (!display_name || std::string(display_name) !=
             "lll.sight Portrait Sketch (ControlNet Prep)") {
         std::cerr << "FAIL: registered source is mislabelled as anime color style\n";
         obs_shutdown();
         return 1;
     }
-    const char *cutout_name = obs_source_get_display_name("sight_u2net_filter");
+    const char *cutout_name = obs_source_get_display_name("lll.sight.u2net_filter");
     if (!cutout_name || std::string(cutout_name) != "lll.sight Subject Cutout (U2Net)") {
         std::cerr << "FAIL: U2Net filter missing or misnamed\n";
         obs_shutdown();
         return 1;
     }
-    const char *depth_name = obs_source_get_display_name("sight_depth_filter");
+    const char *depth_name = obs_source_get_display_name("lll.sight.depth_filter");
     if (!depth_name || std::string(depth_name) !=
             "lll.sight Depth Camera (Depth Anything)") {
         std::cerr << "FAIL: Depth Camera missing or misnamed\n";
         obs_shutdown();
         return 1;
     }
-    const auto* tracking_name=obs_source_get_display_name("sight_unified_tracking_filter");
+    const auto* tracking_name=obs_source_get_display_name("lll.sight.unified_tracking_filter");
     if(!tracking_name||std::strcmp(tracking_name,"lll.sight Tracking")){
         std::cerr<<"FAIL: consolidated tracker missing\n";obs_shutdown();return 1;
     }
-    const char* receiver_name=obs_source_get_display_name("sight_tracking_receiver_filter");
+    const char* receiver_name=obs_source_get_display_name("lll.sight.tracking_receiver_filter");
     if (!receiver_name || std::strcmp(receiver_name,"lll.sight Tracking Signal Receiver")) {
         std::cerr << "FAIL: tracking signal receiver missing or misnamed\n";
         obs_shutdown();
         return 1;
     }
-    const char* router_name=obs_source_get_display_name("sight_value_router_filter");
+    const char* router_name=obs_source_get_display_name("lll.sight.value_router_filter");
     if(!router_name || std::strcmp(router_name,"lll.sight Value Router (Signals + Waves)")) {
         std::cerr << "FAIL: Value Router is not registered correctly\n";
         obs_shutdown();
         return 1;
     }
-    const auto *privacy_name=obs_source_get_display_name("sight_privacy_v2_filter");
+    const auto *privacy_name=obs_source_get_display_name("lll.sight.privacy_v2_filter");
     if(!privacy_name||std::strcmp(privacy_name,
         "lll.sight Privacy V2 — Conceal All Faces (Experimental)")) {
         std::cerr<<"FAIL: Privacy V2 filter not registered with correct name\n";
@@ -432,7 +432,7 @@ int main(int argc, char **argv)
     }
     {
         const uint32_t privacy_flags =
-            obs_get_source_output_flags("sight_privacy_v2_filter");
+            obs_get_source_output_flags("lll.sight.privacy_v2_filter");
         if ((privacy_flags & OBS_SOURCE_CUSTOM_DRAW) == 0 ||
             (privacy_flags & OBS_SOURCE_VIDEO) == 0) {
             std::cerr<<"FAIL: Privacy V2 does not own its declared draw path (CUSTOM_DRAW)\n";
@@ -445,22 +445,22 @@ int main(int argc, char **argv)
         std::cerr << "FAIL: expected exactly the verified Sight filter set\n";
         obs_shutdown();return 1;
     }
-    const bool tracking_direct=std::strcmp(selected_filter,"sight_unified_tracking_filter")==0;
+    const bool tracking_direct=std::strcmp(selected_filter,"lll.sight.unified_tracking_filter")==0;
     const std::string tracking_mode=std::getenv("SIGHT_SMOKE_TRACK_MODE")?std::getenv("SIGHT_SMOKE_TRACK_MODE"):"face";
     const auto tracking_key=[&](const char* key){return tracking_direct?tracking_mode+"_"+key:std::string(key);};
     const bool holistic_direct=tracking_direct&&tracking_mode=="holistic";
     const bool object_direct=tracking_direct&&tracking_mode=="object";
     const bool signal_receiver =
-        std::strcmp(selected_filter, "sight_tracking_receiver_filter") == 0;
+        std::strcmp(selected_filter, "lll.sight.tracking_receiver_filter") == 0;
     const bool value_router =
-        std::strcmp(selected_filter, "sight_value_router_filter") == 0;
+        std::strcmp(selected_filter, "lll.sight.value_router_filter") == 0;
     const bool router_gate=value_router && std::getenv("SIGHT_SMOKE_ROUTER_GATE");
     const bool tracked_gate=router_gate && std::getenv("SIGHT_SMOKE_ROUTER_SIGNAL");
     bool gate_released_on_loss=false;
     const bool privacy_v2 =
-        std::strcmp(selected_filter,"sight_privacy_v2_filter")==0;
-    const bool text_ocr=std::strcmp(selected_filter,"sight_text_obfuscation_filter")==0;
-    const bool spatial_flow=std::strcmp(selected_filter,"sight_spatial_motion_filter")==0;
+        std::strcmp(selected_filter,"lll.sight.privacy_v2_filter")==0;
+    const bool text_ocr=std::strcmp(selected_filter,"lll.sight.text_obfuscation_filter")==0;
+    const bool spatial_flow=std::strcmp(selected_filter,"lll.sight.spatial_motion_filter")==0;
     if(spatial_flow&&!found_flow){std::cerr<<"FAIL: spatial flow unavailable\n";obs_shutdown();return 1;}
     if(text_ocr&&!found_ocr) {
         std::cerr<<"FAIL: native OCR filter not compiled\n";obs_shutdown();return 1;
@@ -470,7 +470,7 @@ int main(int argc, char **argv)
     // the receiver which intentionally has no model (it never infers).
     auto *unconfigured = obs_get_source_properties(
         (signal_receiver||value_router||privacy_v2||text_ocr||spatial_flow) ?
-            "sight_unified_tracking_filter" : selected_filter);
+            "lll.sight.unified_tracking_filter" : selected_filter);
     const auto *picker = unconfigured ? obs_properties_get(unconfigured, (signal_receiver||value_router||privacy_v2||text_ocr||spatial_flow)?"face_model_path":tracking_key("model_path").c_str()) : nullptr;
     const char *starting_folder = picker ? obs_property_path_default_path(
         const_cast<obs_property_t *>(picker)) : nullptr;
@@ -485,7 +485,7 @@ int main(int argc, char **argv)
         return 1;
     }
     std::cout << "default_model_folder=" << starting_folder << "\n";
-    if (std::strcmp(selected_filter, "neural_enhance_filter") == 0) {
+    if (std::strcmp(selected_filter, "lll.sight.neural_enhance_filter") == 0) {
         if(std::getenv("SIGHT_SMOKE_CUDA_TEXTURE") && !obs_properties_get(unconfigured,"cuda_texture")){
             std::cerr<<"FAIL: missing CUDA texture option\n";obs_properties_destroy(unconfigured);obs_shutdown();return 1;
         }
@@ -697,7 +697,7 @@ int main(int argc, char **argv)
         obs_shutdown();
         return 1;
     }
-    if (std::strcmp(selected_filter, "sight_u2net_filter") == 0) {
+    if (std::strcmp(selected_filter, "lll.sight.u2net_filter") == 0) {
         auto *toggle = configured ? obs_properties_get(configured, "refine_edges") : nullptr;
         auto *current_settings = obs_source_get_settings(filter);
         const bool enabled = obs_data_get_bool(current_settings, "refine_edges");
@@ -842,7 +842,7 @@ int main(int argc, char **argv)
             }
         }
     }
-    if (std::strcmp(selected_filter, "neural_enhance_filter") == 0) {
+    if (std::strcmp(selected_filter, "lll.sight.neural_enhance_filter") == 0) {
         auto *detail_property = obs_properties_get(configured, "detail_size");
         if (!detail_property || obs_property_get_type(detail_property) != OBS_PROPERTY_LIST) {
             std::cerr << "FAIL: sketch detail control missing\n";
@@ -853,7 +853,7 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (std::strcmp(selected_filter, "sight_depth_filter") == 0) {
+    if (std::strcmp(selected_filter, "lll.sight.depth_filter") == 0) {
         for (const char *key : {"inference_edge", "inference_cadence",
                                 "temporal_blend", "reject_stale_depth",
                                 "max_depth_age_seconds", "view_mode", "fog_amount"}) {
@@ -907,7 +907,7 @@ int main(int argc, char **argv)
         obs_shutdown();
         return 1;
     }
-    if(std::strcmp(selected_filter,"sight_depth_filter")==0&&std::getenv("SIGHT_SMOKE_DEPTH_BRIDGE")){
+    if(std::strcmp(selected_filter,"lll.sight.depth_filter")==0&&std::getenv("SIGHT_SMOKE_DEPTH_BRIDGE")){
         auto* settings=obs_data_create();obs_data_set_int(settings,"view_mode",2);
         obs_data_set_int(settings,"temporal_blend",0);
         obs_source_update(filter,settings);obs_data_release(settings);
@@ -968,11 +968,11 @@ int main(int argc, char **argv)
                 std::getenv("SIGHT_SMOKE_HYPERSHADER_DATA"))!=MODULE_SUCCESS||!obs_init_module(mod))return 1;
             settings=obs_data_create();obs_data_set_string(settings,"model_path",std::getenv("SIGHT_SMOKE_DEPTH_COMPOSE"));
             obs_data_set_int(settings,"matte_view",4);
-            auto* matte=obs_source_create("sight_u2net_filter","Depth composition matte",settings,nullptr);
+            auto* matte=obs_source_create("lll.sight.u2net_filter","Depth composition matte",settings,nullptr);
             obs_data_release(settings);
             settings=obs_data_create();obs_data_set_int(settings,"flow_view",0);
             obs_data_set_int(settings,"flow_interval",100);
-            auto* flow=obs_source_create("sight_spatial_motion_filter","Depth composition flow",settings,nullptr);
+            auto* flow=obs_source_create("lll.sight.spatial_motion_filter","Depth composition flow",settings,nullptr);
             obs_data_release(settings);
             settings=obs_data_create();
             obs_data_set_string(settings,"shader_file",std::getenv("SIGHT_SMOKE_DEPTH_PROBE"));
@@ -1175,7 +1175,7 @@ int main(int argc, char **argv)
         smoke_drain_ui();obs_shutdown();
         return !(ready&&range&&metadata&&known&&abi&&disabled&&expired&&recovered&&triple_ok);
     }
-    if (std::strcmp(selected_filter,"sight_u2net_filter")==0 &&
+    if (std::strcmp(selected_filter,"lll.sight.u2net_filter")==0 &&
         std::getenv("SIGHT_SMOKE_COMPOSED_EFFECT")) {
         obs_module_t* module=nullptr;
         if(obs_open_module(&module,std::getenv("SIGHT_SMOKE_HYPERSHADER_MODULE"),
@@ -1183,7 +1183,7 @@ int main(int argc, char **argv)
         auto* settings=obs_data_create();
         obs_data_set_int(settings,"flow_view",0);
         obs_data_set_int(settings,"flow_interval",100);
-        auto* flow=obs_source_create("sight_spatial_motion_filter","Composed spatial motion",settings,nullptr);
+        auto* flow=obs_source_create("lll.sight.spatial_motion_filter","Composed spatial motion",settings,nullptr);
         obs_data_release(settings);
         settings=obs_data_create();
         obs_data_set_string(settings,"shader_file",std::getenv("SIGHT_SMOKE_COMPOSED_EFFECT"));
@@ -1802,7 +1802,7 @@ int main(int argc, char **argv)
         obs_data_set_double(rs,"ocr_input_min",0);obs_data_set_double(rs,"ocr_input_max",20000);
         obs_data_set_string(rs,"target_filter","OCR numeric target");obs_data_set_string(rs,"target_setting","gain");
         obs_data_set_double(rs,"output_min",0);obs_data_set_double(rs,"output_max",100);
-        auto* router=obs_source_create("sight_value_router_filter","OCR value router",rs,nullptr);obs_data_release(rs);
+        auto* router=obs_source_create("lll.sight.value_router_filter","OCR value router",rs,nullptr);obs_data_release(rs);
         if(!router)return 1;
         obs_source_filter_add(source,router);
         obs_source_inc_showing(source);obs_set_output_source(0,source);
@@ -2650,7 +2650,7 @@ int main(int argc, char **argv)
         obs_data_set_double(other_settings,"wave_amplitude",0.);
         obs_data_set_double(other_settings,"output_min",60.);
         obs_data_set_double(other_settings,"output_max",80.);
-        auto* other=obs_source_create("sight_value_router_filter","Contending router",other_settings,nullptr);
+        auto* other=obs_source_create("lll.sight.value_router_filter","Contending router",other_settings,nullptr);
         obs_data_release(other_settings);
         obs_source_filter_add(source,other);
         bool exclusive=true;
@@ -2898,9 +2898,9 @@ int main(int argc, char **argv)
                  <<" enabled="<<(std::getenv("SIGHT_SMOKE_HOLISTIC_OVERLAY")?1:0)
                  <<"\n";
     std::cout << "obs_render_diff=" << diff << "/" << baseline.size() << "\n";
-    if(!expect_passthrough && (std::strcmp(selected_filter,"sight_depth_filter")==0 ||
-        std::strcmp(selected_filter,"sight_u2net_filter")==0 ||
-        std::strcmp(selected_filter,"neural_enhance_filter")==0)){
+    if(!expect_passthrough && (std::strcmp(selected_filter,"lll.sight.depth_filter")==0 ||
+        std::strcmp(selected_filter,"lll.sight.u2net_filter")==0 ||
+        std::strcmp(selected_filter,"lll.sight.neural_enhance_filter")==0)){
         auto* health=obs_source_properties(filter);
         auto* label=health?obs_properties_get(health,"sight_inference_health"):nullptr;
         std::string status=label?obs_property_description(label):"missing";
@@ -2914,7 +2914,7 @@ int main(int argc, char **argv)
             obs_source_release(source);obs_shutdown();return 1;
         }
     }
-    if (std::strcmp(selected_filter, "sight_depth_filter") == 0) {
+    if (std::strcmp(selected_filter, "lll.sight.depth_filter") == 0) {
         uint8_t mn = 255, mx = 0;
         uint64_t channel_difference = 0;
         for (size_t p = 0; p + 3 < current.size(); p += 4) {
@@ -2936,7 +2936,7 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (std::strcmp(selected_filter, "sight_u2net_filter") == 0 &&
+    if (std::strcmp(selected_filter, "lll.sight.u2net_filter") == 0 &&
         std::getenv("SIGHT_SMOKE_MATTE_CONTROLS")) {
         bool valid = true;
         std::vector<uint8_t> preview, raw, final;
@@ -2983,7 +2983,7 @@ int main(int argc, char **argv)
             obs_source_release(source); obs_shutdown(); return 1;
         }
     }
-    if (std::strcmp(selected_filter, "sight_u2net_filter") == 0) {
+    if (std::strcmp(selected_filter, "lll.sight.u2net_filter") == 0) {
         if(std::getenv("SIGHT_SMOKE_CUTOUT_REUSE")){
             int64_t captures=0,completed=0,growths=0,uploads=0,draws=0,reused=0;
             auto stats=[&]{
@@ -3318,7 +3318,7 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if(std::strcmp(selected_filter,"sight_depth_filter")==0&&std::getenv("SIGHT_SMOKE_DEPTH_REUSE")){
+    if(std::strcmp(selected_filter,"lll.sight.depth_filter")==0&&std::getenv("SIGHT_SMOKE_DEPTH_REUSE")){
         int64_t captures=0,completed=0,growths=0,uploads=0,loads=0;
         auto stats=[&]{
             calldata_t d{};bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_buffer_stats_v1",&d);
@@ -3349,7 +3349,7 @@ int main(int argc, char **argv)
             if(!changed){obs_source_filter_remove(source,filter);obs_source_release(filter);obs_source_release(source);obs_shutdown();return 1;}
         }
     }
-    if (std::strcmp(selected_filter, "sight_depth_filter") == 0 &&
+    if (std::strcmp(selected_filter, "lll.sight.depth_filter") == 0 &&
         std::getenv("SIGHT_SMOKE_DEPTH_VERIFY_EXPIRY")) {
         // After real model inference, pause all OBS rendering so capture
         // cannot refresh the map; on the next render, it must fail open.
@@ -3412,7 +3412,7 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (std::strcmp(selected_filter, "sight_depth_filter") == 0 &&
+    if (std::strcmp(selected_filter, "lll.sight.depth_filter") == 0 &&
         std::getenv("SIGHT_SMOKE_DEPTH_VERIFY_RESIZE")) {
         W += 48;
         H += 28;
@@ -3450,7 +3450,7 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (std::strcmp(selected_filter,"sight_u2net_filter")==0 &&
+    if (std::strcmp(selected_filter,"lll.sight.u2net_filter")==0 &&
         std::getenv("SIGHT_SMOKE_SHARED_MATTE")) {
         auto* changed=obs_data_create();
         obs_data_set_int(changed,"matte_view",4);

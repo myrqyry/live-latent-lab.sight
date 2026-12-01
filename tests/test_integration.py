@@ -11,7 +11,7 @@ def test_source_lifecycle():
     print("Testing Source Lifecycle...")
 
     # Create the source
-    source_id = "ai_image_generator"
+    source_id = "lll.sight.generator"
     source_name = "Test Generator"
     source = obs.obs_source_create(source_id, source_name, None, None)
 

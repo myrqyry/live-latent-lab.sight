@@ -128,13 +128,13 @@ int main(int argc, char** argv) {
     size_t index = 0;
     bool registered = false;
     while (obs_enum_input_types(index++, &type)) {
-        if (type && std::strcmp(type, "ai_image_generator") == 0) registered = true;
+        if (type && std::strcmp(type, "lll.sight.generator") == 0) registered = true;
     }
     if (!registered) {
         std::fprintf(stderr, "Native Sight generator is not registered\n");
         obs_shutdown(); return 5;
     }
-    obs_properties_t* props = obs_get_source_properties("ai_image_generator");
+    obs_properties_t* props = obs_get_source_properties("lll.sight.generator");
     if (!props) { obs_shutdown(); return 6; }
     for (const char* key : {"model_path", "diffusion_model_path", "high_noise_diffusion_model_path",
                             "vae_path", "taesd_path", "clip_l_path", "llm_path", "lora_path", "prompt",
@@ -149,7 +149,7 @@ int main(int argc, char** argv) {
     obs_properties_destroy(props);
 
     obs_source_t* source = obs_source_create_private(
-        "ai_image_generator", "Sight native generator test", nullptr);
+        "lll.sight.generator", "Sight native generator test", nullptr);
     if (!source) { obs_shutdown(); return 8; }
     obs_data_t* settings = obs_source_get_settings(source);
     const bool valid_defaults = settings &&

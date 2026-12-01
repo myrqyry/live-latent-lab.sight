@@ -540,7 +540,7 @@ void render(void*data,gs_effect_t*){
 }
 }
 obs_source_info sight_native_sd_live_filter_info={
-    .id="sight_native_sd_live_filter",
+    .id="lll.sight.native_sd_live_filter",
     .type=OBS_SOURCE_TYPE_FILTER,
     .output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW,
     .get_name=name,.create=create,.destroy=destroy,

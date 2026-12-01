@@ -783,7 +783,7 @@ void render(void *data, gs_effect_t *)
 
 // A distinct persistent OBS filter ID. Does not overwrite Portrait Sketch.
 struct obs_source_info sight_depth_filter_info = {
-    .id = "sight_depth_filter",
+    .id = "lll.sight.depth_filter",
     .type = OBS_SOURCE_TYPE_FILTER,
     .output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW,
     .get_name = name,

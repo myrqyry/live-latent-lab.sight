@@ -90,7 +90,7 @@ int main(int argc, char **argv) {
   // smoke-test aspect ratio. Frame the complete avatar, not a crop.
   if (test_hands || test_torso || test_yaw || test_wrists)
     obs_data_set_double(config, "zoom", 0.65);
-  auto *avatar = obs_source_create("sight_native_vrm_source",
+  auto *avatar = obs_source_create("lll.sight.native_vrm_source",
                                    "VRM native smoke", config, nullptr);
   obs_data_release(config);
   if (!avatar) {

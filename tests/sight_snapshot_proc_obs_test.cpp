@@ -18,7 +18,7 @@ int main(int argc, char** argv)
     obs_module_t* module = nullptr;
     const int status=obs_open_module(&module, argv[1], argv[2]);
     if (status != MODULE_SUCCESS || !obs_init_module(module)) { obs_shutdown(); return 4; }
-    auto* reader=obs_source_create_private("sight_tracking_receiver_filter", "Sight bridge test", nullptr);
+    auto* reader=obs_source_create_private("lll.sight.tracking_receiver_filter", "Sight bridge test", nullptr);
     if (!reader) { obs_shutdown(); return 5; }
     sight_snapshot_v1 snap{};
     snap.abi_version=SIGHT_SNAPSHOT_ABI_V1;

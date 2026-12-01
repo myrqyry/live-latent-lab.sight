@@ -230,7 +230,7 @@ void render(void* data, gs_effect_t*) {
 }
 }
 struct obs_source_info sight_tracking_receiver_filter_info = {
-    .id="sight_tracking_receiver_filter",
+    .id="lll.sight.tracking_receiver_filter",
     .type=OBS_SOURCE_TYPE_FILTER,
     .output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW,
     .get_name=get_name,

@@ -876,7 +876,7 @@ void render(void *data, gs_effect_t *)
 } // namespace
 
 struct obs_source_info sight_preprocessors_filter_info = {
-    .id = "sight_preprocessors_filter",
+    .id = "lll.sight.preprocessors_filter",
     .type = OBS_SOURCE_TYPE_FILTER,
     .output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW,
     .get_name = name,

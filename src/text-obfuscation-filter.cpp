@@ -746,7 +746,7 @@ void render(void* data,gs_effect_t*) {
 const char* name(void*){return "lll.sight Text Obfuscation (OCR)";}
 }
 struct obs_source_info sight_text_obfuscation_filter_info={
-    .id="sight_text_obfuscation_filter",.type=OBS_SOURCE_TYPE_FILTER,
+    .id="lll.sight.text_obfuscation_filter",.type=OBS_SOURCE_TYPE_FILTER,
     .output_flags=OBS_SOURCE_VIDEO,.get_name=name,.create=create,.destroy=destroy,
     .get_defaults=defaults,.get_properties=properties,.update=update,.video_render=render,
 };

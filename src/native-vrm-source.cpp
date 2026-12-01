@@ -604,7 +604,7 @@ void render(void *data, gs_effect_t *) {
 } // namespace
 
 struct obs_source_info sight_native_vrm_source_info = {
-    .id = "sight_native_vrm_source",
+    .id = "lll.sight.native_vrm_source",
     .type = OBS_SOURCE_TYPE_INPUT,
     .output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW,
     .get_name = name,

@@ -495,7 +495,7 @@ void update_motion(Filter*f,obs_source_t*target,const Request&key){
 // snapshot. Do not search unrelated sources or silently launch a model.
 bool update_depth(Filter*f,obs_source_t*target,const Request&key){
     if(key.sync==2||f->depth_guidance<=0.f||!target||
-       std::strcmp(obs_source_get_unversioned_id(target),"sight_depth_filter")!=0||
+       std::strcmp(obs_source_get_unversioned_id(target),"lll.sight.depth_filter")!=0||
        !obs_source_enabled(target)){
         f->depth_sequence=0;f->depth_owner.clear();return false;
     }
@@ -698,7 +698,7 @@ void render(void*data,gs_effect_t*){
 }
 }
 struct obs_source_info sight_neural_rendering_filter_info={
-    .id="sight_neural_rendering_filter",
+    .id="lll.sight.neural_rendering_filter",
     .type=OBS_SOURCE_TYPE_FILTER,
     .output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW,
     .get_name=name,.create=create,.destroy=destroy,.get_defaults=defaults,

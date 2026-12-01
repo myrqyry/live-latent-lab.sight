@@ -28,7 +28,7 @@ def png(path,p):
     path.write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,0,0,0,0))+chunk(b"IDAT",zlib.compress(raw))+chunk(b"IEND",b""))
 png(out/"a.png",a);png(out/"b.png",b);png(out/"flat.png",bytes([128])*(w*h))
 PY
-SIGHT_SMOKE_EFFECT=sight_spatial_motion_filter SIGHT_SMOKE_WIDTH=320 SIGHT_SMOKE_HEIGHT=180 \
+SIGHT_SMOKE_EFFECT=lll.sight.spatial_motion_filter SIGHT_SMOKE_WIDTH=320 SIGHT_SMOKE_HEIGHT=180 \
 SIGHT_SMOKE_IMAGE_PLUGIN="$3" SIGHT_SMOKE_IMAGE_FILE="$work/a.png" \
 SIGHT_SMOKE_FLOW_SHIFT="$work/b.png" SIGHT_SMOKE_FLOW_FLAT="$work/flat.png" \
 "$repo/tests/run_obs_sight_render.sh" "$1" "$2" "$work/a.png" "$repo/data" > "$work/log" 2>&1 || { cat "$work/log"; exit 1; }

@@ -277,7 +277,7 @@ static obs_properties_t *codec_properties(void *data) {
 }
 
 struct obs_source_info latent_codec_test_filter_info = {
-    .id = "latent_codec_test_filter",
+    .id = "lll.sight.latent_codec_test_filter",
     .type = OBS_SOURCE_TYPE_FILTER,
     .output_flags = OBS_SOURCE_VIDEO,
     .get_name = codec_get_name,

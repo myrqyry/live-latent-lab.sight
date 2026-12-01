@@ -1486,7 +1486,7 @@ void render(void *data,gs_effect_t*) {
 } // namespace
 
 struct obs_source_info sight_unified_tracking_filter_info = {
-    .id="sight_unified_tracking_filter",
+    .id="lll.sight.unified_tracking_filter",
     .type=OBS_SOURCE_TYPE_FILTER,
     .output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW,
     .get_name=name_unified,.create=create_unified,.destroy=destroy,

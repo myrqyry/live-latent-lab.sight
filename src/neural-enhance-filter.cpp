@@ -587,7 +587,7 @@ static void enhance_tick(void *data, float seconds) {
 }
 
 struct obs_source_info neural_enhance_filter_info = {
-    .id = "neural_enhance_filter",
+    .id = "lll.sight.neural_enhance_filter",
     .type = OBS_SOURCE_TYPE_FILTER,
     .output_flags = OBS_SOURCE_VIDEO,
     .get_name = enhance_get_name,

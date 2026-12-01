@@ -376,12 +376,12 @@ void AIStyleDock::populateSourceList() {
         
         // Is it a generator?
         bool isTarget = false;
-        if (strcmp(id, "ai_image_generator") == 0) isTarget = true;
+        if (strcmp(id, "lll.sight.generator") == 0) isTarget = true;
         
         // Is it a source with our filter?
         if (!isTarget) {
-             obs_source_t *filter = obs_source_get_filter_by_name(source, "neural_enhance_filter");
-             if (!filter) filter = obs_source_get_filter_by_name(source, "style_transfer_filter");
+             obs_source_t *filter = obs_source_get_filter_by_name(source, "lll.sight.neural_enhance_filter");
+             if (!filter) filter = obs_source_get_filter_by_name(source, "lll.sight.style_transfer_filter");
              
              if (filter) {
                  isTarget = true;

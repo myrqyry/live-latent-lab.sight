@@ -16,7 +16,7 @@ if [[ "${SIGHT_REQUIRE_DEFOCUS:-0}" == 1 || -f "$defocus" ]]; then
     [[ -f "$defocus" ]] || { echo "Required defocus effect missing: $defocus" >&2; exit 2; }
     export SIGHT_SMOKE_DEFOCUS_EFFECT="$defocus"
 fi
-SIGHT_SMOKE_WIDTH=512 SIGHT_SMOKE_HEIGHT=512 SIGHT_SMOKE_EFFECT=sight_u2net_filter \
+SIGHT_SMOKE_WIDTH=512 SIGHT_SMOKE_HEIGHT=512 SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter \
 SIGHT_SMOKE_IMAGE_PLUGIN="$image_module" SIGHT_SMOKE_IMAGE_FILE="$image" \
 SIGHT_SMOKE_EXPECT_FOREGROUND=1 SIGHT_SMOKE_SHARED_MATTE=1 \
 SIGHT_SMOKE_HYPERSHADER_MODULE="$hs_module" SIGHT_SMOKE_HYPERSHADER_DATA="$hs_data" \

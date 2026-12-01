@@ -32,7 +32,7 @@ elif [[ "$1" == obs || "$1" == bridge ]]; then
         export SIGHT_SMOKE_HYPERSHADER_EFFECT="$7/shaders/tests/sight_text_geometry_probe.effect"
         export SIGHT_SMOKE_TEXT_PRESET="$7/shaders/root/filter.sight_text_scramble.effect"
     fi
-    SIGHT_SMOKE_EFFECT=sight_text_obfuscation_filter SIGHT_SMOKE_WIDTH=800 SIGHT_SMOKE_HEIGHT=400 \
+    SIGHT_SMOKE_EFFECT=lll.sight.text_obfuscation_filter SIGHT_SMOKE_WIDTH=800 SIGHT_SMOKE_HEIGHT=400 \
     SIGHT_SMOKE_IMAGE_PLUGIN="$5" SIGHT_SMOKE_IMAGE_FILE="$work/text.png" \
     SIGHT_SMOKE_OCR_BLANK="$work/blank.png" SIGHT_SMOKE_OCR_DATA="$4" \
     "$repo/tests/run_obs_sight_render.sh" "$2" "$3" "$4/eng.traineddata" "$repo/data" > "$work/obs.log" 2>&1 || { cat "$work/obs.log"; exit 1; }

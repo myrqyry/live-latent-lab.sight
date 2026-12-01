@@ -196,22 +196,22 @@ int main(int argc, char **argv)
     bool found_sight = false, found_unified = false, found_preprocessors = false;
     while (obs_enum_filter_types(index++, &type)) {
         ++count;
-        if (std::strcmp(type, "sight_preprocessors_filter") == 0)
+        if (std::strcmp(type, "lll.sight.preprocessors_filter") == 0)
             found_preprocessors = true;
-        if (std::strcmp(type, "sight_unified_tracking_filter") == 0)
+        if (std::strcmp(type, "lll.sight.unified_tracking_filter") == 0)
             found_unified = true;
-        if (std::strcmp(type, "neural_enhance_filter") == 0)
+        if (std::strcmp(type, "lll.sight.neural_enhance_filter") == 0)
             found_sight = true;
     }
-    const char *display = obs_source_get_display_name("sight_preprocessors_filter");
+    const char *display = obs_source_get_display_name("lll.sight.preprocessors_filter");
     if (!found_preprocessors || !found_unified || !found_sight || !display ||
         std::strcmp(display, "lll.sight Preprocessors") != 0 ||
-        (obs_get_source_output_flags("sight_preprocessors_filter") &
+        (obs_get_source_output_flags("lll.sight.preprocessors_filter") &
              OBS_SOURCE_CAP_OBSOLETE) != 0) {
         std::cerr << "FAIL: unified preprocessors not exposed from Sight\n";
         obs_shutdown(); return 1;
     }
-    auto *properties = obs_get_source_properties("sight_preprocessors_filter");
+    auto *properties = obs_get_source_properties("lll.sight.preprocessors_filter");
     auto *modes = properties ? obs_properties_get(properties, "mode_id") : nullptr;
     bool native_found = false, neural_exposed = false, teed_listed = false;
     bool pidinet_listed = false, scribble_pidinet_listed = false;
@@ -253,7 +253,7 @@ int main(int argc, char **argv)
 
     auto *settings = obs_data_create();
     obs_data_set_string(settings, "mode_id", "canny");
-    obs_source_t *filter = obs_source_create("sight_preprocessors_filter",
+    obs_source_t *filter = obs_source_create("lll.sight.preprocessors_filter",
                                                "Native Preprocessors", settings, nullptr);
     obs_data_release(settings);
     if (!filter) {

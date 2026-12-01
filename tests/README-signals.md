@@ -28,7 +28,7 @@ which fields to visualize.
 
 ## Interoperability: read-only OBS snapshot procedure (v1)
 
-Create a **private** source of type \`sight_tracking_receiver_filter\` after
+Create a **private** source of type \`lll.sight.tracking_receiver_filter\` after
 Sight registers its source type. Obtain \`obs_source_get_proc_handler(reader)\`
 and call \`sight_tracking_read_v1\` with:
 

@@ -369,7 +369,7 @@ static void destroy(void *data) {
 }
 
 struct obs_source_info privacy_filter_info = {
-    .id = "privacy_filter",
+    .id = "lll.sight.privacy_filter",
     .type = OBS_SOURCE_TYPE_FILTER,
     .output_flags = OBS_SOURCE_VIDEO,
     .get_name = get_name,

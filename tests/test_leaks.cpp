@@ -36,7 +36,7 @@ void test_lifecycle() {
 
     // 3. Create and Destroy your object (Test Image Gen Source)
     {
-        obs_source_t *source = obs_source_create("ai_image_generator", "Test Source", NULL, NULL);
+        obs_source_t *source = obs_source_create("lll.sight.generator", "Test Source", NULL, NULL);
         if (!source) {
              std::cerr << "Failed to create source: ai_image_generator" << std::endl;
         } else {
@@ -53,7 +53,7 @@ void test_lifecycle() {
 
     // Test Style Transfer Filter
     {
-         obs_source_t *filter = obs_source_create("style_transfer_filter", "Test Filter", NULL, NULL);
+         obs_source_t *filter = obs_source_create("lll.sight.style_transfer_filter", "Test Filter", NULL, NULL);
          if(filter) {
              obs_source_release(filter);
          }

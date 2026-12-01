@@ -196,7 +196,7 @@ int main(int argc,char **argv)
     obs_module_t *module=nullptr;
     if(obs_open_module(&module,argv[1],argv[2])!=MODULE_SUCCESS ||
        !obs_init_module(module)) {obs_shutdown();return 1;}
-    const char *id="sight_neural_rendering_filter";
+    const char *id="lll.sight.neural_rendering_filter";
     if(!obs_source_get_display_name(id)) {
         std::cerr<<"FAIL: experimental neural rendering filter not registered\n";
         obs_shutdown();return 1;
@@ -273,7 +273,7 @@ int main(int argc,char **argv)
         obs_data_set_int(depth_settings,"inference_edge",252);
         obs_data_set_int(depth_settings,"inference_cadence",1);
         obs_data_set_int(depth_settings,"temporal_blend",0);
-        depth_producer=obs_source_create("sight_depth_filter","Depth upstream",depth_settings,nullptr);
+        depth_producer=obs_source_create("lll.sight.depth_filter","Depth upstream",depth_settings,nullptr);
         obs_data_release(depth_settings);
         if(!depth_producer){obs_source_release(source);obs_shutdown();return 1;}
         obs_source_filter_add(source,depth_producer);

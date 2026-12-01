@@ -817,7 +817,7 @@ void render(void *data, gs_effect_t *)
 // C++20 designated source info intentionally retains the original id so
 // existing OBS scenes can keep their filter settings in the validated build.
 struct obs_source_info neural_enhance_filter_info = {
-    .id = "neural_enhance_filter",
+    .id = "lll.sight.neural_enhance_filter",
     .type = OBS_SOURCE_TYPE_FILTER,
     .output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW,
     .get_name = name,

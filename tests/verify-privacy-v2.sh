@@ -25,7 +25,7 @@ two=Image.new('RGBA',(512,512),(90,90,90,255))
 two.paste(small,(0,128));two.paste(small,(256,128))
 two.save(out/'two.png')
 PY
-export SIGHT_SMOKE_EFFECT=sight_privacy_v2_filter
+export SIGHT_SMOKE_EFFECT=lll.sight.privacy_v2_filter
 export SIGHT_SMOKE_WIDTH=512 SIGHT_SMOKE_HEIGHT=512
 # Use the tested module directory, never an older user-installed runtime.
 LD_LIBRARY_PATH="$(dirname "$module")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

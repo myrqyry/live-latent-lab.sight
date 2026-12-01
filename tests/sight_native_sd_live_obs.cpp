@@ -224,7 +224,7 @@ int main(int argc,char**argv){
     if(obs_open_module(&module,argv[1],argv[2])!=MODULE_SUCCESS||!obs_init_module(module)){
         obs_shutdown();return 4;
     }
-    auto*props=obs_get_source_properties("sight_native_sd_live_filter");
+    auto*props=obs_get_source_properties("lll.sight.native_sd_live_filter");
     if(!props){std::cerr<<"FAIL: native live diffusion filter not registered\n";obs_shutdown();return 5;}
     for(auto* key:{"model_path","taesd_path","backend","prompt","steps","denoise","continuous_denoise","sync_mode","temporal_stability","long_edge","seed","enabled","max_generation_fps","weight_precision"}){
         if(!obs_properties_get(props,key)){std::cerr<<"FAIL: missing "<<key<<"\n";obs_properties_destroy(props);obs_shutdown();return 6;}
@@ -249,7 +249,7 @@ int main(int argc,char**argv){
     auto*s=obs_data_create();
     obs_data_set_bool(s,"enabled",true);obs_data_set_string(s,"model_path","/nonexistent/sight-model.safetensors");
     obs_data_set_string(s,"backend","cpu");obs_data_set_int(s,"long_edge",256);
-    auto*f=obs_source_create_private("sight_native_sd_live_filter","native diffusion",s);
+    auto*f=obs_source_create_private("lll.sight.native_sd_live_filter","native diffusion",s);
     if(!f){obs_data_release(s);obs_source_release(source);obs_shutdown();return 8;}
     obs_source_filter_add(source,f);
     bool pass=true;

@@ -20,7 +20,7 @@ struct ChannelChoice {
 using ChannelChoices=std::map<std::string,ChannelChoice>;
 inline void discover_producer(obs_source_t* parent,obs_source_t* producer,void* opaque) {
     const std::string id=obs_source_get_unversioned_id(producer);
-    if(id!="sight_unified_tracking_filter")return;
+    if(id!="lll.sight.unified_tracking_filter")return;
     auto& choices=*static_cast<ChannelChoices*>(opaque);
     auto* settings=obs_source_get_settings(producer);
     const std::string owner=std::string(obs_source_get_name(parent))+" / "+obs_source_get_name(producer);

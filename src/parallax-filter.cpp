@@ -605,7 +605,7 @@ static void parallax_video_render(void* data, gs_effect_t* effect) {
 }
 
 struct obs_source_info parallax_filter_info = {
-    .id = "parallax_filter",
+    .id = "lll.sight.parallax_filter",
     .type = OBS_SOURCE_TYPE_FILTER,
     .output_flags = OBS_SOURCE_VIDEO,
     .get_name = parallax_get_name,

@@ -850,7 +850,7 @@ static void video_render(void *data, gs_effect_t *) {
 }
 
 struct obs_source_info image_gen_source_info = {
-    .id = "ai_image_generator",
+    .id = "lll.sight.generator",
     .type = OBS_SOURCE_TYPE_INPUT,
     .output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW,
     .get_name = get_name,

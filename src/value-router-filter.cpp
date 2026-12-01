@@ -104,7 +104,7 @@ obs_source_t* resolve_effect(Filter* f,const Configuration& cfg) {
     }
     // Router-to-router cycles are prevented even with multiple instances.
     if(target && std::string(obs_source_get_unversioned_id(target))==
-       "sight_value_router_filter") {
+       "lll.sight.value_router_filter") {
         obs_source_release(target);
         return nullptr;
     }
@@ -367,7 +367,7 @@ std::optional<double> read_ocr_value(Filter* f,const Configuration& c){
     if(!producer)return {};
     std::optional<double> result;
     const char* id=obs_source_get_unversioned_id(producer);
-    if(id&&std::string_view(id)=="sight_text_obfuscation_filter"&&obs_source_enabled(producer)){
+    if(id&&std::string_view(id)=="lll.sight.text_obfuscation_filter"&&obs_source_enabled(producer)){
         calldata_t args;calldata_init(&args);calldata_set_int(&args,"max_age_ms",c.age_ms);
         bool available=false;
         auto* handler=obs_source_get_proc_handler(producer);
@@ -485,7 +485,7 @@ void fill_inputs(Filter* f,obs_properties_t* props,obs_data_t* settings) {
         if(auto* parent=obs_filter_get_parent(f->context))
             obs_source_enum_filters(parent,[](obs_source_t*,obs_source_t* filter,void* data){
                 const char* id=obs_source_get_unversioned_id(filter);
-                if(id&&std::string_view(id)=="sight_text_obfuscation_filter"){
+                if(id&&std::string_view(id)=="lll.sight.text_obfuscation_filter"){
                     const char* name=obs_source_get_name(filter);
                     obs_property_list_add_string(static_cast<obs_property_t*>(data),name,name);
                 }
@@ -573,7 +573,7 @@ void enum_filters_cb(obs_source_t*,obs_source_t* filter,void* ptr) {
     auto* list=static_cast<obs_property_t*>(ptr);
     const char* name=obs_source_get_name(filter);
     if(name&&*name&&std::string(obs_source_get_unversioned_id(filter))!=
-                        "sight_value_router_filter")
+                        "lll.sight.value_router_filter")
         obs_property_list_add_string(list,name,name);
 }
 void add_numeric_options(obs_properties_t* props,obs_property_t* list,
@@ -646,7 +646,7 @@ void fill_options(Filter* f,obs_properties_t* properties,obs_data_t* selected) {
     const char* filter_name=obs_data_get_string(selected,TARGET_FILTER);
     if(filter_name && *filter_name) {
         auto* target=obs_source_get_filter_by_name(root,filter_name);
-        if(target&&std::string(obs_source_get_unversioned_id(target))!="sight_value_router_filter") {
+        if(target&&std::string(obs_source_get_unversioned_id(target))!="lll.sight.value_router_filter") {
             auto* target_props=obs_source_properties(target);
             if(target_props) {
                 add_numeric_options(target_props,setting_field);
@@ -818,7 +818,7 @@ const char* get_name(void*) {return "lll.sight Value Router (Signals + Waves)";}
 }
 
 struct obs_source_info sight_value_router_filter_info = {
-    .id="sight_value_router_filter",
+    .id="lll.sight.value_router_filter",
     .type=OBS_SOURCE_TYPE_FILTER,
     .output_flags=OBS_SOURCE_VIDEO,
     .get_name=get_name,

@@ -269,7 +269,7 @@ void render(void* data,gs_effect_t*){
 }
 }
 struct obs_source_info sight_native_live2d_source_info={
-    .id="sight_native_live2d_source",.type=OBS_SOURCE_TYPE_INPUT,
+    .id="lll.sight.native_live2d_source",.type=OBS_SOURCE_TYPE_INPUT,
     .output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW,
     .get_name=name,.create=create,.destroy=destroy,.get_width=width,.get_height=height,
     .get_defaults=defaults,.get_properties=properties,.update=update,.video_render=render,

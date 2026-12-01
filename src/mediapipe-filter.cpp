@@ -220,7 +220,7 @@ static void destroy(void *data) {
 }
 
 struct obs_source_info mediapipe_filter_info = {
-    .id = "interactive_segment_filter", // Renamed for clarity internally
+    .id = "lll.sight.interactive_segment_filter", // Renamed for clarity internally
     .type = OBS_SOURCE_TYPE_FILTER,
     .output_flags = OBS_SOURCE_VIDEO,
     .get_name = get_name,

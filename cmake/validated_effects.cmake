@@ -295,7 +295,7 @@ if(SIGHT_XVFB_RUN)
             "${CMAKE_CURRENT_SOURCE_DIR}/data")
     set_tests_properties(sight_privacy_manual_text_obs PROPERTIES
         TIMEOUT 45
-        ENVIRONMENT "SIGHT_SMOKE_EFFECT=sight_privacy_v2_filter;SIGHT_SMOKE_PRIVACY_TEXT_ZONES=0.25,0.25,0.75,0.75;SIGHT_SMOKE_PRIVACY_EXPECT_MANUAL=1")
+        ENVIRONMENT "SIGHT_SMOKE_EFFECT=lll.sight.privacy_v2_filter;SIGHT_SMOKE_PRIVACY_TEXT_ZONES=0.25,0.25,0.75,0.75;SIGHT_SMOKE_PRIVACY_EXPECT_MANUAL=1")
     add_executable(sight_privacy_gpu_test tests/obs_privacy_gpu_test.cpp)
     target_include_directories(sight_privacy_gpu_test PRIVATE src "${SIGHT_OBS_INCLUDE}")
     target_link_libraries(sight_privacy_gpu_test PRIVATE "${SIGHT_OBS_LIBRARY}")
@@ -396,7 +396,7 @@ if(TARGET sight_privacy_text_obs_smoke AND SIGHT_IMAGE_SOURCE_MODULE AND
             "$<TARGET_FILE:live-latent-lab-sight>"
             "${SIGHT_SEMANTIC_TEST_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
     set_tests_properties(sight_semantic_obs_integration PROPERTIES TIMEOUT 45
-        ENVIRONMENT "SIGHT_SMOKE_SEMANTIC_MODEL=${SIGHT_SEMANTIC_TEST_MODEL};SIGHT_SMOKE_EFFECT=sight_privacy_v2_filter;SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_SEMANTIC_TEST_IMAGE};SIGHT_SMOKE_HOLD_MS=2500;SIGHT_SMOKE_PRIVACY_EXPECT_MASKED=1"
+        ENVIRONMENT "SIGHT_SMOKE_SEMANTIC_MODEL=${SIGHT_SEMANTIC_TEST_MODEL};SIGHT_SMOKE_EFFECT=lll.sight.privacy_v2_filter;SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_SEMANTIC_TEST_IMAGE};SIGHT_SMOKE_HOLD_MS=2500;SIGHT_SMOKE_PRIVACY_EXPECT_MASKED=1"
         ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:${_semantic_ort_dir}")
     foreach(_mode IN ITEMS buffered missing_model)
         add_test(NAME sight_semantic_obs_${_mode}
@@ -410,7 +410,7 @@ if(TARGET sight_privacy_text_obs_smoke AND SIGHT_IMAGE_SOURCE_MODULE AND
             set(_semantic_env "SIGHT_SMOKE_SEMANTIC_MODEL=${CMAKE_CURRENT_BINARY_DIR}/semantic-intentionally-absent/model.onnx;SIGHT_SMOKE_SEMANTIC_EXPECT_SLATE=1")
         endif()
         set_tests_properties(sight_semantic_obs_${_mode} PROPERTIES TIMEOUT 45
-            ENVIRONMENT "${_semantic_env};SIGHT_SMOKE_SEMANTIC_BUFFERED=1;SIGHT_SMOKE_EFFECT=sight_privacy_v2_filter;SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_SEMANTIC_TEST_IMAGE};SIGHT_SMOKE_HOLD_MS=2500"
+            ENVIRONMENT "${_semantic_env};SIGHT_SMOKE_SEMANTIC_BUFFERED=1;SIGHT_SMOKE_EFFECT=lll.sight.privacy_v2_filter;SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_SEMANTIC_TEST_IMAGE};SIGHT_SMOKE_HOLD_MS=2500"
             ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:${_semantic_ort_dir}")
     endforeach()
 
@@ -1035,7 +1035,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                                 "$<TARGET_FILE:live-latent-lab-sight>"
                                 "${SIGHT_${family}_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
                         set_tests_properties(sight_cutout_${family_name}_real_obs PROPERTIES TIMEOUT 60
-                            ENVIRONMENT "SIGHT_ONNX_DEVICE=cpu;SIGHT_SMOKE_EXPECT_ONNX_DEVICE=cpu;SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_u2net_filter;SIGHT_SMOKE_CUTOUT_MODEL=${family_id};SIGHT_SMOKE_CUTOUT_SHARED=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_CUTOUT_IMAGE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_CUTOUT_PORTRAIT};SIGHT_SMOKE_EXPECT_FOREGROUND=1")
+                            ENVIRONMENT "SIGHT_ONNX_DEVICE=cpu;SIGHT_SMOKE_EXPECT_ONNX_DEVICE=cpu;SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_CUTOUT_MODEL=${family_id};SIGHT_SMOKE_CUTOUT_SHARED=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_CUTOUT_IMAGE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_CUTOUT_PORTRAIT};SIGHT_SMOKE_EXPECT_FOREGROUND=1")
                     endif()
                 endforeach()
                 if(SIGHT_LONGPIPE_MODEL AND SIGHT_LONGPIPE_FLOW_MODEL)
@@ -1056,7 +1056,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                                 "$<TARGET_FILE:live-latent-lab-sight>"
                                 "${SIGHT_LONGPIPE_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
                         set_tests_properties(sight_cutout_longpipe_${kind}_real_obs PROPERTIES TIMEOUT 60
-                            ENVIRONMENT "SIGHT_ONNX_DEVICE=cpu;SIGHT_SMOKE_EXPECT_ONNX_DEVICE=cpu;SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_u2net_filter;SIGHT_SMOKE_CUTOUT_MODEL=2;SIGHT_SMOKE_CUTOUT_FLOW=${flow_file};SIGHT_SMOKE_CUTOUT_FLOW_EXPECT=${expected_flow};SIGHT_SMOKE_CUTOUT_SHARED=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_CUTOUT_IMAGE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_CUTOUT_PORTRAIT};SIGHT_SMOKE_EXPECT_FOREGROUND=1;SIGHT_SMOKE_HOLD_MS=1800")
+                            ENVIRONMENT "SIGHT_ONNX_DEVICE=cpu;SIGHT_SMOKE_EXPECT_ONNX_DEVICE=cpu;SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_CUTOUT_MODEL=2;SIGHT_SMOKE_CUTOUT_FLOW=${flow_file};SIGHT_SMOKE_CUTOUT_FLOW_EXPECT=${expected_flow};SIGHT_SMOKE_CUTOUT_SHARED=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_CUTOUT_IMAGE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_CUTOUT_PORTRAIT};SIGHT_SMOKE_EXPECT_FOREGROUND=1;SIGHT_SMOKE_HOLD_MS=1800")
                     endforeach()
                     if(SIGHT_LONGPIPE_FLOW_MOVED_IMAGE)
                         if(NOT EXISTS "${SIGHT_LONGPIPE_FLOW_MOVED_IMAGE}")
@@ -1076,14 +1076,14 @@ if(SIGHT_ANIMEGAN_MODEL)
                         "${SIGHT_U2NET_MODEL}"
                         "${CMAKE_CURRENT_SOURCE_DIR}/data")
                 set_tests_properties(sight_u2net_obs_cutout PROPERTIES TIMEOUT 60
-                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=sight_u2net_filter")
+                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter")
                 add_test(NAME sight_u2net_obs_buffer_reuse
                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                         "$<TARGET_FILE:sight_obs_effect_render_smoke>"
                         "$<TARGET_FILE:live-latent-lab-sight>"
                         "${SIGHT_U2NET_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
                 set_tests_properties(sight_u2net_obs_buffer_reuse PROPERTIES TIMEOUT 60
-                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=320;SIGHT_SMOKE_HEIGHT=180;SIGHT_SMOKE_EFFECT=sight_u2net_filter;SIGHT_SMOKE_CUTOUT_REUSE=1")
+                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=320;SIGHT_SMOKE_HEIGHT=180;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_CUTOUT_REUSE=1")
                 add_test(NAME sight_u2net_obs_refinement
                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                         "$<TARGET_FILE:sight_obs_effect_render_smoke>"
@@ -1091,7 +1091,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                         "${SIGHT_U2NET_MODEL}"
                         "${CMAKE_CURRENT_SOURCE_DIR}/data")
                 set_tests_properties(sight_u2net_obs_refinement PROPERTIES TIMEOUT 60
-                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=sight_u2net_filter;SIGHT_SMOKE_REFINE_EDGES=1")
+                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_REFINE_EDGES=1")
                 add_test(NAME sight_u2net_obs_matte_controls
                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                         "$<TARGET_FILE:sight_obs_effect_render_smoke>"
@@ -1099,7 +1099,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                         "${SIGHT_U2NET_MODEL}"
                         "${CMAKE_CURRENT_SOURCE_DIR}/data")
                 set_tests_properties(sight_u2net_obs_matte_controls PROPERTIES TIMEOUT 60
-                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=sight_u2net_filter;SIGHT_SMOKE_REFINE_EDGES=1;SIGHT_SMOKE_MATTE_CONTROLS=1;SIGHT_SMOKE_HOLD_MS=2500")
+                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_REFINE_EDGES=1;SIGHT_SMOKE_MATTE_CONTROLS=1;SIGHT_SMOKE_HOLD_MS=2500")
                 if(SIGHT_U2NET_TEST_IMAGE)
                     if(NOT EXISTS "${SIGHT_U2NET_TEST_IMAGE}")
                         message(FATAL_ERROR "Missing U2Net subject test image: ${SIGHT_U2NET_TEST_IMAGE}")
@@ -1118,7 +1118,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                         set_tests_properties(sight_u2net_obs_subject PROPERTIES
                             TIMEOUT 60
                             ENVIRONMENT
-                                "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=sight_u2net_filter;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_U2NET_IMAGE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_U2NET_TEST_IMAGE};SIGHT_SMOKE_EXPECT_FOREGROUND=1")
+                                "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_U2NET_IMAGE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_U2NET_TEST_IMAGE};SIGHT_SMOKE_EXPECT_FOREGROUND=1")
                     endif()
                 endif()
             endif()
@@ -1133,7 +1133,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                 set_tests_properties(sight_depth_obs_camera PROPERTIES
                     TIMEOUT 90
                     ENVIRONMENT
-                      "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=sight_depth_filter;SIGHT_SMOKE_DEPTH_EDGE=252;SIGHT_SMOKE_DEPTH_CADENCE=4;SIGHT_SMOKE_DEPTH_SMOOTH=65")
+                      "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_DEPTH_EDGE=252;SIGHT_SMOKE_DEPTH_CADENCE=4;SIGHT_SMOKE_DEPTH_SMOOTH=65")
                 # Verify that an old map cannot remain on screen indefinitely
                 # after inference stops. Native output must fail open.
                 add_test(NAME sight_depth_obs_expired_passthrough
@@ -1145,7 +1145,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                 set_tests_properties(sight_depth_obs_expired_passthrough PROPERTIES
                     TIMEOUT 90
                     ENVIRONMENT
-                      "SIGHT_SMOKE_WIDTH=128;SIGHT_SMOKE_HEIGHT=128;SIGHT_SMOKE_EFFECT=sight_depth_filter;SIGHT_SMOKE_DEPTH_EDGE=252;SIGHT_SMOKE_DEPTH_MAX_AGE=2;SIGHT_SMOKE_DEPTH_VERIFY_EXPIRY=6500")
+                      "SIGHT_SMOKE_WIDTH=128;SIGHT_SMOKE_HEIGHT=128;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_DEPTH_EDGE=252;SIGHT_SMOKE_DEPTH_MAX_AGE=2;SIGHT_SMOKE_DEPTH_VERIFY_EXPIRY=6500")
                 # If the OBS source geometry changes, old depth must not
                 # stretch across the resized source before new inference.
                 add_test(NAME sight_depth_obs_buffer_reuse
@@ -1154,7 +1154,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                         "$<TARGET_FILE:live-latent-lab-sight>"
                         "${SIGHT_DEPTH_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
                 set_tests_properties(sight_depth_obs_buffer_reuse PROPERTIES TIMEOUT 90
-                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=320;SIGHT_SMOKE_HEIGHT=180;SIGHT_SMOKE_EFFECT=sight_depth_filter;SIGHT_SMOKE_DEPTH_REUSE=1;SIGHT_SMOKE_DEPTH_REUSE_EDGE=1;SIGHT_SMOKE_DEPTH_REJECT_STALE=1")
+                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=320;SIGHT_SMOKE_HEIGHT=180;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_DEPTH_REUSE=1;SIGHT_SMOKE_DEPTH_REUSE_EDGE=1;SIGHT_SMOKE_DEPTH_REJECT_STALE=1")
                 add_test(NAME sight_depth_obs_resize_passthrough
                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                         "$<TARGET_FILE:sight_obs_effect_render_smoke>"
@@ -1164,7 +1164,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                 set_tests_properties(sight_depth_obs_resize_passthrough PROPERTIES
                     TIMEOUT 90
                     ENVIRONMENT
-                      "SIGHT_SMOKE_WIDTH=128;SIGHT_SMOKE_HEIGHT=128;SIGHT_SMOKE_EFFECT=sight_depth_filter;SIGHT_SMOKE_DEPTH_EDGE=252;SIGHT_SMOKE_DEPTH_VERIFY_RESIZE=1")
+                      "SIGHT_SMOKE_WIDTH=128;SIGHT_SMOKE_HEIGHT=128;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_DEPTH_EDGE=252;SIGHT_SMOKE_DEPTH_VERIFY_RESIZE=1")
                 # Exercise genuine Depth Anything and OBS rendering with
                 # the optional appearance-change-aware blend enabled.
                 add_test(NAME sight_depth_obs_change_aware
@@ -1176,7 +1176,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                 set_tests_properties(sight_depth_obs_change_aware PROPERTIES
                     TIMEOUT 90
                     ENVIRONMENT
-                      "SIGHT_SMOKE_WIDTH=640;SIGHT_SMOKE_HEIGHT=360;SIGHT_SMOKE_EFFECT=sight_depth_filter;SIGHT_SMOKE_DEPTH_EDGE=252;SIGHT_SMOKE_DEPTH_CADENCE=1;SIGHT_SMOKE_DEPTH_SMOOTH=80;SIGHT_SMOKE_DEPTH_REJECT_STALE=1;SIGHT_SMOKE_HOLD_MS=1800")
+                      "SIGHT_SMOKE_WIDTH=640;SIGHT_SMOKE_HEIGHT=360;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_DEPTH_EDGE=252;SIGHT_SMOKE_DEPTH_CADENCE=1;SIGHT_SMOKE_DEPTH_SMOOTH=80;SIGHT_SMOKE_DEPTH_REJECT_STALE=1;SIGHT_SMOKE_HOLD_MS=1800")
             endif()
             if(SIGHT_DEPTH_MODEL)
                 add_test(NAME sight_depth_obs_fog
@@ -1188,7 +1188,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                 set_tests_properties(sight_depth_obs_fog PROPERTIES
                     TIMEOUT 90
                     ENVIRONMENT
-                      "SIGHT_SMOKE_WIDTH=640;SIGHT_SMOKE_HEIGHT=360;SIGHT_SMOKE_EFFECT=sight_depth_filter;SIGHT_SMOKE_DEPTH_FOG=50;SIGHT_SMOKE_DEPTH_CADENCE=8;SIGHT_SMOKE_DEPTH_SMOOTH=80")
+                      "SIGHT_SMOKE_WIDTH=640;SIGHT_SMOKE_HEIGHT=360;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_DEPTH_FOG=50;SIGHT_SMOKE_DEPTH_CADENCE=8;SIGHT_SMOKE_DEPTH_SMOOTH=80")
             endif()
             if(SIGHT_IMAGE_SOURCE_MODULE)
                 add_test(NAME sight_animegan_obs_real_image
@@ -1210,7 +1210,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                     set_tests_properties(sight_depth_obs_image PROPERTIES
                         TIMEOUT 90
                         ENVIRONMENT
-                          "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=sight_depth_filter;SIGHT_SMOKE_DEPTH_EDGE=336;SIGHT_SMOKE_DEPTH_CADENCE=2;SIGHT_SMOKE_DEPTH_SMOOTH=45;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE}")
+                          "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_DEPTH_EDGE=336;SIGHT_SMOKE_DEPTH_CADENCE=2;SIGHT_SMOKE_DEPTH_SMOOTH=45;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE}")
                 endif()
                 if(SIGHT_MEDIAPIPE_LIB AND SIGHT_MEDIAPIPE_TEST_IMAGE)
                     add_test(NAME sight_value_router_obs_face_gate
@@ -1222,7 +1222,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                     set_tests_properties(sight_value_router_obs_face_gate PROPERTIES
                         TIMEOUT 90
                         ENVIRONMENT
-                            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_value_router_filter;SIGHT_SMOKE_ROUTER_GATE=1;SIGHT_SMOKE_ROUTER_SIGNAL=1;SIGHT_SMOKE_EXPECT_TASK=face;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
+                            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.value_router_filter;SIGHT_SMOKE_ROUTER_GATE=1;SIGHT_SMOKE_ROUTER_SIGNAL=1;SIGHT_SMOKE_EXPECT_TASK=face;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
                 endif()
                 if(SIGHT_MEDIAPIPE_LIB AND SIGHT_MEDIAPIPE_TEST_IMAGE)
                     foreach(kind IN ITEMS face body)
@@ -1240,7 +1240,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                         set_tests_properties(sight_tasks_obs_${kind} PROPERTIES
                             TIMEOUT 75
                             ENVIRONMENT
-                                "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_unified_tracking_filter;SIGHT_SMOKE_TRACK_MODE=${kind};SIGHT_SMOKE_TRACK_EDGE=512;SIGHT_SMOKE_EXPECT_TASK=${kind};SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
+                                "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.unified_tracking_filter;SIGHT_SMOKE_TRACK_MODE=${kind};SIGHT_SMOKE_TRACK_EDGE=512;SIGHT_SMOKE_EXPECT_TASK=${kind};SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
                     endforeach()
                 if(SIGHT_MEDIAPIPE_LIB AND SIGHT_GESTURE_MODEL AND SIGHT_GESTURE_TEST_IMAGE)
                     add_test(NAME sight_tasks_obs_hand
@@ -1252,7 +1252,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                     set_tests_properties(sight_tasks_obs_hand PROPERTIES
                         TIMEOUT 90
                         ENVIRONMENT
-                            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_unified_tracking_filter;SIGHT_SMOKE_TRACK_MODE=hand;SIGHT_SMOKE_EXPECT_TASK=hand;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_GESTURE_TEST_IMAGE}")
+                            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.unified_tracking_filter;SIGHT_SMOKE_TRACK_MODE=hand;SIGHT_SMOKE_EXPECT_TASK=hand;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_GESTURE_TEST_IMAGE}")
                     add_test(NAME sight_signals_obs_hand_receiver
                         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                             "$<TARGET_FILE:sight_obs_effect_render_smoke>"
@@ -1262,7 +1262,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                     set_tests_properties(sight_signals_obs_hand_receiver PROPERTIES
                         TIMEOUT 90
                         ENVIRONMENT
-                            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=hand;SIGHT_SMOKE_SIGNAL_CHANNEL=hand;SIGHT_SMOKE_EXPECT_TASK=hand;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_GESTURE_TEST_IMAGE}")
+                            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=hand;SIGHT_SMOKE_SIGNAL_CHANNEL=hand;SIGHT_SMOKE_EXPECT_TASK=hand;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_GESTURE_TEST_IMAGE}")
                     # Reproduces the live webcam bug: the native source is
                     # 640x360, but the model observes a 512x288 inference
                     # frame. Normalized landmarks must retain 640x360 source
@@ -1293,7 +1293,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                         set_tests_properties(sight_signals_obs_hand_native_wide PROPERTIES
                             TIMEOUT 90
                             ENVIRONMENT
-                                "SIGHT_SMOKE_WIDTH=640;SIGHT_SMOKE_HEIGHT=360;SIGHT_SMOKE_EFFECT=sight_tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=hand;SIGHT_SMOKE_SIGNAL_CHANNEL=hand;SIGHT_SMOKE_EXPECT_TASK=hand;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_HAND_WIDE_IMAGE}")
+                                "SIGHT_SMOKE_WIDTH=640;SIGHT_SMOKE_HEIGHT=360;SIGHT_SMOKE_EFFECT=lll.sight.tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=hand;SIGHT_SMOKE_SIGNAL_CHANNEL=hand;SIGHT_SMOKE_EXPECT_TASK=hand;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_HAND_WIDE_IMAGE}")
                     endif()
                     add_test(NAME sight_value_router_obs_hand_pinch
                         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
@@ -1304,7 +1304,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                     set_tests_properties(sight_value_router_obs_hand_pinch PROPERTIES
                         TIMEOUT 90
                         ENVIRONMENT
-                            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_value_router_filter;SIGHT_SMOKE_ROUTER_SIGNAL=hand;SIGHT_SMOKE_SIGNAL_PRODUCER=hand;SIGHT_SMOKE_EXPECT_TASK=hand;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_GESTURE_TEST_IMAGE}")
+                            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.value_router_filter;SIGHT_SMOKE_ROUTER_SIGNAL=hand;SIGHT_SMOKE_SIGNAL_PRODUCER=hand;SIGHT_SMOKE_EXPECT_TASK=hand;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_GESTURE_TEST_IMAGE}")
                 endif()
                 add_test(NAME sight_value_router_obs_wave
                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
@@ -1315,7 +1315,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                 set_tests_properties(sight_value_router_obs_wave PROPERTIES
                     TIMEOUT 90
                     ENVIRONMENT
-                        "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_value_router_filter;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE}")
+                        "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.value_router_filter;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE}")
                 add_test(NAME sight_value_router_obs_restore
                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                         "$<TARGET_FILE:sight_obs_effect_render_smoke>"
@@ -1325,7 +1325,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                 set_tests_properties(sight_value_router_obs_restore PROPERTIES
                     TIMEOUT 90
                     ENVIRONMENT
-                        "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_value_router_filter;SIGHT_SMOKE_ROUTER_RESTORE=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE}")
+                        "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.value_router_filter;SIGHT_SMOKE_ROUTER_RESTORE=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE}")
                 add_test(NAME sight_value_router_obs_gate
                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                         "$<TARGET_FILE:sight_obs_effect_render_smoke>"
@@ -1335,7 +1335,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                 set_tests_properties(sight_value_router_obs_gate PROPERTIES
                     TIMEOUT 90
                     ENVIRONMENT
-                        "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_value_router_filter;SIGHT_SMOKE_ROUTER_GATE=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE}")
+                        "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.value_router_filter;SIGHT_SMOKE_ROUTER_GATE=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE}")
                 if(SIGHT_MEDIAPIPE_LIB AND SIGHT_MEDIAPIPE_TEST_IMAGE)
                     add_test(NAME sight_value_router_obs_discovery
                         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
@@ -1345,7 +1345,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                             "${CMAKE_CURRENT_SOURCE_DIR}/data")
                     set_tests_properties(sight_value_router_obs_discovery PROPERTIES
                         TIMEOUT 90
-                        ENVIRONMENT "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_value_router_filter;SIGHT_SMOKE_ROUTER_SIGNAL=1;SIGHT_SMOKE_ROUTER_DISCOVERY=1;SIGHT_SMOKE_EXPECT_TASK=face;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
+                        ENVIRONMENT "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.value_router_filter;SIGHT_SMOKE_ROUTER_SIGNAL=1;SIGHT_SMOKE_ROUTER_DISCOVERY=1;SIGHT_SMOKE_EXPECT_TASK=face;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
                 endif()
                 if(SIGHT_MEDIAPIPE_LIB AND SIGHT_MEDIAPIPE_TEST_IMAGE)
                     add_test(NAME sight_value_router_obs_face
@@ -1357,7 +1357,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                     set_tests_properties(sight_value_router_obs_face PROPERTIES
                         TIMEOUT 90
                         ENVIRONMENT
-                            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_value_router_filter;SIGHT_SMOKE_ROUTER_SIGNAL=1;SIGHT_SMOKE_EXPECT_TASK=face;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
+                            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.value_router_filter;SIGHT_SMOKE_ROUTER_SIGNAL=1;SIGHT_SMOKE_EXPECT_TASK=face;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
                 endif()
                 if(SIGHT_MEDIAPIPE_LIB AND SIGHT_MEDIAPIPE_TEST_IMAGE)
                     foreach(kind IN ITEMS face body)
@@ -1375,7 +1375,7 @@ if(SIGHT_ANIMEGAN_MODEL)
                         set_tests_properties(sight_signals_obs_${kind}_receiver PROPERTIES
                             TIMEOUT 90
                             ENVIRONMENT
-                                "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=${kind};SIGHT_SMOKE_SIGNAL_CHANNEL=${kind};SIGHT_SMOKE_EXPECT_TASK=${kind};SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
+                                "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=${kind};SIGHT_SMOKE_SIGNAL_CHANNEL=${kind};SIGHT_SMOKE_EXPECT_TASK=${kind};SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
                     endforeach()
                 endif()
                 endif()
@@ -1420,7 +1420,7 @@ if(SIGHT_MEDIAPIPE_123_LIB AND SIGHT_IMAGE_SOURCE_MODULE AND
             set_tests_properties(sight_tasks_123_obs_static_${kind} PROPERTIES
                 TIMEOUT 90
                 ENVIRONMENT
-                    "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=${kind};SIGHT_SMOKE_SIGNAL_CHANNEL=${static_channel};SIGHT_SMOKE_STATIC_TRACKING=1;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${static_image}")
+                    "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=${kind};SIGHT_SMOKE_SIGNAL_CHANNEL=${static_channel};SIGHT_SMOKE_STATIC_TRACKING=1;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${static_image}")
         endif()
     endforeach()
 endif()
@@ -1438,7 +1438,7 @@ if(SIGHT_MEDIAPIPE_123_LIB AND SIGHT_HOLISTIC_MODEL AND
     set_tests_properties(sight_holistic_123_obs_three_snapshots PROPERTIES
         TIMEOUT 90
         ENVIRONMENT
-            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=holistic;SIGHT_SMOKE_SIGNAL_CHANNEL=holistic/face;SIGHT_SMOKE_HOLISTIC_TRIPLE=1;SIGHT_SMOKE_EXPECT_TASK=holistic;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_HOLISTIC_TEST_IMAGE}")
+            "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=holistic;SIGHT_SMOKE_SIGNAL_CHANNEL=holistic/face;SIGHT_SMOKE_HOLISTIC_TRIPLE=1;SIGHT_SMOKE_EXPECT_TASK=holistic;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_HOLISTIC_TEST_IMAGE}")
 endif()
 
 # OBS model -> one Holistic graph -> actual same-source overlay pixels.
@@ -1489,7 +1489,7 @@ if(SIGHT_MEDIAPIPE_123_LIB AND SIGHT_HOLISTIC_MODEL AND
         set_tests_properties(sight_holistic_123_obs_overlay_${overlay_variant} PROPERTIES
             TIMEOUT 90
             ENVIRONMENT
-               "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_unified_tracking_filter;SIGHT_SMOKE_TRACK_MODE=holistic;SIGHT_SMOKE_TRACK_EDGE=512;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_HOLISTIC_TEST_IMAGE};${overlay_args}")
+               "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.unified_tracking_filter;SIGHT_SMOKE_TRACK_MODE=holistic;SIGHT_SMOKE_TRACK_EDGE=512;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_HOLISTIC_TEST_IMAGE};${overlay_args}")
     endforeach()
 endif()
 
@@ -1510,7 +1510,7 @@ if(SIGHT_OBJECT_MODEL AND SIGHT_MEDIAPIPE_123_LIB AND
         set_tests_properties(sight_object_123_obs_${mode} PROPERTIES
             TIMEOUT 90
             ENVIRONMENT
-            "SIGHT_SMOKE_WIDTH=${SIGHT_OBJECT_TEST_WIDTH};SIGHT_SMOKE_HEIGHT=${SIGHT_OBJECT_TEST_HEIGHT};SIGHT_SMOKE_EFFECT=sight_unified_tracking_filter;SIGHT_SMOKE_TRACK_MODE=object;SIGHT_SMOKE_TRACK_EDGE=512;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_OBJECT_TEST_IMAGE};${object_extra}")
+            "SIGHT_SMOKE_WIDTH=${SIGHT_OBJECT_TEST_WIDTH};SIGHT_SMOKE_HEIGHT=${SIGHT_OBJECT_TEST_HEIGHT};SIGHT_SMOKE_EFFECT=lll.sight.unified_tracking_filter;SIGHT_SMOKE_TRACK_MODE=object;SIGHT_SMOKE_TRACK_EDGE=512;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_OBJECT_TEST_IMAGE};${object_extra}")
     endforeach()
 endif()
 
@@ -1575,13 +1575,13 @@ if(SIGHT_ENABLE_RTMW AND SIGHT_RTMW_MODEL AND SIGHT_RTMW_PERSON_DETECTOR
             "$<TARGET_FILE:sight_obs_effect_render_smoke>" "$<TARGET_FILE:live-latent-lab-sight>"
             "${SIGHT_RTMW_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
     set_tests_properties(sight_rtmw_obs_gpu PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE
-        ENVIRONMENT "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=rtmw;SIGHT_SMOKE_SIGNAL_CHANNEL=wholebody;SIGHT_SMOKE_EXPECT_TASK=rtmw;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_RTMW_DETECTOR=${SIGHT_RTMW_PERSON_DETECTOR};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
+        ENVIRONMENT "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=rtmw;SIGHT_SMOKE_SIGNAL_CHANNEL=wholebody;SIGHT_SMOKE_EXPECT_TASK=rtmw;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_RTMW_DETECTOR=${SIGHT_RTMW_PERSON_DETECTOR};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
     add_test(NAME sight_rtmw_obs_router_gpu
         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
             "$<TARGET_FILE:sight_obs_effect_render_smoke>" "$<TARGET_FILE:live-latent-lab-sight>"
             "${SIGHT_RTMW_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
     set_tests_properties(sight_rtmw_obs_router_gpu PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE
-        ENVIRONMENT "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_value_router_filter;SIGHT_SMOKE_ROUTER_SIGNAL=rtmw;SIGHT_SMOKE_EXPECT_TASK=rtmw;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_RTMW_DETECTOR=${SIGHT_RTMW_PERSON_DETECTOR};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
+        ENVIRONMENT "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.value_router_filter;SIGHT_SMOKE_ROUTER_SIGNAL=rtmw;SIGHT_SMOKE_EXPECT_TASK=rtmw;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_RTMW_DETECTOR=${SIGHT_RTMW_PERSON_DETECTOR};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
 
 endif()
 
@@ -1590,10 +1590,10 @@ if(SIGHT_ENABLE_RTMW AND SIGHT_RTMW_MODEL AND SIGHT_YOLOX_MODEL
    AND SIGHT_IMAGE_SOURCE_MODULE AND TARGET sight_obs_effect_render_smoke)
     foreach(kind IN ITEMS receiver router)
         if(kind STREQUAL "receiver")
-            set(_yolo_effect "sight_tracking_receiver_filter")
+            set(_yolo_effect "lll.sight.tracking_receiver_filter")
             set(_yolo_receiver "SIGHT_SMOKE_SIGNAL_PRODUCER=rtmw;SIGHT_SMOKE_SIGNAL_CHANNEL=wholebody")
         else()
-            set(_yolo_effect "sight_value_router_filter")
+            set(_yolo_effect "lll.sight.value_router_filter")
             set(_yolo_receiver "SIGHT_SMOKE_ROUTER_SIGNAL=rtmw")
         endif()
         add_test(NAME sight_rtmw_yolox_obs_${kind}
@@ -1613,7 +1613,7 @@ if(SIGHT_MEDIAPIPE_123_LIB AND SIGHT_MEDIAPIPE_FACE_MODEL AND
             "$<TARGET_FILE:sight_obs_effect_render_smoke>" "$<TARGET_FILE:live-latent-lab-sight>"
             "${SIGHT_MEDIAPIPE_FACE_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
     set_tests_properties(sight_consumers_obs_discovery PROPERTIES TIMEOUT 90
-        ENVIRONMENT "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=sight_tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=face;SIGHT_SMOKE_SIGNAL_CHANNEL=face;SIGHT_SMOKE_CONSUMER_DISCOVERY=1;SIGHT_SMOKE_EXPECT_TASK=face;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
+        ENVIRONMENT "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=face;SIGHT_SMOKE_SIGNAL_CHANNEL=face;SIGHT_SMOKE_CONSUMER_DISCOVERY=1;SIGHT_SMOKE_EXPECT_TASK=face;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
 endif()
 
 # Real six-mode switch qualification; model assets stay external.

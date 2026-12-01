@@ -307,7 +307,7 @@ void render(void* data,gs_effect_t*) {
 const char* name(void*){return "lll.sight Spatial Motion (DIS)";}
 }
 struct obs_source_info sight_spatial_motion_filter_info={
-    .id="sight_spatial_motion_filter",.type=OBS_SOURCE_TYPE_FILTER,
+    .id="lll.sight.spatial_motion_filter",.type=OBS_SOURCE_TYPE_FILTER,
     .output_flags=OBS_SOURCE_VIDEO,.get_name=name,.create=create,.destroy=destroy,
     .get_defaults=defaults,.get_properties=properties,.update=update,.video_render=render,
 };

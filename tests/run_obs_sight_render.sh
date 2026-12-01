@@ -39,7 +39,7 @@ if [[ -n "${SIGHT_SMOKE_EXPECT_TASK:-}" ]] && ! grep -Fq     "First real ${SIGHT
     echo "FAIL: no real MediaPipe Tasks tracking output for ${SIGHT_SMOKE_EXPECT_TASK}" >&2
     exit 1
 fi
-if [[ "${SIGHT_SMOKE_EFFECT:-}" == "sight_value_router_filter" ]] &&
+if [[ "${SIGHT_SMOKE_EFFECT:-}" == "lll.sight.value_router_filter" ]] &&
     ! grep -Fq 'First numeric effect update:' "$log"; then
     echo "FAIL: no real effect property updated by value router" >&2
     exit 1
@@ -49,7 +49,7 @@ if [[ -n "${SIGHT_SMOKE_ROUTER_GATE:-}" ]] &&
     echo 'FAIL: threshold gate identity marker absent' >&2
     exit 1
 fi
-if [[ "${SIGHT_SMOKE_EFFECT:-}" == "sight_tracking_receiver_filter" ]] &&
+if [[ "${SIGHT_SMOKE_EFFECT:-}" == "lll.sight.tracking_receiver_filter" ]] &&
     ! grep -Fq 'First shared tracking signal' "$log"; then
     echo "FAIL: no cross-instance tracking signal consumed" >&2
     exit 1

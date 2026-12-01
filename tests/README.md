@@ -91,7 +91,7 @@ do not establish live FPS on a user camera or GPU acceleration.
 
 The U²-Net model test checks the actual 320×320 NCHW ONNX input and the
 first 1×1×320×320 fused mask output. The OBS test registers the real
-`sight_u2net_filter` source and verifies the filter does not emit shader
+`lll.sight.u2net_filter` source and verifies the filter does not emit shader
 errors. An input with no recognizable foreground can validly yield an
 all-transparent matte; do not require synthetic gradients to have a subject.
 

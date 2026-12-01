@@ -2460,7 +2460,7 @@ static enum gs_color_space get_video_color_space(void *data, size_t count,
 }
 
 struct obs_source_info style_transfer_filter_info = {
-    .id = "style_transfer_filter",
+    .id = "lll.sight.style_transfer_filter",
     .type = OBS_SOURCE_TYPE_FILTER,
     .output_flags = OBS_SOURCE_VIDEO,
     .get_name = get_name,

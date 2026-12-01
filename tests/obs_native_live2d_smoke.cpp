@@ -51,7 +51,7 @@ int main(int argc,char** argv){
     auto make=[&](const char* name,const char* channel,const char* path){
         auto* c=obs_data_create();obs_data_set_string(c,"model_path",path);obs_data_set_string(c,"face_channel",channel);
         obs_data_set_int(c,"width",W);obs_data_set_int(c,"height",H);obs_data_set_bool(c,"idle",false);
-        auto* s=obs_source_create("sight_native_live2d_source",name,c,nullptr);obs_data_release(c);return s;
+        auto* s=obs_source_create("lll.sight.native_live2d_source",name,c,nullptr);obs_data_release(c);return s;
     };
     auto* a=make("native Live2D A","live2d-a",argv[2]);
     auto* b=make("native Live2D B","live2d-b",argv[2]);

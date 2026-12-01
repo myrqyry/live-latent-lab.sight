@@ -7,7 +7,7 @@ if [[ $# != 7 ]]; then
 fi
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
-SIGHT_SMOKE_WIDTH=512 SIGHT_SMOKE_HEIGHT=512 SIGHT_SMOKE_EFFECT=sight_u2net_filter \
+SIGHT_SMOKE_WIDTH=512 SIGHT_SMOKE_HEIGHT=512 SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter \
 SIGHT_SMOKE_IMAGE_PLUGIN="${OBS_IMAGE_SOURCE_MODULE:-/usr/local/lib/obs-plugins/image-source.so}" SIGHT_SMOKE_IMAGE_FILE="$7" \
 SIGHT_SMOKE_HYPERSHADER_MODULE="$4" SIGHT_SMOKE_HYPERSHADER_DATA="$5" \
 SIGHT_SMOKE_COMPOSED_EFFECT="$5/shaders/tests/sight_composed_flow_matte_probe.effect" \

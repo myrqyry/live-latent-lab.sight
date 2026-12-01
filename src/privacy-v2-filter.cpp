@@ -683,7 +683,7 @@ const char* name(void*) {return "lll.sight Privacy V2 — Conceal All Faces (Exp
 } // namespace
 
 struct obs_source_info sight_privacy_v2_filter_info={
-    .id="sight_privacy_v2_filter",
+    .id="lll.sight.privacy_v2_filter",
     .type=OBS_SOURCE_TYPE_FILTER,
     // The bounded freeze path draws the last approved masked frame itself
     // (gs_effect_loop + gs_draw_sprite) instead of the process_filter bracket,

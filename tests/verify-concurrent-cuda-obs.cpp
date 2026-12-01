@@ -68,12 +68,12 @@ int main(int argc,char** argv){
     info.output_flags=OBS_SOURCE_VIDEO;info.get_name=name;info.create=create;info.destroy=destroy;
     info.get_width=width;info.get_height=height;info.video_render=draw;obs_register_source(&info);
     std::array<Case,6> cases{{
-        {"sketch","neural_enhance_filter",nullptr,"model_path",gpu?"sight_sketch_gpu_stats_v1":"sight_sketch_capture_stats_v1",gpu?"uploads":"completed"},
-        {"depth","sight_depth_filter",nullptr,"model_path","sight_depth_buffer_stats_v1","uploads"},
-        {"cutout","sight_u2net_filter",nullptr,"model_path","sight_cutout_buffer_stats_v1","uploads"},
-        {"hed","sight_preprocessors_filter","hed","hed_model_path","sight_preprocessor_hed_stats_v1","hed_completed"},
-        {"teed","sight_preprocessors_filter","teed","teed_model_path","sight_preprocessor_teed_stats_v1","teed_completed"},
-        {"pidinet","sight_preprocessors_filter","pidinet","pidinet_model_path","sight_preprocessor_pidinet_stats_v1","pidinet_completed"}
+        {"sketch","lll.sight.neural_enhance_filter",nullptr,"model_path",gpu?"sight_sketch_gpu_stats_v1":"sight_sketch_capture_stats_v1",gpu?"uploads":"completed"},
+        {"depth","lll.sight.depth_filter",nullptr,"model_path","sight_depth_buffer_stats_v1","uploads"},
+        {"cutout","lll.sight.u2net_filter",nullptr,"model_path","sight_cutout_buffer_stats_v1","uploads"},
+        {"hed","lll.sight.preprocessors_filter","hed","hed_model_path","sight_preprocessor_hed_stats_v1","hed_completed"},
+        {"teed","lll.sight.preprocessors_filter","teed","teed_model_path","sight_preprocessor_teed_stats_v1","teed_completed"},
+        {"pidinet","lll.sight.preprocessors_filter","pidinet","pidinet_model_path","sight_preprocessor_pidinet_stats_v1","pidinet_completed"}
     }};
     bool ok=true;
     for(size_t i=0;i<cases.size();++i){

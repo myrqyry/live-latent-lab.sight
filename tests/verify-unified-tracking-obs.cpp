@@ -83,13 +83,13 @@ int main(int argc,char** argv){
     if(obs_reset_video(&v)!=OBS_VIDEO_SUCCESS)return 3;
     obs_module_t* m=nullptr;
     if(obs_open_module(&m,argv[1],argv[2])!=MODULE_SUCCESS||!obs_init_module(m))return 4;
-    const auto* name=obs_source_get_display_name("sight_unified_tracking_filter");
+    const auto* name=obs_source_get_display_name("lll.sight.unified_tracking_filter");
     if(!name||std::string(name)!="lll.sight Tracking"){
         puts("SIGHT_UNIFIED_REGISTRY=0");obs_shutdown();return 1;
     }
-    for(const auto* id:{"sight_face_motion_filter","sight_body_motion_filter",
-        "sight_hand_motion_filter","sight_holistic_motion_filter",
-        "sight_object_tracking_filter","sight_rtmw_tracking_filter","sight_touch_field_filter"}){
+    for(const auto* id:{"lll.sight.face_motion_filter","lll.sight.body_motion_filter",
+        "lll.sight.hand_motion_filter","lll.sight.holistic_motion_filter",
+        "lll.sight.object_tracking_filter","lll.sight.rtmw_tracking_filter","lll.sight.touch_field_filter"}){
         if(obs_source_get_display_name(id)){
             printf("FAIL: redundant tracker registered: %s\n",id);
             obs_shutdown();return 1;
@@ -124,9 +124,9 @@ int main(int argc,char** argv){
     obs_data_set_string(d,"holistic_signal_channel_body","unified/holistic/body");
     obs_data_set_string(d,"holistic_signal_channel_hand","unified/holistic/hand");
     obs_data_set_string(d,"rtmw_rtmw_person_detector",argv[12]);
-    auto* f=obs_source_create("sight_unified_tracking_filter","Unified tracking",d,nullptr);
+    auto* f=obs_source_create("lll.sight.unified_tracking_filter","Unified tracking",d,nullptr);
     obs_data_release(d);
-    auto* receiver=obs_source_create_private("sight_tracking_receiver_filter","Receiver",nullptr);
+    auto* receiver=obs_source_create_private("lll.sight.tracking_receiver_filter","Receiver",nullptr);
     if(!source||!f||!receiver)return 6;
     obs_source_filter_add(source,f);obs_source_inc_showing(source);
     auto* p=obs_source_properties(f);
@@ -182,7 +182,7 @@ int main(int argc,char** argv){
     obs_data_set_string(d,"body_model_path",argv[7]);
     obs_data_set_string(d,"body_mediapipe_runtime",argv[3]);
     obs_data_set_string(d,"body_signal_channel","unified/second");obs_data_set_bool(d,"body_draw_overlay",false);
-    auto* second=obs_source_create("sight_unified_tracking_filter","Independent tracking",d,nullptr);obs_data_release(d);
+    auto* second=obs_source_create("lll.sight.unified_tracking_filter","Independent tracking",d,nullptr);obs_data_release(d);
     if(!second)return 7;
     obs_source_filter_add(source,second);
     bool multiple=wait(source,[&]{return read(receiver,"unified/face",SIGHT_SNAPSHOT_FACE,478)&&

@@ -33,7 +33,7 @@ int main(int argc,char**argv){
  v.base_width=v.output_width=64;v.base_height=v.output_height=64;v.output_format=VIDEO_FORMAT_RGBA;
  CHECK(obs_reset_video(&v)==OBS_VIDEO_SUCCESS);
  obs_module_t*m=nullptr;CHECK(obs_open_module(&m,argv[1],argv[2])==MODULE_SUCCESS&&obs_init_module(m));
- auto*d=obs_data_create();obs_data_set_string(d,"model_path","");auto*s=obs_source_create_private("sight_depth_filter","diagnostic test",d);obs_data_release(d);CHECK(s);
+ auto*d=obs_data_create();obs_data_set_string(d,"model_path","");auto*s=obs_source_create_private("lll.sight.depth_filter","diagnostic test",d);obs_data_release(d);CHECK(s);
  auto*p=obs_source_properties(s);CHECK(p&&read(s,p,"No model selected"));
  model(s,"/nonexistent/sight-diagnostic-model.onnx");
  CHECK(wait(s,p,"Load failed"));
@@ -45,7 +45,7 @@ int main(int argc,char**argv){
  d=obs_data_create();obs_data_set_string(d,"tracking_mode","face");
  obs_data_set_string(d,"face_model_path",argv[3]);
  obs_data_set_string(d,"face_mediapipe_runtime","/nonexistent/sight-runtime.so");
- s=obs_source_create_private("sight_unified_tracking_filter","tracking diagnostic test",d);obs_data_release(d);CHECK(s);
+ s=obs_source_create_private("lll.sight.unified_tracking_filter","tracking diagnostic test",d);obs_data_release(d);CHECK(s);
  p=obs_source_properties(s);CHECK(p&&wait(s,p,"Load failed"));
  CHECK(read(s,p,"MediaPipe library missing or unverified ABI"));
  d=obs_data_create();obs_data_set_string(d,"tracking_mode","none");obs_source_update(s,d);obs_data_release(d);
