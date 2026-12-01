@@ -37,6 +37,12 @@ Choose a mode and model in **lll.sight Tracking**. Each instance runs
 one selected model pipeline; add another instance for simultaneous
 tracking. The six former standalone trackers are no longer registered.
 
+Persistent OBS source type IDs use the permanent `lll.sight.` namespace
+without legacy aliases. The main module is distinct from standalone
+experimental filters (including Ivme denoise, MI-GAN object removal,
+AI false-color and GAN edge dream); see [source type IDs and source ownership](docs/source-type-ids.md).
+The separate experiment registrations are not part of the default preview.
+
 ### Use with hypershader
 
 Sight provides reusable tracking, matte, depth, motion, optical flow and
