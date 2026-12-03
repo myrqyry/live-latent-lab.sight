@@ -67,6 +67,12 @@ probe ran 900 render cycles over 30 seconds without a missed scheduled render
 deadline on the tested GPU. This is backend/model-specific synthetic evidence,
 not universal zero-copy inference or a live streaming benchmark.
 
+Depth Camera retains its last successfully uploaded R8 visualization map.
+Byte-identical inference results reuse it without another GPU transfer;
+freshness, generation checks and the shared CPU depth ABI remain unchanged.
+See [depth frame exchange](docs/cuda-texture-interop.md#depth-camera-frame-exchange)
+for verification and limits.
+
 Subject Cutout supports U²-Net/U²-NetP, MODNet and Longpipe, per-instance
 Auto/CPU/required CUDA selection, adaptive optional flow and bounded shared
 matte/motion. See [cutout models](docs/model-downloads.md#subject-cutout-models),

@@ -24,6 +24,7 @@
 #include "core/depth_temporal_policy.hpp"
 #include "core/analysis_capture.hpp"
 #include "core/sight_depth_v1.h"
+#include "core/depth_texture.hpp"
 
 // Depth Anything v2: genuine ONNX depth inference, with independent
 // capture, CPU worker, and graphics texture ownership.
@@ -128,7 +129,7 @@ struct DepthFilter {
     // Graphics-thread resources; never touched by inference worker.
     gs_texrender_t *capture = nullptr;
     gs_stagesurf_t *stage = nullptr;
-    gs_texture_t *output_texture = nullptr; // Small one-channel alpha mask only
+    lll::DepthTexture output_texture; // Exact one-channel visualization cache
     gs_texrender_t *full_resolution = nullptr;
     gs_effect_t *matte_effect = nullptr; // GPU depth visualization/fog
     uint32_t stage_width = 0, stage_height = 0;
@@ -151,7 +152,7 @@ bool try_submit(DepthFilter*f,uint64_t generation,uint32_t w,uint32_t h,uint32_t
 bool try_copy_depth(DepthFilter*f,uint32_t&w,uint32_t&h,uint64_t&generation){
     std::unique_lock lock(f->output_mutex,std::try_to_lock);
     if(!lock||!f->output_sequence||f->output_generation!=f->model_generation||
-       (!f->new_output&&f->output_texture&&f->texture_generation==f->output_generation)||
+       (!f->new_output&&f->output_texture.get()&&f->texture_generation==f->output_generation)||
        f->output_mask.size()!=size_t(f->output_width)*f->output_height||f->output_mask.empty())return false;
     resize_pixels(f,f->upload_scratch,f->output_mask.size());
     std::memcpy(f->upload_scratch.data(),f->output_mask.data(),f->output_mask.size());
@@ -419,8 +420,7 @@ void destroy(void *data)
         f->worker.join();
 
     obs_enter_graphics();
-    if (f->output_texture)
-        gs_texture_destroy(f->output_texture);
+    f->output_texture.reset();
     if (f->full_resolution)
         gs_texrender_destroy(f->full_resolution);
     if (f->matte_effect)
@@ -620,9 +620,9 @@ void render(void *data, gs_effect_t *)
     if(!observe_geometry(f,width,height)){
         obs_source_skip_video_filter(f->context);return;
     }
-    if (f->reset_output_texture.exchange(false) && f->output_texture) {
-        gs_texture_destroy(f->output_texture);
-        f->output_texture = nullptr;
+    if (f->reset_output_texture.exchange(false)) {
+        f->output_texture.reset();
+        f->texture_generation=0;
     }
     if (!f->matte_effect) {
         char *path = obs_module_file("sight-depth-camera.effect");
@@ -701,17 +701,17 @@ void render(void *data, gs_effect_t *)
     if(f->view_mode==2){obs_source_skip_video_filter(f->context);return;}
     uint32_t mw=0,mh=0;uint64_t output_gen=0;
     if(try_copy_depth(f,mw,mh,output_gen)&&output_gen==f->model_generation){
-        if(!f->output_texture||gs_texture_get_width(f->output_texture)!=mw||
-           gs_texture_get_height(f->output_texture)!=mh){
-            if(f->output_texture)gs_texture_destroy(f->output_texture);
-            f->output_texture=gs_texture_create(mw,mh,GS_R8,1,nullptr,GS_DYNAMIC);
-        }
-        if(f->output_texture){
-            gs_texture_set_image(f->output_texture,f->upload_scratch.data(),mw,false);
-            f->texture_generation=output_gen;++f->uploads;
+        const auto transfer=f->output_texture.update(mw,mh,f->upload_scratch);
+        if(transfer!=lll::DepthTransfer::Failed){
+            f->texture_generation=output_gen;
+            if(transfer==lll::DepthTransfer::Uploaded)++f->uploads;
+        }else{
+            // Retry the latest result even if new_output was consumed by
+            // try_copy_depth. Do not render a previous generation/map.
+            f->texture_generation=0;
         }
     }
-    if(!f->model_ready||!f->output_texture||f->texture_generation!=f->model_generation){
+    if(!f->model_ready||!f->output_texture.get()||f->texture_generation!=f->model_generation){
         obs_source_skip_video_filter(f->context);return;
     }
     const uint64_t last_success = f->last_successful_ms.load();
@@ -730,7 +730,7 @@ void render(void *data, gs_effect_t *)
 
     // The map was inferred at <= 518px. The original colors must remain
     // full-resolution in the output; this capture stays on the GPU.
-    gs_texture_t *native_texture = f->output_texture;
+    gs_texture_t *native_texture = f->output_texture.get();
     if (f->view_mode == 1) {
         // Fog needs the original RGB, but a grayscale depth map does not.
         // Avoid an unnecessary full-resolution FBO pass in the default mode.
@@ -767,7 +767,7 @@ void render(void *data, gs_effect_t *)
         obs_source_skip_video_filter(f->context);return;
     }
     gs_effect_set_texture(source_param, native_texture);
-    gs_effect_set_texture(mask_param, f->output_texture);
+    gs_effect_set_texture(mask_param, f->output_texture.get());
     auto *view_param = gs_effect_get_param_by_name(f->matte_effect, "view_mode");
     auto *fog_param = gs_effect_get_param_by_name(f->matte_effect, "fog_strength");
     if (!view_param || !fog_param) {

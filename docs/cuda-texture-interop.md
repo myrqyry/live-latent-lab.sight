@@ -166,6 +166,35 @@ and deferred geometry regression. Counts cover instrumented pixel
 vectors, not all ONNX or driver allocations. GPU-native model I/O
 binding and staging removal are not implemented for Depth yet.
 
+### Exact visualization texture reuse (2026-12-03)
+
+Depth Camera's grayscale and fog visualization compare the full new R8
+map against the last successful graphics upload, including dimensions.
+The extra retained CPU row storage is bounded by 518×518 bytes per
+instance; no perceptual threshold or normalization change. Identical
+maps still represent genuine completed inferences and refresh existing
+result metadata; shared CPU depth publication and inference cadence
+are unchanged. Analysis-only mode still does not upload a visualization
+texture. Changed bytes upload to the same texture, with padded row
+pitch honored. Generation reset releases the cache. Invalid or failed
+transfers cannot certify a texture; the filter passes through until
+a later render successfully transfers the latest snapshot.
+
+The native CTest `sight_depth_texture_native` (or
+`bash tests/run_depth_texture_obs.sh`) verifies 120 unchanged updates
+without new uploads, byte-exact changed pixels, dimension changes,
+invalid-input recovery, reset and independent instances. Seven
+existing focused tests passed against the rebuilt module, including
+actual ONNX depth and OBS expiry, buffer reuse and source resize.
+The static 320×180 fixture completed eight 252×140 inferences with
+one actual upload and stable instrumented workspace growths (8).
+After changing inference edge to 336, growths stabilized at 16 and
+the model load count remained one. The resize check measured zero
+immediate passthrough pixel differences. These are software OpenGL
+transfer and real-model regression checks, not a physical GPU
+latency benchmark; a forced driver map failure was not exercised.
+This optimization still copies new CPU results for exact comparison.
+
 ## Preprocessors frame and model workspaces (2026-11-28)
 
 Preprocessors has no independent CPU image snapshot consumer, so the

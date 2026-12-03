@@ -890,6 +890,21 @@ target_include_directories(sight_depth_temporal_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
 add_test(NAME sight_depth_temporal_policy COMMAND sight_depth_temporal_test)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SIGHT_OBS_LIBRARY)
+    find_program(SIGHT_XVFB_RUN xvfb-run)
+    if(SIGHT_XVFB_RUN)
+        add_executable(sight_depth_texture_obs_test tests/depth_texture_obs.cpp)
+        target_include_directories(sight_depth_texture_obs_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SIGHT_OBS_INCLUDE}")
+        target_link_libraries(sight_depth_texture_obs_test PRIVATE "${SIGHT_OBS_LIBRARY}")
+        add_test(NAME sight_depth_texture_native
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_depth_texture_obs.sh"
+                "$<TARGET_FILE:sight_depth_texture_obs_test>")
+        set_tests_properties(sight_depth_texture_native PROPERTIES TIMEOUT 35)
+    endif()
+endif()
+
+
 set(SIGHT_DEPTH_MODEL "" CACHE FILEPATH
     "Pinned Depth Anything V2 small ONNX float32 model for real model/OBS tests")
 if(SIGHT_DEPTH_MODEL)

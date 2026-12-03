@@ -25,6 +25,12 @@ int main(){
     CHECK(f.new_output&&f.upload_scratch.empty());
     CHECK(try_copy_depth(&f,w,h,generation)&&w==2&&h==2&&generation==1);
     CHECK(f.output_mask[0]==90&&f.upload_scratch[0]==90);
+    // A failed GPU transfer consumes the pending flag but never certifies
+    // a texture generation. The same published result remains retryable.
+    CHECK(!f.new_output);
+    f.texture_generation=0;
+    CHECK(try_copy_depth(&f,w,h,generation)&&generation==1&&f.upload_scratch[0]==90);
+
     CHECK(observe_geometry(&f,320,180));
     CHECK(nonblocking(f.input_mutex,[&]{return !observe_geometry(&f,480,270);}));
     CHECK(f.source_geometry.width==320&&f.model_generation==1);
