@@ -207,3 +207,52 @@ capacity does not grow after warmup. The rebuilt Sight module and all
 seven focused VRM tests passed, including native OBS rendering,
 expression motion and loss recovery. Counts are loop-work measurements,
 not whole-frame timings or production-avatar benchmarks.
+
+### Real-avatar CPU benchmark (2026-12-03)
+
+Run `bash tests/run_vrm_deform_benchmark.sh /path/to/model.vrm`
+with a local VRM file, GCC-compatible C++20 compiler, Python 3,
+nlohmann-json headers and a checkout containing the historical baseline
+commit ff80dd980ada258fb2cdc8bf926686598953d9a2. Multiple model arguments
+reuse the compiled probe. The script extracts the original deformation
+function from that revision and compiles it alongside the current
+implementation with identical arithmetic helpers and optimization flags
+(-O3 -DNDEBUG). Model loading and timing-independent comparison/counters
+are outside the measured intervals. The probe alternates execution order,
+warms up eight poses, measures 120 changing poses, and rejects any
+nonfinite or bit-different output position. It measures CPU deformation,
+not tracking, cache-hit rendering, GPU uploads or overall frame time.
+No model assets or personal paths are included.
+
+Three repeated runs on Ryzen 7 7700, Linux Mint, current baseline
+graphics-independent deformation code:
+
+| Local asset | Vertices | Surface morph targets | Baseline median range | Optimized median range |
+|---|---:|---:|---:|---:|
+| Complex VRM 0.x (18 surfaces, 54 bones) | 65,646 | 393 | 2.191-2.211 ms | 2.005-2.014 ms |
+| Smaller VRM 1.0 (49 surfaces, 23 bones) | 19,028 | 7 | 73.1-73.7 us | 77.2-77.9 us |
+
+All 720 timed poses matched bit-for-bit (plus warmup poses). The
+complex model improved about 9.3-9.8% in deformation throughput;
+the smaller model regressed about 4 us per evaluation. No steady
+workspace capacity growth on either. Complex model p95 baseline
+2.277-3.052 ms, optimized 2.030-2.062 ms. Smaller model p95 baseline
+75.5-90.7 us, optimized 78.3-85.0 us. Uncontrolled concurrent desktop
+activity means these are local measurements, not universal guarantees.
+
+Separate isolated software-OpenGL native OBS probes rendered both
+avatars with valid colored alpha pixels and coverage properties.
+The smaller avatar passed the existing expression/easing/loss-return
+check. The complex avatar visibly responded to jawOpen (292 changed
+channels, initial change 171) and returned exactly to neutral, but did
+not satisfy the fixture's absolute requirement for an additional
+200 changed channels during easing. The generic smoke therefore
+failed for that avatar; full production-rig motion qualification
+remains outstanding. Do not interpret its final generic error as
+absence of rendered pixels. Existing generated VRM tests remain green.
+
+GPU skinning is still an architectural candidate, not an implemented
+feature. It would need bounded joint/morph buffers, backend-compatible
+shader support, CPU fallback, exact/defined-tolerance geometry and
+pixel validation, and end-to-end timing. No physical GPU speedup
+or deployment is claimed.
