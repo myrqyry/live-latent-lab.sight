@@ -128,6 +128,86 @@ static std::filesystem::path fixture(const std::filesystem::path &root, bool v1,
   file.write((const char *)bytes.data(), bytes.size());
   return path;
 }
+// Compare against the original per-influence matrix calculation, including
+// two surfaces sharing one skin, another skin with different inverse binds,
+// changing pose, morphs, non-unit weights and the zero-weight fallback.
+static void verify_joint_palette() {
+  using namespace sight::vrm;
+  Asset a;
+  a.nodes.resize(4);
+  a.nodes[0].translation = {.2f,-.5f,.3f};
+  a.nodes[1].parent = 0;
+  a.nodes[1].translation = {.1f,.8f,0};
+  a.nodes[2].parent = 1;
+  a.nodes[2].translation = {.6f,0,.2f};
+  a.nodes[3].translation = {1,2,3};
+  a.bones = {{"upper",1},{"lower",2}};
+  a.skins.resize(2);
+  for (int n=0;n<2;++n) {
+    a.skins[n].joints = {1,2,3};
+    a.skins[n].inverse_bind = {
+      trs({-.2f,-.1f,float(n)}, {}, {1,1,1}),
+      trs({.1f,.2f,-.3f}, {}, {1,.8f,1}),
+      identity()
+    };
+  }
+  constexpr size_t vertex_count=4096;
+  for(int n=0;n<3;++n){
+    Surface surface;
+    surface.node=0; surface.skin=n==2?1:0; surface.mesh=n;
+    surface.vertices.resize(vertex_count);
+    surface.morph_positions.resize(1,std::vector<Vec3>(vertex_count,{.07f,-.03f,.1f}));
+    for(size_t i=0;i<vertex_count;++i){
+      auto &v=surface.vertices[i];
+      v.position={float(i%31)/30.f,float(i%17)/16.f,.4f};
+      v.joints={0,1,2,-1};
+      v.weights=i%8?std::array<float,4>{.3f,.5f,0.f,.2f}:std::array<float,4>{0,0,0,1};
+    }
+    a.surfaces.push_back(std::move(surface));
+    a.expressions["test"].push_back({n,-1,0,.5f});
+  }
+  for(int step=0;step<3;++step){
+    Pose pose;
+    pose.bone_rotation["upper"]=from_euler(.1f*step,.2f,-.3f);
+    pose.bone_rotation["lower"]=from_euler(-.2f,.3f*step,.1f);
+    pose.expressions["test"]=.6f;
+    const Mat4 root=trs(a.nodes[0].translation,{}, {1,1,1});
+    const Mat4 upper=multiply(root,multiply(trs(a.nodes[1].translation,{}, {1,1,1}),
+                                           trs({},pose.bone_rotation["upper"],{1,1,1})));
+    const Mat4 lower=multiply(upper,multiply(trs(a.nodes[2].translation,{}, {1,1,1}),
+                                             trs({},pose.bone_rotation["lower"],{1,1,1})));
+    DeformStats stats;
+    const auto frame=deform(a,pose,&stats);
+    size_t expected_influences=0;
+    for(size_t n=0;n<a.surfaces.size();++n){
+      const auto &surface=a.surfaces[n];
+      const auto &skin=a.skins[surface.skin];
+      for(size_t i=0;i<vertex_count;++i){
+        const auto &v=surface.vertices[i];
+        auto p=v.position;
+        const auto &delta=surface.morph_positions[0][i];
+        const float w=.5f*pose.expressions["test"];
+        p.x+=delta.x*w;p.y+=delta.y*w;p.z+=delta.z*w;
+        Vec3 want{};
+        float sum=0;
+        for(int k=0;k<2;++k){
+          const float weight=v.weights[k];
+          if(weight<=0)continue;
+          auto transformed=transform_point(multiply(k==0?upper:lower,skin.inverse_bind[k]),p);
+          want.x+=transformed.x*weight;want.y+=transformed.y*weight;want.z+=transformed.z*weight;
+          sum+=weight;++expected_influences;
+        }
+        want=sum>0?Vec3{want.x/sum,want.y/sum,want.z/sum}:transform_point(root,p);
+        const auto &actual=frame[n].positions[i];
+        assert(actual.x==want.x && actual.y==want.y && actual.z==want.z);
+      }
+    }
+    assert(stats.joint_matrix_products==4);
+    assert(stats.skin_influences==expected_influences);
+    std::cout<<"VRM_JOINT_PALETTE products="<<stats.joint_matrix_products
+             <<" influences="<<stats.skin_influences<<" exact=1\n";
+  }
+}
 int main(int argc, char **argv) {
   if (argc == 3 && std::strcmp(argv[1], "--make-fixture") == 0) {
     const auto dest = std::filesystem::path(argv[2]);
@@ -157,6 +237,7 @@ int main(int argc, char **argv) {
               << " expressions=" << live.expressions.size() << "\n";
     return vertices > 0 && triangles > 0 ? 0 : 1;
   }
+  verify_joint_palette();
   const auto dir =
       std::filesystem::temp_directory_path() / "sight-vrm-asset-test";
   std::filesystem::create_directories(dir);

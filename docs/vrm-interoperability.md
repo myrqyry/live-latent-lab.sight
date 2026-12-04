@@ -132,3 +132,32 @@ calls and four reuses in the final run (timing-dependent). The rebuilt
 module and all seven focused VRM CTests passed. This supersedes the
 previous section's unconditional CPU-deformation-per-render behavior.
 No physical GPU timings or complex production avatar qualification.
+
+### Pose-local joint matrix palettes (2026-12-03)
+
+Moving avatars now compute each used skin joint's global transform
+times inverse-bind matrix once per deformation. The result is shared
+across vertices and surfaces of that skin. Separate skins keep separate
+palettes even when their joint node IDs match. Products are initialized
+lazily at the first positive-weight reference; unused joints do not
+trigger matrix multiplication. Palettes expire at the end of the
+deformation, so changing poses never reuse old joint transforms.
+Morph arithmetic, influence order, weight normalization and the
+unweighted vertex fallback remain unchanged.
+
+An instrumented asset regression compares every output position
+exactly against the original per-influence multiplication formula
+over three changing poses, 12,288 vertices, three surfaces and two
+skins with distinct inverse binds. Each deformation processes 21,504
+valid influences with four joint matrix products (previously one
+product per influence). The existing two-argument deformation entry
+point remains available; the optional stats overload counts actual
+joint products and processed influences.
+
+The rebuilt Sight module and all seven focused VRM CTests passed,
+including real libobs rendering, neutral reuse, zoom, animated
+expression morphs and loss recovery. The matrix-product counts are
+not a whole-frame speed measurement. The per-deformation palette
+allocates bounded storage proportional to the loaded skin joint
+counts; persistent workspaces and production-avatar timing remain
+future work.

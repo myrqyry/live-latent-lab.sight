@@ -75,5 +75,11 @@ Vec3 transform_point(const Mat4 &m, Vec3 p);
 Quat from_euler(float x, float y, float z);
 Mat4 trs(Vec3 t, Quat q, Vec3 s);
 bool load(const std::string &filename, Asset &out, std::string &error);
+struct DeformStats {
+  uint64_t joint_matrix_products = 0;
+  uint64_t skin_influences = 0;
+};
+std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose,
+                                 DeformStats *stats);
 std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose);
 } // namespace sight::vrm

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 namespace sight::vrm {
@@ -404,6 +405,13 @@ bool load(const std::string &filename, Asset &out, std::string &error) {
   }
 }
 std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose) {
+  return deform(asset, pose, nullptr);
+}
+std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose,
+                                 DeformStats *stats) {
+  if (stats)
+    *stats = {};
+
   std::vector<Mat4> global(asset.nodes.size());
   std::vector<uint8_t> visited(asset.nodes.size(), 0);
   auto visit = [&](auto &&self, int n, int depth) -> void {
@@ -432,9 +440,18 @@ std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose) {
   };
   for (size_t i = 0; i < asset.nodes.size(); ++i)
     visit(visit, int(i), 0);
+  // Products are pose-local and skin-local (inverse binds can differ
+  // even for the same node). Share them across all surfaces using a skin.
+  // Lazily compute only joints referenced by a positive vertex weight.
+  std::vector<std::vector<std::optional<Mat4>>> palettes(asset.skins.size());
   std::vector<FrameSurface> out(asset.surfaces.size());
   for (size_t s = 0; s < asset.surfaces.size(); ++s) {
     const auto &surface = asset.surfaces[s];
+    const bool skinned_surface = valid(surface.skin, asset.skins.size());
+    const Skin *skin = skinned_surface ? &asset.skins[surface.skin] : nullptr;
+    auto *palette = skinned_surface ? &palettes[surface.skin] : nullptr;
+    if (palette && palette->empty())
+      palette->resize(skin->joints.size());
     auto &dst = out[s].positions;
     dst.resize(surface.vertices.size());
     std::vector<float> weights(surface.morph_positions.size(), 0.f);
@@ -465,17 +482,24 @@ std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose) {
         p.z += d.z * w;
       }
       const auto &v = surface.vertices[i];
-      if (valid(surface.skin, asset.skins.size())) {
-        const auto &skin = asset.skins[surface.skin];
+      if (skin) {
         Vec3 mixed{};
         float sum = 0;
         for (int k = 0; k < 4; ++k) {
           const float w = v.weights[k];
-          if (w <= 0 || !valid(v.joints[k], skin.joints.size()))
+          if (w <= 0 || !valid(v.joints[k], skin->joints.size()))
             continue;
-          const int joint = skin.joints[v.joints[k]];
-          const auto skinned = transform_point(
-              multiply(global[joint], skin.inverse_bind[v.joints[k]]), p);
+          const auto index = v.joints[k];
+          auto &matrix = (*palette)[index];
+          if (!matrix) {
+            matrix.emplace(multiply(global[skin->joints[index]],
+                                    skin->inverse_bind[index]));
+            if (stats)
+              ++stats->joint_matrix_products;
+          }
+          if (stats)
+            ++stats->skin_influences;
+          const auto skinned = transform_point(*matrix, p);
           mixed.x += skinned.x * w;
           mixed.y += skinned.y * w;
           mixed.z += skinned.z * w;
