@@ -513,9 +513,11 @@ void deform_into(const Asset &asset, const Pose &pose,
     if (stats)
       stats->morph_vertex_visits += uint64_t(dst.size()) * active.size();
 #ifdef SIGHT_HAVE_RUST_VRM_CORE
-    // Conservative, opt-in threshold: avoid the FFI/setup cost for small
-    // surfaces. This is a policy, not a universal performance crossover.
-    if (backend == DeformBackend::Auto && dst.size() >= 4096 &&
+    // Local real-avatar sweep favored 2048 over 4096 and 1024.
+    // This is a conservative opt-in policy, not a universal crossover.
+    constexpr size_t min_rust_surface_vertices = 2048;
+    if (backend == DeformBackend::Auto &&
+        dst.size() >= min_rust_surface_vertices &&
         active.size() <= 128 && (skin || !surface.morph_positions.empty())) {
       auto &matrices = workspace.rust_matrices;
       resize(matrices, skin ? skin->joints.size() : 0);

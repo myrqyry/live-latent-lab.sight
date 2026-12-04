@@ -357,3 +357,45 @@ avatar smoke threshold failure is not resolved by this change.
 Local build-public was configured with the VRM option enabled for
 qualification; default source configuration is unchanged. No install
 or push was performed.
+
+### Measured dispatch cutoff and combined Rust qualification (2026-12-03)
+
+The opt-in VRM policy now uses a minimum surface size of 2,048
+vertices, replacing the provisional 4,096 cutoff above. Eligibility
+still requires a skin or authored morphs and at most 128 active
+targets; rigid surfaces, smaller surfaces and excessive active
+targets retain C++. This is a local evidence-based heuristic, not
+a universal crossover for every CPU or avatar.
+
+A temporary benchmark build compared 4,096, 2,048 and 1,024 thresholds
+using the same executable (the threshold was read from an environment
+variable solely in the experiment). The complex local model's hybrid
+median times were 0.500, 0.399 and 0.415 ms, respectively. Eight smaller
+local avatars remained on C++ at all three thresholds. All 3,240
+timed poses matched bitwise. Timing varied with desktop load and the
+experimental per-surface environment lookup; the production path
+uses a constant and has no environment lookup.
+
+The final production-source benchmark
+`bash tests/run_vrm_rust_benchmark.sh model.vrm [model.vrm ...]`
+compared nine local avatars over 120 changing poses each. The complex
+65,646-vertex VRM used Rust for 15 of 18 surfaces and achieved
+0.405791 ms median against C++ 0.662396 ms (1.63236x throughput).
+Its p95 was 0.424565 versus 0.668055 ms. The eight smaller avatars
+remained entirely on C++, with paired median throughput ratios
+0.9927–1.0091. All 1,080 final timed poses matched bitwise and had
+zero steady workspace capacity growth. These are CPU deformation
+measurements, not whole-frame or GPU performance claims.
+
+The new regression covers 2,047 versus 2,048 vertices, 129 active
+morphs and rigid surfaces, with exact positions and steady workspace
+reuse. The native generated fixture now exercises the exact 2,048
+threshold. With both SIGHT_ENABLE_RUST_VRM_CORE and
+SIGHT_ENABLE_RUST_PREPROCESSOR_CORE enabled in build-public, the
+module built and all 17 focused VRM, preprocessor, Rust ABI, native
+interface and real depth OBS tests passed before and after the
+cutoff change. The missing-model tests verify safe fallback, not
+execution of the absent HED/PiDiNet/TEED models. Default build options
+remain OFF. Full-suite, cross-platform and production-rig motion
+qualification remain outstanding. Neither installation nor publication
+was performed.

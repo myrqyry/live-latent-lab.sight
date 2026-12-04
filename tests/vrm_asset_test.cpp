@@ -113,7 +113,7 @@ static std::filesystem::path fixture(const std::filesystem::path &root, bool v1,
     // Same two drawn triangles and bounds, but a large deformation
     // domain. Extra unreferenced vertices deliberately isolate dispatch
     // and exact pixel parity without adding raster overdraw.
-    constexpr size_t count=4096, pos_bytes=count*3*sizeof(float),
+    constexpr size_t count=2048, pos_bytes=count*3*sizeof(float),
                      uv_bytes=count*2*sizeof(float);
     binary.assign(pos_bytes+sizeof(indices)+uv_bytes,0);
     std::memcpy(binary.data(),vertices,sizeof(vertices));
@@ -338,6 +338,49 @@ static void verify_sparse_morphs() {
                <<" baseline="<<count*targets<<" exact=1\n";
   }
 }
+#ifdef SIGHT_HAVE_RUST_VRM_CORE
+static void verify_rust_dispatch_boundary() {
+  using namespace sight::vrm;
+  Asset asset;
+  asset.nodes.resize(1);
+  const size_t sizes[] = {2047, 2048, 2048, 2048};
+  const size_t targets[] = {1, 1, 129, 0};
+  for (int mesh = 0; mesh < 4; ++mesh) {
+    Surface surface;
+    surface.node = 0;
+    surface.mesh = mesh;
+    surface.vertices.resize(sizes[mesh]);
+    surface.morph_positions.resize(targets[mesh],
+        std::vector<Vec3>(sizes[mesh], {.01f, -.02f, .03f}));
+    for (size_t i = 0; i < sizes[mesh]; ++i)
+      surface.vertices[i].position = {float(i % 11), .25f, -.75f};
+    for (size_t target = 0; target < targets[mesh]; ++target)
+      asset.expressions["test"].push_back({mesh, -1, int(target), .5f});
+    asset.surfaces.push_back(std::move(surface));
+  }
+  DeformWorkspace cpp, hybrid;
+  for (int i = 0; i < 3; ++i) {
+    Pose pose;
+    pose.expressions["test"] = .5f + .1f * i;
+    deform_into(asset, pose, cpp);
+    DeformStats stats;
+    deform_into(asset, pose, hybrid, &stats, DeformBackend::Auto);
+    // Only the exact-cutoff surface with a supported morph count qualifies.
+    assert(hybrid.rust_surfaces == 1 && hybrid.cpp_surfaces == 3);
+    if (i > 0)
+      assert(stats.workspace_growths == 0);
+    for (size_t s = 0; s < cpp.frame.size(); ++s)
+      for (size_t v = 0; v < cpp.frame[s].positions.size(); ++v) {
+        const auto &l = cpp.frame[s].positions[v];
+        const auto &r = hybrid.frame[s].positions[v];
+        assert(std::memcmp(&l.x, &r.x, sizeof(float)) == 0 &&
+               std::memcmp(&l.y, &r.y, sizeof(float)) == 0 &&
+               std::memcmp(&l.z, &r.z, sizeof(float)) == 0);
+      }
+  }
+  std::cout << "VRM_RUST_CUTOFF 2047_cpp=1 2048_rust=1 excess_morphs_cpp=1 rigid_cpp=1 PASS=1\n";
+}
+#endif
 int main(int argc, char **argv) {
   if (argc == 3 && (std::strcmp(argv[1], "--make-fixture") == 0 ||
                     std::strcmp(argv[1], "--make-large-fixture") == 0)) {
@@ -370,6 +413,9 @@ int main(int argc, char **argv) {
     return vertices > 0 && triangles > 0 ? 0 : 1;
   }
   verify_joint_palette();
+#ifdef SIGHT_HAVE_RUST_VRM_CORE
+  verify_rust_dispatch_boundary();
+#endif
   verify_sparse_morphs();
   const auto dir =
       std::filesystem::temp_directory_path() / "sight-vrm-asset-test";
