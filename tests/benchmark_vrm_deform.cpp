@@ -7,9 +7,11 @@
 #include <iostream>
 #include <stdexcept>
 using namespace sight::vrm;
+#ifndef SIGHT_VRM_COMPARE_RUST
 namespace sight::vrm {
 std::vector<FrameSurface> baseline_deform(const Asset&,const Pose&);
 }
+#endif
 using Clock=std::chrono::steady_clock;
 static bool exact(const std::vector<FrameSurface>& a,
                   const std::vector<FrameSurface>& b) {
@@ -42,6 +44,10 @@ int main(int argc,char** argv){
   }
   constexpr int warmup=8, frames=120;
   DeformWorkspace ws;
+#ifdef SIGHT_VRM_COMPARE_RUST
+  DeformWorkspace cpp;
+  uint64_t rust_surfaces=0, cpp_surfaces=0;
+#endif
   std::vector<double> old_ms,new_ms;
   uint64_t growths=0,products=0,influences=0;
   for(int step=0;step<warmup+frames;++step){
@@ -57,15 +63,29 @@ int main(int argc,char** argv){
       if((n++ + size_t(step/15))%std::max<size_t>(1,a.expressions.size())<3)
         pose.expressions[name]=.5f+.4f*std::sin(float(step)*.13f+float(n));
     }
+#ifdef SIGHT_VRM_COMPARE_RUST
+    const auto &old=cpp.frame;
+#else
     std::vector<FrameSurface> old;
+#endif
     DeformStats stats;
     double before=0,after=0;
     auto original=[&]{
-      auto start=Clock::now();old=baseline_deform(a,pose);
+      auto start=Clock::now();
+#ifdef SIGHT_VRM_COMPARE_RUST
+      deform_into(a,pose,cpp);
+#else
+      old=baseline_deform(a,pose);
+#endif
       before=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
     };
     auto optimized=[&]{
-      auto start=Clock::now();deform_into(a,pose,ws);
+      auto start=Clock::now();
+#ifdef SIGHT_VRM_COMPARE_RUST
+      deform_into(a,pose,ws,nullptr,DeformBackend::Auto);
+#else
+      deform_into(a,pose,ws);
+#endif
       after=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
     };
     if(step%2){optimized();original();}else{original();optimized();}
@@ -73,7 +93,12 @@ int main(int argc,char** argv){
     if(step>=warmup){
       old_ms.push_back(before);new_ms.push_back(after);
       // Counters collected outside the timed region.
+#ifdef SIGHT_VRM_COMPARE_RUST
+      deform_into(a,pose,ws,&stats,DeformBackend::Auto);
+      rust_surfaces+=ws.rust_surfaces;cpp_surfaces+=ws.cpp_surfaces;
+#else
       deform_into(a,pose,ws,&stats);
+#endif
       growths+=stats.workspace_growths;products+=stats.joint_matrix_products;
       influences+=stats.skin_influences;
     }
@@ -82,9 +107,16 @@ int main(int argc,char** argv){
   std::cout<<"VRM_BENCH vertices="<<vertices<<" triangles="<<triangles
       <<" surfaces="<<a.surfaces.size()<<" targets="<<targets
       <<" bones="<<a.bones.size()<<" frames="<<frames
+#ifdef SIGHT_VRM_COMPARE_RUST
+      <<" cpp_median_ms="<<b<<" hybrid_median_ms="<<o
+      <<" cpp_p95_ms="<<quantile(old_ms,.95)
+      <<" hybrid_p95_ms="<<quantile(new_ms,.95)
+      <<" rust_surfaces="<<rust_surfaces<<" cpp_surfaces="<<cpp_surfaces
+#else
       <<" baseline_median_ms="<<b<<" optimized_median_ms="<<o
       <<" baseline_p95_ms="<<quantile(old_ms,.95)
       <<" optimized_p95_ms="<<quantile(new_ms,.95)
+#endif
       <<" median_speedup="<<b/o<<" joint_products="<<products
       <<" influences="<<influences<<" steady_growths="<<growths<<" exact=1\n";
 }

@@ -579,6 +579,8 @@ target_link_libraries(sight_live2d_intake_test PRIVATE nlohmann_json::nlohmann_j
 target_compile_options(sight_live2d_intake_test PRIVATE -UNDEBUG)
 add_test(NAME sight_live2d_intake_unit COMMAND sight_live2d_intake_test)
 
+option(SIGHT_ENABLE_RUST_VRM_CORE
+    "Use experimental Rust VRM deformation for larger surfaces" OFF)
 add_executable(sight_vrm_asset_test tests/vrm_asset_test.cpp src/vrm/vrm_asset.cpp)
 target_include_directories(sight_vrm_asset_test PRIVATE src)
 target_link_libraries(sight_vrm_asset_test PRIVATE nlohmann_json::nlohmann_json)
@@ -659,7 +661,8 @@ if(SIGHT_XVFB_RUN)
             "$<TARGET_FILE:sight_obs_native_vrm_smoke>"
             "$<TARGET_FILE:live-latent-lab-sight>"
             "$<TARGET_FILE:sight_vrm_asset_test>"
-            "${SIGHT_XVFB_RUN}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+            "${SIGHT_XVFB_RUN}" "${CMAKE_CURRENT_SOURCE_DIR}/data"
+            "${SIGHT_ENABLE_RUST_VRM_CORE}")
     set_tests_properties(sight_native_vrm_obs_render PROPERTIES TIMEOUT 30)
 endif()
 if(SIGHT_CUBISM_SDK_ROOT AND SIGHT_XVFB_RUN)
@@ -1658,6 +1661,7 @@ if(SIGHT_ENABLE_RTMW AND SIGHT_RTMW_MODEL AND SIGHT_YOLOX_MODEL AND
     endif()
 endif()
 
+include(cmake/rust-frame-core.cmake)
 include(cmake/preprocessors.cmake)
 
 # Optional NVIDIA/OpenGL texture path; baseline platforms have no CUDA

@@ -18,7 +18,7 @@ static void word(std::vector<uint8_t> &bytes, uint32_t value) {
     bytes.push_back(uint8_t(value >> (i * 8)));
 }
 static std::filesystem::path fixture(const std::filesystem::path &root, bool v1,
-                                     bool cycle = false) {
+                                     bool cycle = false, bool large = false) {
   nlohmann::json ext =
       v1 ? nlohmann::json{{"VRMC_vrm",
                            {{"specVersion", "1.0"},
@@ -109,6 +109,24 @@ static std::filesystem::path fixture(const std::filesystem::path &root, bool v1,
   std::memcpy(binary.data() + 48, indices, sizeof(indices));
   const float uvs[8] = {0, 0, 1, 0, 0, 1, .5f, .5f};
   std::memcpy(binary.data() + 60, uvs, sizeof(uvs));
+  if (large) {
+    // Same two drawn triangles and bounds, but a large deformation
+    // domain. Extra unreferenced vertices deliberately isolate dispatch
+    // and exact pixel parity without adding raster overdraw.
+    constexpr size_t count=4096, pos_bytes=count*3*sizeof(float),
+                     uv_bytes=count*2*sizeof(float);
+    binary.assign(pos_bytes+sizeof(indices)+uv_bytes,0);
+    std::memcpy(binary.data(),vertices,sizeof(vertices));
+    std::memcpy(binary.data()+pos_bytes,indices,sizeof(indices));
+    std::memcpy(binary.data()+pos_bytes+sizeof(indices),uvs,sizeof(uvs));
+    j["buffers"][0]["byteLength"]=binary.size();
+    j["bufferViews"][0]["byteLength"]=pos_bytes;
+    j["bufferViews"][1]["byteOffset"]=pos_bytes;
+    j["bufferViews"][2]["byteOffset"]=pos_bytes+sizeof(indices);
+    j["bufferViews"][2]["byteLength"]=uv_bytes;
+    j["accessors"][0]["count"]=count;
+    j["accessors"][2]["count"]=count;
+  }
   auto json = j.dump();
   while (json.size() % 4)
     json.push_back(' ');
@@ -168,6 +186,9 @@ static void verify_joint_palette() {
     a.expressions["test"].push_back({n,-1,0,.5f});
   }
   DeformWorkspace workspace;
+#ifdef SIGHT_HAVE_RUST_VRM_CORE
+  DeformWorkspace rust_workspace;
+#endif
   const Vec3* first_storage=nullptr;
   for(int step=0;step<61;++step){
     Pose pose;
@@ -182,6 +203,22 @@ static void verify_joint_palette() {
     DeformStats stats;
     deform_into(a,pose,workspace,&stats);
     const auto &frame=workspace.frame;
+#ifdef SIGHT_HAVE_RUST_VRM_CORE
+    DeformStats rust_stats;
+    deform_into(a,pose,rust_workspace,&rust_stats,DeformBackend::Auto);
+    assert(rust_workspace.rust_surfaces==3 && rust_workspace.cpp_surfaces==0);
+    assert(rust_stats.skin_influences==21504);
+    if(step>0)assert(rust_stats.workspace_growths==0);
+    for(size_t surface=0;surface<frame.size();++surface)
+      for(size_t i=0;i<frame[surface].positions.size();++i){
+        const auto &l=frame[surface].positions[i];
+        const auto &r=rust_workspace.frame[surface].positions[i];
+        assert(std::memcmp(&l.x,&r.x,sizeof(float))==0 &&
+               std::memcmp(&l.y,&r.y,sizeof(float))==0 &&
+               std::memcmp(&l.z,&r.z,sizeof(float))==0);
+      }
+#endif
+
     if(step==0){
       assert(stats.workspace_growths>0);
       first_storage=frame[0].positions.data();
@@ -240,6 +277,16 @@ static void verify_joint_palette() {
     assert(p.x==q.x && p.y==q.y && p.z==q.z);
   }
   assert(changed.joint_matrix_products==2);
+#ifdef SIGHT_HAVE_RUST_VRM_CORE
+  deform_into(a,{},rust_workspace,nullptr,DeformBackend::Auto);
+  assert(rust_workspace.rust_surfaces==0 && rust_workspace.cpp_surfaces==1);
+  for(size_t i=0;i<3;++i){
+    const auto &p=rust_workspace.frame[0].positions[i];
+    const auto &q=fresh[0].positions[i];
+    assert(p.x==q.x&&p.y==q.y&&p.z==q.z);
+  }
+  std::cout<<"VRM_RUST_DISPATCH 61_poses=exact small_cpp=1 model_change=1 PASS=1\n";
+#endif
   std::cout<<"VRM_WORKSPACE_MODEL_CHANGE exact=1\n";
 }
 // Sparse targets must retain the original bind-clamping and target order.
@@ -292,9 +339,11 @@ static void verify_sparse_morphs() {
   }
 }
 int main(int argc, char **argv) {
-  if (argc == 3 && std::strcmp(argv[1], "--make-fixture") == 0) {
+  if (argc == 3 && (std::strcmp(argv[1], "--make-fixture") == 0 ||
+                    std::strcmp(argv[1], "--make-large-fixture") == 0)) {
     const auto dest = std::filesystem::path(argv[2]);
-    const auto path = fixture(dest.parent_path(), true);
+    const auto path = fixture(dest.parent_path(), true, false,
+                              std::strcmp(argv[1], "--make-large-fixture") == 0);
     std::filesystem::rename(path, dest);
     std::cout << "VRM_TEST_FIXTURE_READY\n";
     return 0;

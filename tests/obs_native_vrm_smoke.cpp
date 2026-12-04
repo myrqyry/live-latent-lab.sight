@@ -153,6 +153,25 @@ int main(int argc, char **argv) {
     return ok;
   };
   int64_t deformation_before=0,deformation_reused=0;
+  if (passed && std::getenv("SIGHT_VRM_EXPECT_BACKEND")) {
+    auto backend_stats=[&](int64_t &rust,int64_t &cpp){
+      calldata_t call{};
+      const bool ok=proc_handler_call(obs_source_get_proc_handler(avatar),
+          "sight_vrm_backend_stats_v1",&call);
+      rust=calldata_int(&call,"rust");cpp=calldata_int(&call,"cpp");
+      calldata_free(&call);
+      return ok;
+    };
+    int64_t rust=0,cpp=0;
+    const bool expect_rust=std::strcmp(std::getenv("SIGHT_VRM_EXPECT_BACKEND"),"rust")==0;
+    const bool ok=backend_stats(rust,cpp) &&
+        (expect_rust ? rust>0&&cpp==0 : cpp>0&&rust==0);
+    uint64_t hash=14695981039346656037ULL;
+    for(uint8_t pixel:neutral){hash^=pixel;hash*=1099511628211ULL;}
+    std::cout<<"NATIVE_VRM_BACKEND rust="<<rust<<" cpp="<<cpp
+             <<" neutral_hash="<<hash<<" PASS="<<ok<<"\n";
+    passed &= ok;
+  }
   if (passed && std::getenv("SIGHT_VRM_MESH_REUSE")) {
     auto stats=[&](int64_t& vertices,int64_t& indices,int64_t& uploads,int64_t& reused) {
       calldata_t call{};

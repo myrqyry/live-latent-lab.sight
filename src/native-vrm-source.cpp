@@ -110,6 +110,7 @@ struct Source {
   std::atomic<int64_t> mesh_vertices{0}, mesh_indices{0};
   std::atomic<int64_t> mesh_uploads{0}, mesh_reuses{0};
   std::atomic<int64_t> deform_computed{0}, deform_reused{0};
+  std::atomic<int64_t> rust_surfaces{0}, cpp_surfaces{0};
   // Touched only on the OBS render thread. Reset whenever a new model loads.
   sight::vrm::FacePoseState face_state{};
   sight::vrm::BodyPoseState body_state{};
@@ -408,7 +409,10 @@ void draw(Source *s, const Settings &config) {
   // Easing and tracking loss are evaluated above on every render. Only
   // pure world-space deformation is memoized; framing stays independent.
   if (!g.last_pose || !same_pose(*g.last_pose, pose)) {
-    sight::vrm::deform_into(a, pose, g.deformation);
+    sight::vrm::deform_into(a, pose, g.deformation, nullptr,
+                           sight::vrm::DeformBackend::Auto);
+    s->rust_surfaces += g.deformation.rust_surfaces;
+    s->cpp_surfaces += g.deformation.cpp_surfaces;
     g.last_pose = std::move(pose);
     ++s->deform_computed;
   } else {
@@ -531,6 +535,11 @@ void deform_stats(void *data, calldata_t *params) {
   calldata_set_int(params, "computed", s->deform_computed.load());
   calldata_set_int(params, "reused", s->deform_reused.load());
 }
+void backend_stats(void *data, calldata_t *params) {
+  auto *s = static_cast<Source *>(data);
+  calldata_set_int(params, "rust", s->rust_surfaces.load());
+  calldata_set_int(params, "cpp", s->cpp_surfaces.load());
+}
 void *create(obs_data_t *settings, obs_source_t *context) {
   auto *s = new Source;
   s->context = context;
@@ -554,6 +563,10 @@ void *create(obs_data_t *settings, obs_source_t *context) {
     proc_handler_add(procedures,
       "void sight_vrm_deform_stats_v1(out int computed, out int reused)",
       deform_stats, s);
+  if (procedures)
+    proc_handler_add(procedures,
+      "void sight_vrm_backend_stats_v1(out int rust, out int cpp)",
+      backend_stats, s);
   return s;
 }
 void destroy(void *data) {

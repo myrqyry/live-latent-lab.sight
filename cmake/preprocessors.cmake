@@ -31,40 +31,7 @@ add_test(NAME sight_preprocessors_unit COMMAND sight_preprocessors_unit_test)
 # Opt-in Rust tensor preparation. OBS graphics and ONNX execution remain
 # in C++. Cargo builds one dependency-free static archive and cannot reach
 # the network. No runtime loader, Python, or second OBS plugin.
-option(SIGHT_ENABLE_RUST_PREPROCESSOR_CORE
-    "Use the Rust frame/tensor normalization core for native ONNX Depth" OFF)
 if(SIGHT_ENABLE_RUST_PREPROCESSOR_CORE)
-    find_program(SIGHT_CARGO NAMES cargo HINTS "$ENV{HOME}/.cargo/bin")
-    if(NOT SIGHT_CARGO)
-        message(FATAL_ERROR
-            "Rust tensor core was requested but cargo is unavailable")
-    endif()
-    set(SIGHT_RUST_MANIFEST
-        "${CMAKE_CURRENT_SOURCE_DIR}/rust/sight-frame-core/Cargo.toml")
-    set(SIGHT_RUST_TARGET
-        "${CMAKE_CURRENT_BINARY_DIR}/rust-frame-core-target")
-    set(SIGHT_RUST_ARCHIVE
-        "${SIGHT_RUST_TARGET}/release/libsight_frame_core.a")
-    add_custom_command(OUTPUT "${SIGHT_RUST_ARCHIVE}"
-        COMMAND "${CMAKE_COMMAND}" -E env
-            "CARGO_TARGET_DIR=${SIGHT_RUST_TARGET}"
-            "${SIGHT_CARGO}" build --offline --release
-                --manifest-path "${SIGHT_RUST_MANIFEST}"
-        DEPENDS "${SIGHT_RUST_MANIFEST}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/rust/sight-frame-core/src/lib.rs"
-            "${CMAKE_CURRENT_SOURCE_DIR}/rust/sight-frame-core/src/vrm.rs"
-            "${CMAKE_CURRENT_SOURCE_DIR}/rust/sight-frame-core/Cargo.lock"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        COMMENT "Building Sight Rust CPU tensor core (offline)"
-        VERBATIM)
-    add_custom_target(sight_rust_frame_core_build
-        DEPENDS "${SIGHT_RUST_ARCHIVE}")
-    add_library(sight_rust_frame_core STATIC IMPORTED GLOBAL)
-    set_target_properties(sight_rust_frame_core PROPERTIES
-        IMPORTED_LOCATION "${SIGHT_RUST_ARCHIVE}")
-    add_dependencies(sight_rust_frame_core sight_rust_frame_core_build)
-    target_link_libraries(live-latent-lab-sight PRIVATE
-        sight_rust_frame_core dl pthread m)
     target_compile_definitions(live-latent-lab-sight PRIVATE
         SIGHT_HAVE_RUST_FRAME_CORE=1)
 

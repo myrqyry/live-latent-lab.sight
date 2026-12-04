@@ -301,3 +301,59 @@ surface-level crossover, integrate opt-in selective dispatch with
 C++ fallback and persistent palette staging, then verify native
 module linkage, pixel parity and platform portability. No GPU
 skinning or production deployment is claimed.
+
+### Opt-in native Rust dispatch (2026-12-03)
+
+The Rust kernel is now connected to the native renderer in the validated
+Linux effects build. Configure with `-DSIGHT_ENABLE_RUST_VRM_CORE=ON`;
+the default is OFF. The VRM option is independent of
+`SIGHT_ENABLE_RUST_PREPROCESSOR_CORE` and both can share the same offline
+Cargo-built static archive. Portable baseline builds retain C++.
+
+The render thread requests Auto dispatch; eligible surfaces have at
+least 4,096 vertices and a skin or authored morph targets. Smaller or
+ineligible surfaces use C++; a rejected Rust transfer falls through
+to C++ for the entire surface. The cutoff is a conservative initial
+policy, not a measured universal crossover. A contiguous joint palette
+is staged in the caller-owned persistent workspace, and exact target
+order and skinning arithmetic are retained. C++ owns model loading,
+tracking, easing, resource lifetime, and OBS drawing. No Rust runtime
+loader or GPU dependency is added. The read-only source procedure
+`sight_vrm_backend_stats_v1` reports cumulative successful Rust and
+C++ surface evaluations as `rust` and `cpp`. Pose-cache hits do not
+increment these counters.
+
+The Rust benchmark script now builds the actual production deformation
+translation unit and compares Auto against Cpp, rather than constructing
+a prototype source by substitution. Two paired runs (120 changing
+poses each) measured:
+
+| Local asset | C++ median | Hybrid median | Rust surfaces per pose |
+|---|---:|---:|---:|
+| Complex VRM 0.x, 65,646 vertices | 0.676–0.678 ms | 0.493–0.520 ms | 4 of 18 |
+| Smaller VRM 1.0, 19,028 vertices | 0.0545–0.0546 ms | 0.0547–0.0549 ms | 0 of 49 |
+
+All compared positions matched bitwise; zero steady workspace growth.
+The complex model achieved 1.30–1.37x CPU deformation throughput.
+The smaller model retained C++ with negligible measured overhead.
+Do not combine these timings with the earlier historical benchmark.
+
+The rebuilt Rust-enabled native module passed all seven focused VRM
+CTests plus the native interface contract (8/8). The skinned 12,288
+vertex fixture exercises 61 poses against C++, verifies Rust dispatch
+and unchanged workspace capacity, then verifies small-model C++
+fallback. Native libobs software OpenGL tests verify C++ and Rust
+dispatch, matching neutral pixel hashes (10281710841274207258), zoom,
+expression response and loss recovery. The larger native fixture
+deliberately adds unreferenced vertices to the original two-triangle
+mesh to exercise the dispatch threshold without artificial overdraw;
+this is not a large-avatar raster benchmark. The no-Rust historical
+benchmark also passed bitwise on a real smaller avatar. Full suite,
+Windows/macOS Rust linkage, both Rust build options enabled together,
+physical GPU timings, actual webcam tracking and production avatar
+render-motion qualification remain outstanding. The earlier complex
+avatar smoke threshold failure is not resolved by this change.
+
+Local build-public was configured with the VRM option enabled for
+qualification; default source configuration is unchanged. No install
+or push was performed.

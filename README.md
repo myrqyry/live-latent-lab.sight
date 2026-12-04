@@ -31,7 +31,7 @@ All entries use the `lll.sight` prefix in OBS.
 | Privacy V2 — Conceal All Faces (Experimental) | Experimental face concealment |
 | Tracking Signal Receiver | Shared tracking snapshots without another model |
 | Value Router (Signals + Waves) | Drive OBS properties from signals and waves |
-| VRM Avatar (Native) | Native avatar source with [indexed geometry reuse](docs/vrm-interoperability.md) |
+| VRM Avatar (Native) | Native avatar source with [indexed geometry reuse and optional Rust deformation](docs/vrm-interoperability.md) |
 
 Choose a mode and model in **lll.sight Tracking**. Each instance runs
 one selected model pipeline; add another instance for simultaneous

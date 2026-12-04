@@ -1,4 +1,7 @@
 #include "vrm_asset.hpp"
+#ifdef SIGHT_HAVE_RUST_VRM_CORE
+#include "vrm_rust_abi.hpp"
+#endif
 #define TINYGLTF_NO_INCLUDE_JSON
 #define TINYGLTF_NO_INCLUDE_STB_IMAGE
 #define TINYGLTF_NO_STB_IMAGE_WRITE
@@ -414,7 +417,12 @@ std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose,
   return std::move(workspace.frame);
 }
 void deform_into(const Asset &asset, const Pose &pose,
-                 DeformWorkspace &workspace, DeformStats *stats) {
+                 DeformWorkspace &workspace, DeformStats *stats,
+                 DeformBackend backend) {
+  workspace.rust_surfaces = workspace.cpp_surfaces = 0;
+#ifndef SIGHT_HAVE_RUST_VRM_CORE
+  (void)backend;
+#endif
   if (stats)
     *stats = {};
   auto resize = [&](auto &buffer, size_t count) {
@@ -504,6 +512,48 @@ void deform_into(const Asset &asset, const Pose &pose,
         active.push_back(m);
     if (stats)
       stats->morph_vertex_visits += uint64_t(dst.size()) * active.size();
+#ifdef SIGHT_HAVE_RUST_VRM_CORE
+    // Conservative, opt-in threshold: avoid the FFI/setup cost for small
+    // surfaces. This is a policy, not a universal performance crossover.
+    if (backend == DeformBackend::Auto && dst.size() >= 4096 &&
+        active.size() <= 128 && (skin || !surface.morph_positions.empty())) {
+      auto &matrices = workspace.rust_matrices;
+      resize(matrices, skin ? skin->joints.size() : 0);
+      if (skin) {
+        for (size_t j = 0; j < matrices.size(); ++j) {
+          auto &matrix = (*palette)[j];
+          if (!matrix) {
+            matrix.emplace(multiply(global[skin->joints[j]],
+                                    skin->inverse_bind[j]));
+            if (stats)
+              ++stats->joint_matrix_products;
+          }
+          matrices[j] = *matrix;
+        }
+      }
+      std::array<RawMorph, 128> morphs{};
+      for (size_t j = 0; j < active.size(); ++j) {
+        const auto m = active[j];
+        morphs[j] = {surface.morph_positions[m].data(), weights[m]};
+      }
+      if (sight_vrm_deform_surface_v1(
+              surface.vertices.data(), dst.size(), morphs.data(), active.size(),
+              matrices.data(), matrices.size(), &global[surface.node],
+              dst.data(), dst.size())) {
+        ++workspace.rust_surfaces;
+        if (stats && skin)
+          for (const auto &vertex : surface.vertices)
+            for (int k = 0; k < 4; ++k)
+              if (!(vertex.weights[k] <= 0) &&
+                  valid(vertex.joints[k], skin->joints.size()))
+                ++stats->skin_influences;
+        continue;
+      }
+      // Rejected foreign contracts leave the destination unchanged.
+      // Recompute the complete surface through the ordinary C++ path.
+    }
+#endif
+    ++workspace.cpp_surfaces;
     for (size_t i = 0; i < dst.size(); ++i) {
       auto p = surface.vertices[i].position;
       for (const size_t m : active) {

@@ -83,6 +83,7 @@ struct DeformStats {
   uint64_t morph_vertex_visits = 0;
 };
 // Caller-owned scratch and output; no retained references to the Asset.
+enum class DeformBackend { Cpp, Auto };
 struct DeformWorkspace {
   std::vector<Mat4> global;
   std::vector<uint8_t> visited;
@@ -90,9 +91,12 @@ struct DeformWorkspace {
   std::vector<float> weights;
   std::vector<size_t> active_morphs;
   std::vector<FrameSurface> frame;
+  std::vector<Mat4> rust_matrices;
+  uint64_t rust_surfaces = 0, cpp_surfaces = 0;
 };
 void deform_into(const Asset &asset, const Pose &pose,
-                 DeformWorkspace &workspace, DeformStats *stats = nullptr);
+                 DeformWorkspace &workspace, DeformStats *stats = nullptr,
+                 DeformBackend backend = DeformBackend::Cpp);
 std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose,
                                  DeformStats *stats);
 std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose);
