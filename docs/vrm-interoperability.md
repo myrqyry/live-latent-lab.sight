@@ -256,3 +256,48 @@ feature. It would need bounded joint/morph buffers, backend-compatible
 shader support, CPU fallback, exact/defined-tolerance geometry and
 pixel validation, and end-to-end timing. No physical GPU speedup
 or deployment is claimed.
+
+### Rust surface deformation candidate (2026-12-03)
+
+Sight's existing dependency-free Rust frame core now includes an
+allocation-free surface kernel for ordered morph accumulation and
+weighted skinning, with a versioned C ABI. The safe slice implementation
+keeps the original arithmetic order per vertex, processing morph
+targets in contiguous passes. Invalid joint indices and zero-weight
+vertices preserve the existing fallback behavior. The C boundary
+checks lengths, alignment, address arithmetic and output/input
+overlap before forming slices. Actual foreign allocation validity
+and lifetime remain the caller's responsibility. No pointers or OBS
+resources are retained.
+
+Run `bash tests/run_vrm_rust_benchmark.sh model.vrm [model.vrm ...]`.
+The prototype substitutes a Rust surface call into the current C++
+hierarchy, palette and morph-weight setup in an isolated compiled
+benchmark, including preparation of contiguous joint matrices.
+It checks C++/Rust struct layout and compares every position bitwise
+for 120 changing poses after eight warmup poses. The current
+production renderer is unchanged. This is a candidate qualification,
+not a shipping dispatch path.
+
+On the local Ryzen 7 7700, the final paired run measured:
+
+| Asset | C++ median | Rust candidate median | C++ p95 | Rust p95 |
+|---|---:|---:|---:|---:|
+| Complex VRM 0.x, 65,646 vertices | 0.682652 ms | 0.404227 ms | 0.700965 ms | 0.427109 ms |
+| Smaller VRM 1.0, 19,028 vertices | 0.055092 ms | 0.072584 ms | 0.064609 ms | 0.084265 ms |
+
+Both produced bit-identical vertex positions. Two preliminary paired
+runs also favored Rust for the complex model but not the smaller one.
+Comparisons are within each paired run; earlier historical-benchmark
+absolute times cannot be combined with these numbers. Compiler code
+generation, workload and machine conditions affect the result.
+
+All nine Rust integration tests passed offline (three new VRM tests,
+six existing tensor tests). Formatting passed. Clippy completed with
+existing style warnings; it is not a warning-free qualification.
+Native module linking with the Rust option and real OBS rendering
+through this candidate have not yet been qualified. Next: measure
+surface-level crossover, integrate opt-in selective dispatch with
+C++ fallback and persistent palette staging, then verify native
+module linkage, pixel parity and platform portability. No GPU
+skinning or production deployment is claimed.

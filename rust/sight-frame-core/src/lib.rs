@@ -334,3 +334,5 @@ pub unsafe extern "C" fn sight_pidinet_probs_to_gray_v1(
     let dst = unsafe { std::slice::from_raw_parts_mut(output, output_len) };
     i32::from(pidinet_probabilities_to_gray(input, safe != 0, dst))
 }
+
+pub mod vrm;

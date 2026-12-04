@@ -52,6 +52,7 @@ if(SIGHT_ENABLE_RUST_PREPROCESSOR_CORE)
                 --manifest-path "${SIGHT_RUST_MANIFEST}"
         DEPENDS "${SIGHT_RUST_MANIFEST}"
             "${CMAKE_CURRENT_SOURCE_DIR}/rust/sight-frame-core/src/lib.rs"
+            "${CMAKE_CURRENT_SOURCE_DIR}/rust/sight-frame-core/src/vrm.rs"
             "${CMAKE_CURRENT_SOURCE_DIR}/rust/sight-frame-core/Cargo.lock"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         COMMENT "Building Sight Rust CPU tensor core (offline)"
