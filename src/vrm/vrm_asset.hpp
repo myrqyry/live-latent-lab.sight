@@ -80,6 +80,7 @@ struct DeformStats {
   uint64_t joint_matrix_products = 0;
   uint64_t skin_influences = 0;
   uint64_t workspace_growths = 0;
+  uint64_t morph_vertex_visits = 0;
 };
 // Caller-owned scratch and output; no retained references to the Asset.
 struct DeformWorkspace {
@@ -87,6 +88,7 @@ struct DeformWorkspace {
   std::vector<uint8_t> visited;
   std::vector<std::vector<std::optional<Mat4>>> palettes;
   std::vector<float> weights;
+  std::vector<size_t> active_morphs;
   std::vector<FrameSurface> frame;
 };
 void deform_into(const Asset &asset, const Pose &pose,

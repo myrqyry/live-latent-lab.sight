@@ -1,4 +1,5 @@
 #include "vrm/vrm_asset.hpp"
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -241,6 +242,55 @@ static void verify_joint_palette() {
   assert(changed.joint_matrix_products==2);
   std::cout<<"VRM_WORKSPACE_MODEL_CHANGE exact=1\n";
 }
+// Sparse targets must retain the original bind-clamping and target order.
+static void verify_sparse_morphs() {
+  using namespace sight::vrm;
+  Asset a;
+  a.nodes.resize(1);
+  constexpr size_t count=4096, targets=64;
+  Surface surface;
+  surface.node=0;surface.mesh=0;
+  surface.vertices.resize(count);
+  surface.morph_positions.resize(targets,std::vector<Vec3>(count));
+  for(size_t i=0;i<count;++i){
+    surface.vertices[i].position={float(i%17),.25f,-.5f};
+    for(size_t m=0;m<targets;++m)
+      surface.morph_positions[m][i]={float(m+1)*.125f,-float(i%5)*.0625f,.003f*float(m)};
+  }
+  a.surfaces.push_back(surface);
+  a.expressions["a"]={{0,-1,57,.8f},{0,-1,2,.9f}};
+  a.expressions["b"]={{0,-1,2,.8f},{0,-1,57,-1.f},{0,-1,31,.4f},{9,-1,5,1.f}};
+  DeformWorkspace workspace;
+  for(int step=0;step<61;++step){
+    Pose pose;
+    if(step%3!=1)pose.expressions["a"]=1.f;
+    if(step%3==2)pose.expressions["b"]=1.f;
+    std::array<float,targets> weights{};
+    for(const auto &[name,value]:pose.expressions)
+      for(const auto &bind:a.expressions.at(name))
+        if(bind.mesh==0)
+          weights[bind.target]=std::clamp(weights[bind.target]+bind.weight*value,0.f,1.f);
+    size_t active=0;
+    for(float w:weights)active+=w>0;
+    DeformStats stats;
+    deform_into(a,pose,workspace,&stats);
+    for(size_t i=0;i<count;++i){
+      Vec3 want=surface.vertices[i].position;
+      for(size_t m=0;m<targets;++m){
+        if(weights[m]<=0)continue;
+        auto d=surface.morph_positions[m][i];
+        want.x+=d.x*weights[m];want.y+=d.y*weights[m];want.z+=d.z*weights[m];
+      }
+      const auto &got=workspace.frame[0].positions[i];
+      assert(want.x==got.x&&want.y==got.y&&want.z==got.z);
+    }
+    assert(stats.morph_vertex_visits==count*active);
+    if(step>0)assert(stats.workspace_growths==0);
+    if(step<3)
+      std::cout<<"VRM_SPARSE_MORPH active="<<active<<" visits="<<stats.morph_vertex_visits
+               <<" baseline="<<count*targets<<" exact=1\n";
+  }
+}
 int main(int argc, char **argv) {
   if (argc == 3 && std::strcmp(argv[1], "--make-fixture") == 0) {
     const auto dest = std::filesystem::path(argv[2]);
@@ -271,6 +321,7 @@ int main(int argc, char **argv) {
     return vertices > 0 && triangles > 0 ? 0 : 1;
   }
   verify_joint_palette();
+  verify_sparse_morphs();
   const auto dir =
       std::filesystem::temp_directory_path() / "sight-vrm-asset-test";
   std::filesystem::create_directories(dir);

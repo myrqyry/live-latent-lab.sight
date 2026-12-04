@@ -489,12 +489,25 @@ void deform_into(const Asset &asset, const Pose &pose,
             std::clamp(weights[bind.target] + bind.weight * value, 0.f, 1.f);
       }
     }
+    // Compact only after all binds have accumulated and clamped.
+    // Preserve target order and the original skip predicate (including
+    // its behavior for nonfinite weights), without a perceptual cutoff.
+    auto &active = workspace.active_morphs;
+    if (weights.size() > active.capacity()) {
+      active.reserve(weights.size());
+      if (stats)
+        ++stats->workspace_growths;
+    }
+    active.clear();
+    for (size_t m = 0; m < weights.size(); ++m)
+      if (!(weights[m] <= 0))
+        active.push_back(m);
+    if (stats)
+      stats->morph_vertex_visits += uint64_t(dst.size()) * active.size();
     for (size_t i = 0; i < dst.size(); ++i) {
       auto p = surface.vertices[i].position;
-      for (size_t m = 0; m < weights.size(); ++m) {
+      for (const size_t m : active) {
         const auto w = weights[m];
-        if (w <= 0)
-          continue;
         const auto &d = surface.morph_positions[m][i];
         p.x += d.x * w;
         p.y += d.y * w;

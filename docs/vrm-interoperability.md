@@ -187,3 +187,23 @@ The retained scratch storage is proportional to the loaded avatar
 geometry, nodes, joints and maximum morph count; no unbounded pose
 history is kept. Physical GPU and full production avatar timing
 remain unmeasured.
+
+### Sparse morph-target evaluation (2026-12-03)
+
+After expression binds accumulate and clamp, the deformation workspace
+builds an ordered list of active target indices once per surface.
+Each vertex visits only those targets; inactive targets no longer
+require a per-vertex check. Original target order, weight accumulation,
+clamping and skip predicate are preserved, with no approximation.
+The index list reserves capacity for the surface's target count and
+reuses it across poses.
+
+The regression exercises 61 poses on a 4,096-vertex, 64-target fixture,
+including overlapping binds, saturation, cancellation and no active
+targets. All positions exactly match the original dense formula.
+With two active targets, vertex-level target visits fall from 262,144
+to 8,192 (96.875% fewer); with none, visits fall to zero. Workspace
+capacity does not grow after warmup. The rebuilt Sight module and all
+seven focused VRM tests passed, including native OBS rendering,
+expression motion and loss recovery. Counts are loop-work measurements,
+not whole-frame timings or production-avatar benchmarks.
