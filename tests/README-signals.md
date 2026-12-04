@@ -178,9 +178,9 @@ All nine focused tracking tests and the unified tracking real OBS
 mode-switch regression passed (10 tests total). These are capacity
 growth counts, not whole-process allocation counts or GPU frame-time
 measurements. GPU staging and pixel copies remain. Dynamic resize
-and model changes may require new capacity. Render-lock contention,
-duplicate upstream overlay rendering, full-suite and sanitizer
-qualification remain future work. No installation or push performed.
+and model changes may require new capacity. Render-lock contention, full-suite and sanitizer qualification
+remain future work. The subsequent shared-overlay capture change is
+documented below. No active installation was performed at this checkpoint.
 
 ### Shared tracking and overlay capture (2026-12-03)
 

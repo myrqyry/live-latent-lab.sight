@@ -428,3 +428,34 @@ policy change. Sketch resident/resize/switch hardware tests passed;
 57/57 model-free suite. Synthetic independent sources, no live
 capture/encode/stream or extended soak qualification. Shared CUDA
 resource consolidation remains separate pending work. No install/push.
+
+## Native resource reuse and optional diagnostics (2026-12-03)
+
+Development checkpoints f0daa71 through 320e4c8 reduce redundant
+depth uploads, receiver copies, native VRM geometry work, morph and
+skinning work, tracking allocation churn and redundant overlay capture.
+The optional Rust VRM path is qualified in the combined Rust-enabled
+Linux build (17 focused CTests); the C++ baseline remains default.
+Nine-avatar paired CPU measurements and the separate two-lane
+experiment are recorded in [VRM interoperability](docs/vrm-interoperability.md).
+The latter remains benchmark-only. No models or avatar files are
+redistributed.
+
+Real static face, body, hand and holistic tracking produced 738
+captures with 16 render-side capacity growths (four per instance).
+Ten focused tracking tests passed after buffer rotation; another ten
+passed after shared capture, including 15 shared captures at each of
+512 and 256 inference edges. The 512 path stages directly and the 256
+path resamples. See [signal verification](tests/README-signals.md).
+Aftermarket's subsequent isolated multi-module dashboard test read real
+Sight counters and observed 478 face landmarks alongside Renderloom,
+HyperShaderFX and EmuLensFX. This qualifies the read-only counter
+interface, not GPU timings or streaming load.
+
+The production parallel VRM path, GPU skinning, real-webcam motion
+qualification, arbitrary upstream shader equivalence, physical GPU
+timing and full changed-tree cross-platform regression remain open.
+The real complex avatar rendered colored pixels but its motion-signal
+regression did not pass; do not infer real-avatar motion acceptance
+from generated-fixture parity. No active OBS installation or binary
+release is included.

@@ -108,6 +108,34 @@ filter with `-DSIGHT_ENABLE_PREPROCESSORS=OFF`. See the
 per-instance counters, ABI and deterministic checks. Windows/macOS
 native baseline does not yet include this OpenCV-dependent filter.
 
+## Native performance and diagnostics
+
+Tracking reuses four owned CPU pixel-buffer slots rather than allocating
+a fresh frame on every capture. When a visible tracking overlay is
+available, inference stages or resamples its existing full-resolution
+source image instead of independently rendering upstream again.
+Invisible producers keep their smaller direct capture path. Resampling
+can differ from rendering resolution-dependent upstream shaders at the
+inference resolution. GPU readbacks and pixel copies remain.
+
+Depth visualization and tracking receivers reuse unchanged texture and
+snapshot data. The native VRM renderer retains indexed geometry,
+unchanged world-space positions, reusable deformation workspaces,
+pose-local joint palettes and active morph targets. Optional
+`-DSIGHT_ENABLE_RUST_VRM_CORE=ON` enables the hybrid Rust/C++ kernel
+with C++ fallback; both Rust build flags default OFF. The bounded
+two-lane deformation experiment is benchmark-only, not production
+threading or GPU skinning. See [VRM contracts and benchmarks](docs/vrm-interoperability.md).
+
+The read-only `sight_tracking_capture_stats_v1` and
+`sight_tracking_shared_capture_stats_v1` source procedures expose capture,
+buffer-growth and reuse counters for Aftermarket's optional Plugin
+diagnostics dashboard. See [native signal verification](tests/README-signals.md).
+Local Linux qualification included real face/body/hand/holistic tracking,
+mode switching, Rust/C++ parity and native OBS rendering. The full
+changed-tree suite, physical GPU performance and other platforms are
+not established by those focused tests.
+
 ## Optional native diffusion (experimental)
 
 The native generator and live image-to-image filter are available as
