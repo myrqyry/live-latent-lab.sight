@@ -161,3 +161,29 @@ not a whole-frame speed measurement. The per-deformation palette
 allocates bounded storage proportional to the loaded skin joint
 counts; persistent workspaces and production-avatar timing remain
 future work.
+
+### Persistent CPU deformation workspace (2026-12-03)
+
+Native VRM now owns a reusable deformation workspace containing global
+matrices, visit flags, skin palettes, morph weights and world-space
+output positions. Changed poses overwrite the existing buffers instead
+of allocating a replacement frame. Each evaluation resets visit flags,
+palette validity and morph weights. Workspace ownership is per loaded
+avatar; GPU/model reset releases the storage. The value-returning
+deform overloads remain compatible and use the same implementation.
+
+An allocation-capacity regression exercised an initial deformation and
+60 further changing poses (including zero and nonzero expression
+weights) over the existing 12,288-vertex, three-surface, two-skin
+fixture. All positions matched the reference arithmetic exactly.
+Ten vector capacity growths occurred initially and zero afterward;
+the first output position buffer retained its address. Changing the
+asset topology, root transform and inverse bind while reusing the
+workspace also matched a fresh deformation. These counters measure
+workspace vector growth, not all process heap allocations.
+
+The rebuilt Sight module and all seven focused VRM tests passed.
+The retained scratch storage is proportional to the loaded avatar
+geometry, nodes, joints and maximum morph count; no unbounded pose
+history is kept. Physical GPU and full production avatar timing
+remain unmeasured.

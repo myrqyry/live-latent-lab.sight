@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -78,7 +79,18 @@ bool load(const std::string &filename, Asset &out, std::string &error);
 struct DeformStats {
   uint64_t joint_matrix_products = 0;
   uint64_t skin_influences = 0;
+  uint64_t workspace_growths = 0;
 };
+// Caller-owned scratch and output; no retained references to the Asset.
+struct DeformWorkspace {
+  std::vector<Mat4> global;
+  std::vector<uint8_t> visited;
+  std::vector<std::vector<std::optional<Mat4>>> palettes;
+  std::vector<float> weights;
+  std::vector<FrameSurface> frame;
+};
+void deform_into(const Asset &asset, const Pose &pose,
+                 DeformWorkspace &workspace, DeformStats *stats = nullptr);
 std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose,
                                  DeformStats *stats);
 std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose);

@@ -166,18 +166,28 @@ static void verify_joint_palette() {
     a.surfaces.push_back(std::move(surface));
     a.expressions["test"].push_back({n,-1,0,.5f});
   }
-  for(int step=0;step<3;++step){
+  DeformWorkspace workspace;
+  const Vec3* first_storage=nullptr;
+  for(int step=0;step<61;++step){
     Pose pose;
     pose.bone_rotation["upper"]=from_euler(.1f*step,.2f,-.3f);
     pose.bone_rotation["lower"]=from_euler(-.2f,.3f*step,.1f);
-    pose.expressions["test"]=.6f;
+    pose.expressions["test"]=float(step%7)/6.f;
     const Mat4 root=trs(a.nodes[0].translation,{}, {1,1,1});
     const Mat4 upper=multiply(root,multiply(trs(a.nodes[1].translation,{}, {1,1,1}),
                                            trs({},pose.bone_rotation["upper"],{1,1,1})));
     const Mat4 lower=multiply(upper,multiply(trs(a.nodes[2].translation,{}, {1,1,1}),
                                              trs({},pose.bone_rotation["lower"],{1,1,1})));
     DeformStats stats;
-    const auto frame=deform(a,pose,&stats);
+    deform_into(a,pose,workspace,&stats);
+    const auto &frame=workspace.frame;
+    if(step==0){
+      assert(stats.workspace_growths>0);
+      first_storage=frame[0].positions.data();
+    }else{
+      assert(stats.workspace_growths==0);
+      assert(frame[0].positions.data()==first_storage);
+    }
     size_t expected_influences=0;
     for(size_t n=0;n<a.surfaces.size();++n){
       const auto &surface=a.surfaces[n];
@@ -204,9 +214,32 @@ static void verify_joint_palette() {
     }
     assert(stats.joint_matrix_products==4);
     assert(stats.skin_influences==expected_influences);
-    std::cout<<"VRM_JOINT_PALETTE products="<<stats.joint_matrix_products
-             <<" influences="<<stats.skin_influences<<" exact=1\n";
+    if(step==0||step==60)
+      std::cout<<"VRM_JOINT_PALETTE products="<<stats.joint_matrix_products
+             <<" influences="<<stats.skin_influences
+             <<" growths="<<stats.workspace_growths<<" exact=1\n";
   }
+  std::cout<<"VRM_WORKSPACE_STEADY_POSES=60 growths=0 exact=1\n";
+  // Change the asset topology, bind transforms and expression set while
+  // retaining the workspace. No prior pose or palette may survive.
+  a.surfaces.resize(1);
+  a.surfaces[0].vertices.resize(3);
+  a.surfaces[0].morph_positions.clear();
+  a.skins.resize(1);
+  a.skins[0].inverse_bind[0]=trs({5,2,1},{},{1,1,1});
+  a.expressions.clear();
+  a.nodes[0].translation={3,4,5};
+  DeformStats changed;
+  deform_into(a,{},workspace,&changed);
+  const auto fresh=deform(a,{});
+  assert(workspace.frame.size()==1 && workspace.frame[0].positions.size()==3);
+  for(size_t i=0;i<3;++i){
+    const auto &p=workspace.frame[0].positions[i];
+    const auto &q=fresh[0].positions[i];
+    assert(p.x==q.x && p.y==q.y && p.z==q.z);
+  }
+  assert(changed.joint_matrix_products==2);
+  std::cout<<"VRM_WORKSPACE_MODEL_CHANGE exact=1\n";
 }
 int main(int argc, char **argv) {
   if (argc == 3 && std::strcmp(argv[1], "--make-fixture") == 0) {

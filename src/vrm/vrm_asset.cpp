@@ -409,11 +409,24 @@ std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose) {
 }
 std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose,
                                  DeformStats *stats) {
+  DeformWorkspace workspace;
+  deform_into(asset, pose, workspace, stats);
+  return std::move(workspace.frame);
+}
+void deform_into(const Asset &asset, const Pose &pose,
+                 DeformWorkspace &workspace, DeformStats *stats) {
   if (stats)
     *stats = {};
-
-  std::vector<Mat4> global(asset.nodes.size());
-  std::vector<uint8_t> visited(asset.nodes.size(), 0);
+  auto resize = [&](auto &buffer, size_t count) {
+    if (stats && count > buffer.capacity())
+      ++stats->workspace_growths;
+    buffer.resize(count);
+  };
+  auto &global = workspace.global;
+  auto &visited = workspace.visited;
+  resize(global, asset.nodes.size());
+  resize(visited, asset.nodes.size());
+  std::fill(visited.begin(), visited.end(), uint8_t{0});
   auto visit = [&](auto &&self, int n, int depth) -> void {
     if (depth > int(asset.nodes.size()) || visited[n] == 2)
       return;
@@ -443,18 +456,24 @@ std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose,
   // Products are pose-local and skin-local (inverse binds can differ
   // even for the same node). Share them across all surfaces using a skin.
   // Lazily compute only joints referenced by a positive vertex weight.
-  std::vector<std::vector<std::optional<Mat4>>> palettes(asset.skins.size());
-  std::vector<FrameSurface> out(asset.surfaces.size());
+  auto &palettes = workspace.palettes;
+  resize(palettes, asset.skins.size());
+  for (auto &palette : palettes)
+    std::fill(palette.begin(), palette.end(), std::nullopt);
+  auto &out = workspace.frame;
+  resize(out, asset.surfaces.size());
   for (size_t s = 0; s < asset.surfaces.size(); ++s) {
     const auto &surface = asset.surfaces[s];
     const bool skinned_surface = valid(surface.skin, asset.skins.size());
     const Skin *skin = skinned_surface ? &asset.skins[surface.skin] : nullptr;
     auto *palette = skinned_surface ? &palettes[surface.skin] : nullptr;
-    if (palette && palette->empty())
-      palette->resize(skin->joints.size());
+    if (palette)
+      resize(*palette, skin->joints.size());
     auto &dst = out[s].positions;
-    dst.resize(surface.vertices.size());
-    std::vector<float> weights(surface.morph_positions.size(), 0.f);
+    resize(dst, surface.vertices.size());
+    auto &weights = workspace.weights;
+    resize(weights, surface.morph_positions.size());
+    std::fill(weights.begin(), weights.end(), 0.f);
     for (const auto &[name, value] : pose.expressions) {
       const auto it = asset.expressions.find(name);
       if (it == asset.expressions.end() || value <= 0)
@@ -511,6 +530,5 @@ std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose,
         dst[i] = transform_point(global[surface.node], p);
     }
   }
-  return out;
 }
 } // namespace sight::vrm

@@ -90,7 +90,7 @@ struct GPU {
   // Both the retained pose and its world-space geometry belong to this
   // loaded asset. destroy_gpu resets them on model replacement.
   std::optional<sight::vrm::Pose> last_pose;
-  std::vector<sight::vrm::FrameSurface> deformed;
+  sight::vrm::DeformWorkspace deformation;
 };
 struct Source {
   obs_source_t *context = nullptr;
@@ -408,13 +408,13 @@ void draw(Source *s, const Settings &config) {
   // Easing and tracking loss are evaluated above on every render. Only
   // pure world-space deformation is memoized; framing stays independent.
   if (!g.last_pose || !same_pose(*g.last_pose, pose)) {
-    g.deformed = sight::vrm::deform(a, pose);
+    sight::vrm::deform_into(a, pose, g.deformation);
     g.last_pose = std::move(pose);
     ++s->deform_computed;
   } else {
     ++s->deform_reused;
   }
-  const auto &frame = g.deformed;
+  const auto &frame = g.deformation.frame;
   const float width = float(config.width), height = float(config.height);
   const float body_height = std::max(.1f, g.max.y - g.min.y);
   const float body_width = std::max(.1f, g.max.x - g.min.x);
