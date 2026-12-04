@@ -208,6 +208,10 @@ static void verify_joint_palette() {
     deform_into(a,pose,rust_workspace,&rust_stats,DeformBackend::Auto);
     assert(rust_workspace.rust_surfaces==3 && rust_workspace.cpp_surfaces==0);
     assert(rust_stats.skin_influences==21504);
+    // Three surfaces, two distinct skins with three joints each.
+    // The two surfaces sharing a skin must share the staged palette.
+    assert(rust_stats.rust_palette_stages==2);
+    assert(rust_stats.rust_palette_matrices==6);
     if(step>0)assert(rust_stats.workspace_growths==0);
     for(size_t surface=0;surface<frame.size();++surface)
       for(size_t i=0;i<frame[surface].positions.size();++i){
@@ -285,6 +289,7 @@ static void verify_joint_palette() {
     const auto &q=fresh[0].positions[i];
     assert(p.x==q.x&&p.y==q.y&&p.z==q.z);
   }
+  std::cout<<"VRM_RUST_PALETTE_STAGING surfaces=3 stages=2 matrices=6 baseline=9 PASS=1\n";
   std::cout<<"VRM_RUST_DISPATCH 61_poses=exact small_cpp=1 model_change=1 PASS=1\n";
 #endif
   std::cout<<"VRM_WORKSPACE_MODEL_CHANGE exact=1\n";

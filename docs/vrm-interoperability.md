@@ -399,3 +399,33 @@ execution of the absent HED/PiDiNet/TEED models. Default build options
 remain OFF. Full-suite, cross-platform and production-rig motion
 qualification remain outstanding. Neither installation nor publication
 was performed.
+
+### Shared Rust joint-palette staging (2026-12-03)
+
+The Rust surface dispatch retains contiguous matrix staging per skin,
+rather than rebuilding the staging array for every surface. All staged
+palettes are invalidated at the start of each deformation; only skins
+used by an eligible Rust surface stage matrices. Morph-only surfaces
+pass an empty palette without modifying another skin's storage. The
+buffers remain caller-owned and no Rust pointer outlives the call.
+This retains capacity proportional to the used skins' joint counts
+instead of only the largest single skin's joint count.
+
+The 61-pose regression with three surfaces and two distinct skins
+verifies two stages and six matrix copies per pose instead of three
+stages and nine copies, with bit-identical positions and zero steady
+workspace growth. The production-source nine-avatar benchmark now
+reports rust_palette_stages and rust_palette_matrices. Over 120 poses,
+the complex 65,646-vertex model processed 1,800 Rust surfaces with
+600 palette stages and 75,000 matrix copies. Its median deformation
+was 0.419025 ms vs 0.679878 ms in the paired C++ reference (1.62x);
+the eight smaller avatars stayed on C++. All 1,080 timed poses were
+bit-identical and steady growth was zero. The previous hybrid
+benchmark was 0.405791 ms on the same complex asset, so no incremental
+latency improvement is established; the benefit is a demonstrated
+reduction in staging operations, with a modest retained memory cost.
+
+Both Rust options enabled: rebuilt module and all 17 focused CTests
+passed, including the Rust/C++ neutral-pixel hash and real depth
+inference. No whole-frame performance, cross-platform or full-suite
+qualification is claimed. Nothing installed or pushed.

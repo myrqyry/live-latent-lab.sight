@@ -468,6 +468,15 @@ void deform_into(const Asset &asset, const Pose &pose,
   resize(palettes, asset.skins.size());
   for (auto &palette : palettes)
     std::fill(palette.begin(), palette.end(), std::nullopt);
+#ifdef SIGHT_HAVE_RUST_VRM_CORE
+  // The contiguous FFI palette belongs to a skin and this evaluation,
+  // not a surface. Reuse capacity but invalidate all prior pose data.
+  if (backend == DeformBackend::Auto) {
+    resize(workspace.rust_palettes, asset.skins.size());
+    for (auto &staged : workspace.rust_palettes)
+      staged.ready = false;
+  }
+#endif
   auto &out = workspace.frame;
   resize(out, asset.surfaces.size());
   for (size_t s = 0; s < asset.surfaces.size(); ++s) {
@@ -519,19 +528,31 @@ void deform_into(const Asset &asset, const Pose &pose,
     if (backend == DeformBackend::Auto &&
         dst.size() >= min_rust_surface_vertices &&
         active.size() <= 128 && (skin || !surface.morph_positions.empty())) {
-      auto &matrices = workspace.rust_matrices;
-      resize(matrices, skin ? skin->joints.size() : 0);
+      const Mat4 *matrix_data = nullptr;
+      size_t matrix_count = 0;
       if (skin) {
-        for (size_t j = 0; j < matrices.size(); ++j) {
-          auto &matrix = (*palette)[j];
-          if (!matrix) {
-            matrix.emplace(multiply(global[skin->joints[j]],
-                                    skin->inverse_bind[j]));
-            if (stats)
-              ++stats->joint_matrix_products;
+        auto &staged = workspace.rust_palettes[surface.skin];
+        auto &matrices = staged.matrices;
+        if (!staged.ready) {
+          resize(matrices, skin->joints.size());
+          for (size_t j = 0; j < matrices.size(); ++j) {
+            auto &matrix = (*palette)[j];
+            if (!matrix) {
+              matrix.emplace(multiply(global[skin->joints[j]],
+                                      skin->inverse_bind[j]));
+              if (stats)
+                ++stats->joint_matrix_products;
+            }
+            matrices[j] = *matrix;
           }
-          matrices[j] = *matrix;
+          staged.ready = true;
+          if (stats) {
+            ++stats->rust_palette_stages;
+            stats->rust_palette_matrices += matrices.size();
+          }
         }
+        matrix_data = matrices.data();
+        matrix_count = matrices.size();
       }
       std::array<RawMorph, 128> morphs{};
       for (size_t j = 0; j < active.size(); ++j) {
@@ -540,7 +561,7 @@ void deform_into(const Asset &asset, const Pose &pose,
       }
       if (sight_vrm_deform_surface_v1(
               surface.vertices.data(), dst.size(), morphs.data(), active.size(),
-              matrices.data(), matrices.size(), &global[surface.node],
+              matrix_data, matrix_count, &global[surface.node],
               dst.data(), dst.size())) {
         ++workspace.rust_surfaces;
         if (stats && skin)

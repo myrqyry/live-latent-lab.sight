@@ -46,7 +46,7 @@ int main(int argc,char** argv){
   DeformWorkspace ws;
 #ifdef SIGHT_VRM_COMPARE_RUST
   DeformWorkspace cpp;
-  uint64_t rust_surfaces=0, cpp_surfaces=0;
+  uint64_t rust_surfaces=0, cpp_surfaces=0, palette_stages=0, palette_matrices=0;
 #endif
   std::vector<double> old_ms,new_ms;
   uint64_t growths=0,products=0,influences=0;
@@ -96,6 +96,7 @@ int main(int argc,char** argv){
 #ifdef SIGHT_VRM_COMPARE_RUST
       deform_into(a,pose,ws,&stats,DeformBackend::Auto);
       rust_surfaces+=ws.rust_surfaces;cpp_surfaces+=ws.cpp_surfaces;
+      palette_stages+=stats.rust_palette_stages;palette_matrices+=stats.rust_palette_matrices;
 #else
       deform_into(a,pose,ws,&stats);
 #endif
@@ -112,6 +113,7 @@ int main(int argc,char** argv){
       <<" cpp_p95_ms="<<quantile(old_ms,.95)
       <<" hybrid_p95_ms="<<quantile(new_ms,.95)
       <<" rust_surfaces="<<rust_surfaces<<" cpp_surfaces="<<cpp_surfaces
+      <<" rust_palette_stages="<<palette_stages<<" rust_palette_matrices="<<palette_matrices
 #else
       <<" baseline_median_ms="<<b<<" optimized_median_ms="<<o
       <<" baseline_p95_ms="<<quantile(old_ms,.95)
