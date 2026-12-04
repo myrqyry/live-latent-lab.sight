@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <graphics/graphics.h>
 #include <iostream>
 #include <obs-module.h>
@@ -141,6 +142,46 @@ int main(int argc, char **argv) {
       break;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  if (passed && std::getenv("SIGHT_VRM_MESH_REUSE")) {
+    auto stats=[&](int64_t& vertices,int64_t& indices,int64_t& uploads,int64_t& reused) {
+      calldata_t call{};
+      bool ok=proc_handler_call(obs_source_get_proc_handler(avatar),"sight_vrm_mesh_stats_v1",&call);
+      vertices=calldata_int(&call,"vertices");indices=calldata_int(&call,"indices");
+      uploads=calldata_int(&call,"uploads");reused=calldata_int(&call,"reused");
+      calldata_free(&call);return ok;
+    };
+    int64_t v=0,i=0,u=0,r=0,v2=0,i2=0,u2=0,r2=0;
+    bool reuse=stats(v,i,u,r)&&v==4&&i==6;
+    for(int n=0;n<16;++n)reuse &= draw(avatar)==neutral;
+    reuse &= stats(v2,i2,u2,r2)&&u2==u&&r2-r>=16;
+    auto* settings=obs_source_get_settings(avatar);
+    obs_data_set_double(settings,"zoom",.8);
+    obs_source_update(avatar,settings);obs_data_release(settings);
+    // OBS applies source settings on its video update path, not necessarily
+    // synchronously with obs_source_update.
+    std::vector<uint8_t> zoomed;
+    for(int n=0;n<60;++n){
+      zoomed=draw(avatar);
+      if(!zoomed.empty()&&zoomed!=neutral)break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    int64_t v3=0,i3=0,u3=0,r3=0;
+    const bool zoom_stats=stats(v3,i3,u3,r3);
+    reuse &= !zoomed.empty()&&zoomed!=neutral&&zoom_stats&&u3>u2;
+    settings=obs_source_get_settings(avatar);
+    obs_data_set_double(settings,"zoom",1);
+    obs_source_update(avatar,settings);obs_data_release(settings);
+    bool restored=false;
+    for(int n=0;n<60;++n){
+      if(draw(avatar)==neutral){restored=true;break;}
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    reuse &= restored;
+    std::cout<<"NATIVE_VRM_MESH_REUSE vertices="<<v<<" indices="<<i
+             <<" uploads="<<u2-u<<" reused="<<r2-r<<" zoom_uploads="<<u3-u2
+             <<" PASS="<<reuse<<"\n";
+    passed &= reuse;
   }
   if (passed) {
     // The user-facing OBS Properties must actually expose coverage from

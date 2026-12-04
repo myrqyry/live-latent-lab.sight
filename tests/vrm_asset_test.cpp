@@ -49,26 +49,26 @@ static std::filesystem::path fixture(const std::filesystem::path &root, bool v1,
       {"asset", {{"version", "2.0"}}},
       {"extensionsUsed", nlohmann::json::array({v1 ? "VRMC_vrm" : "VRM"})},
       {"extensions", ext},
-      {"buffers", nlohmann::json::array({{{"byteLength", 68}}})},
+      {"buffers", nlohmann::json::array({{{"byteLength", 92}}})},
       {"bufferViews",
        nlohmann::json::array(
-           {{{"buffer", 0}, {"byteOffset", 0}, {"byteLength", 36}},
-            {{"buffer", 0}, {"byteOffset", 36}, {"byteLength", 6}},
-            {{"buffer", 0}, {"byteOffset", 44}, {"byteLength", 24}}})},
+           {{{"buffer", 0}, {"byteOffset", 0}, {"byteLength", 48}},
+            {{"buffer", 0}, {"byteOffset", 48}, {"byteLength", 12}},
+            {{"buffer", 0}, {"byteOffset", 60}, {"byteLength", 32}}})},
       {"accessors",
        nlohmann::json::array({{{"bufferView", 0},
                                {"componentType", 5126},
-                               {"count", 3},
+                               {"count", 4},
                                {"type", "VEC3"},
                                {"min", nlohmann::json::array({0, 0, 0})},
                                {"max", nlohmann::json::array({1, 1, 0})}},
                               {{"bufferView", 1},
                                {"componentType", 5123},
-                               {"count", 3},
+                               {"count", 6},
                                {"type", "SCALAR"}},
                               {{"bufferView", 2},
                                {"componentType", 5126},
-                               {"count", 3},
+                               {"count", 4},
                                {"type", "VEC2"}}})},
       {"materials",
        nlohmann::json::array(
@@ -101,13 +101,13 @@ static std::filesystem::path fixture(const std::filesystem::path &root, bool v1,
     j["nodes"] = nlohmann::json::array(
         {{{"mesh", 0}, {"children", nlohmann::json::array({1})}},
          {{"children", nlohmann::json::array({0})}}});
-  std::vector<uint8_t> binary(68, 0);
-  const float vertices[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+  std::vector<uint8_t> binary(92, 0);
+  const float vertices[12] = {0, 0, 0, 1, 0, 0, 0, 1, 0, .5f, .5f, 0};
   std::memcpy(binary.data(), vertices, sizeof(vertices));
-  const uint16_t indices[3] = {0, 1, 2};
-  std::memcpy(binary.data() + 36, indices, sizeof(indices));
-  const float uvs[6] = {0, 0, 1, 0, 0, 1};
-  std::memcpy(binary.data() + 44, uvs, sizeof(uvs));
+  const uint16_t indices[6] = {0, 1, 3, 0, 3, 2};
+  std::memcpy(binary.data() + 48, indices, sizeof(indices));
+  const float uvs[8] = {0, 0, 1, 0, 0, 1, .5f, .5f};
+  std::memcpy(binary.data() + 60, uvs, sizeof(uvs));
   auto json = j.dump();
   while (json.size() % 4)
     json.push_back(' ');
@@ -168,8 +168,8 @@ int main(int argc, char **argv) {
     assert(model.vrm_version == (v1 ? 1 : 0));
     assert(model.bones.at("head") == 0);
     assert(model.surfaces.size() == 1 &&
-           model.surfaces[0].triangles.size() == 3);
-    assert(model.surfaces[0].vertices.size() == 3);
+           model.surfaces[0].triangles.size() == 6);
+    assert(model.surfaces[0].vertices.size() == 4);
     assert(model.images.size() == 1 && model.images[0].rgba.size() == 16);
     assert(model.materials.size() == 1 && model.materials[0].image == 0);
     assert(model.surfaces[0].morph_positions.size() == 1);
@@ -178,7 +178,7 @@ int main(int argc, char **argv) {
     Pose pose;
     pose.expressions[key] = 1.f;
     const auto frame = sight::vrm::deform(model, pose);
-    assert(frame.size() == 1 && frame[0].positions.size() == 3);
+    assert(frame.size() == 1 && frame[0].positions.size() == 4);
     assert(std::fabs(frame[0].positions[1].x - 1.75f) < 0.001f);
     std::filesystem::remove(path);
   }

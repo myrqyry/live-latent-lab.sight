@@ -76,3 +76,37 @@ separate runs and hand-mode tests passed. The user's existing OBS
 process was **left running on its previously mapped plugin**. Restart
 OBS normally before expecting matrix retargeting in the desktop GUI.
 No push or Vercel deployment was performed.
+
+## Indexed native geometry and exact position reuse (2026-12-03)
+
+Native VRM now retains a compact vertex stream and static index buffer
+per surface. Repeated source vertex IDs share one position and UV record;
+distinct IDs, triangle order, material boundaries and UV seams are
+preserved. Only referenced vertices enter the GPU stream. The resource
+lifetime remains tied to the loaded avatar and OBS graphics context.
+
+Each render still evaluates tracking freshness, easing, deformation,
+framing, and materials. It compares the final projected positions in
+the existing CPU vertex buffer; a surface with unchanged positions skips
+its vertex flush. Changed geometry, zoom, framing and model replacement
+continue to upload normally. There is no movement threshold or skipped
+animation update. Draw calls and CPU skinning remain; this is not a
+whole-frame render cache or GPU skinning.
+
+The read-only per-source procedure `sight_vrm_mesh_stats_v1` exposes
+the current compact `vertices` and `indices` counts and cumulative
+`uploads` (vertex flush calls) and `reused` (skipped flushes).
+
+Verification: the generated textured VRM fixture uses four distinct
+vertices and six triangle indices, rather than six expanded vertex
+records. In isolated libobs/software OpenGL, sixteen repeated neutral
+renders were byte-identical and required zero additional vertex flushes.
+Changing zoom required a flush; restoring zoom returned the exact
+neutral frame. The pre/post optimization fixture also had matching
+opaque pixel counts (101025) and RGB checksum (38496638).
+The existing live signal-to-render morph/easing, loss hold and return
+checks passed, along with all seven focused VRM CTests and the rebuilt
+Sight module. These are native rendering and work-count tests, not a
+physical GPU speed benchmark or proof of transfer success under driver
+failure. Complex production avatar fixtures and Live2D (the optional
+Cubism SDK is not configured in this build) were not requalified.

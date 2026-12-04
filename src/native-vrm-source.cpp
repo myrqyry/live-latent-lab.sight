@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <filesystem>
 #include <graphics/graphics.h>
 #include <memory>
@@ -71,7 +72,14 @@ struct Settings {
   float resting_arm_degrees = 65.f;
 };
 struct GPU {
-  std::vector<gs_vertbuffer_t *> streams;
+  struct Mesh {
+    gs_vertbuffer_t *vertices = nullptr;
+    gs_indexbuffer_t *indices = nullptr;
+    // Source vertex IDs in compact first-reference order.
+    std::vector<uint32_t> source_vertices;
+    bool uploaded = false;
+  };
+  std::vector<Mesh> streams;
   std::vector<gs_texture_t *> images;
   gs_texture_t *white = nullptr;
   gs_effect_t *shader = nullptr;
@@ -94,6 +102,8 @@ struct Source {
   GPU gpu;
   bool model_ready = false;
   bool warned = false;
+  std::atomic<int64_t> mesh_vertices{0}, mesh_indices{0};
+  std::atomic<int64_t> mesh_uploads{0}, mesh_reuses{0};
   // Touched only on the OBS render thread. Reset whenever a new model loads.
   sight::vrm::FacePoseState face_state{};
   sight::vrm::BodyPoseState body_state{};
@@ -105,9 +115,12 @@ struct Source {
   std::string latest_coverage = "Waiting for first rendered avatar frame.";
 };
 void destroy_gpu(GPU &gpu) {
-  for (auto *stream : gpu.streams)
-    if (stream)
-      gs_vertexbuffer_destroy(stream);
+  for (auto &stream : gpu.streams) {
+    if (stream.indices)
+      gs_indexbuffer_destroy(stream.indices);
+    if (stream.vertices)
+      gs_vertexbuffer_destroy(stream.vertices);
+  }
   for (auto *image : gpu.images)
     if (image)
       gs_texture_destroy(image);
@@ -190,23 +203,41 @@ bool create_gpu(Source *s) {
   const auto neutral = sight::vrm::deform(model, {});
   for (size_t index = 0; index < model.surfaces.size(); ++index) {
     const auto &surface = model.surfaces[index];
+    auto &mesh = g.streams.emplace_back();
     const auto count = surface.triangles.size();
-    auto *data = gs_vbdata_create();
-    data->num = count;
-    data->points = (vec3 *)bzalloc(count * sizeof(vec3));
-    data->num_tex = 1;
-    data->tvarray = (gs_tvertarray *)bzalloc(sizeof(gs_tvertarray));
-    data->tvarray[0].width = 2;
-    data->tvarray[0].array = bzalloc(count * sizeof(vec2));
-    auto *uv = (vec2 *)data->tvarray[0].array;
-    for (size_t j = 0; j < count; ++j) {
-      const uint32_t v = surface.triangles[j];
-      vec2_set(&uv[j], surface.vertices[v].u, surface.vertices[v].v);
+    if (count) {
+      // Preserve triangle order and seams: share only identical source
+      // vertex IDs, never merge vertices by approximate position.
+      std::vector<uint32_t> remap(surface.vertices.size(), UINT32_MAX);
+      std::vector<uint32_t> indices;
+      indices.reserve(count);
+      for (uint32_t v : surface.triangles) {
+        if (remap[v] == UINT32_MAX) {
+          remap[v] = uint32_t(mesh.source_vertices.size());
+          mesh.source_vertices.push_back(v);
+        }
+        indices.push_back(remap[v]);
+      }
+      auto *data = gs_vbdata_create();
+      data->num = mesh.source_vertices.size();
+      data->points = (vec3 *)bzalloc(data->num * sizeof(vec3));
+      data->num_tex = 1;
+      data->tvarray = (gs_tvertarray *)bzalloc(sizeof(gs_tvertarray));
+      data->tvarray[0].width = 2;
+      data->tvarray[0].array = bzalloc(data->num * sizeof(vec2));
+      auto *uv = (vec2 *)data->tvarray[0].array;
+      for (size_t j = 0; j < data->num; ++j) {
+        const auto &vertex = surface.vertices[mesh.source_vertices[j]];
+        vec2_set(&uv[j], vertex.u, vertex.v);
+      }
+      mesh.vertices = gs_vertexbuffer_create(data, GS_DYNAMIC);
+      if (!mesh.vertices)
+        return false;
+      auto *owned = bmemdup(indices.data(), count * sizeof(uint32_t));
+      mesh.indices = gs_indexbuffer_create(GS_UNSIGNED_LONG, owned, count, 0);
+      if (!mesh.indices)
+        return false;
     }
-    auto *stream = gs_vertexbuffer_create(data, GS_DYNAMIC);
-    if (!stream)
-      return false;
-    g.streams.push_back(stream);
     for (const auto pos : neutral[index].positions) {
       if (!g.has_bounds) {
         g.min = g.max = pos;
@@ -221,6 +252,13 @@ bool create_gpu(Source *s) {
       }
     }
   }
+  int64_t vertices = 0, indices = 0;
+  for (const auto &mesh : g.streams) {
+    vertices += mesh.source_vertices.size();
+    if (mesh.indices) indices += gs_indexbuffer_get_num_indices(mesh.indices);
+  }
+  s->mesh_vertices = vertices;
+  s->mesh_indices = indices;
   return g.has_bounds;
 }
 void collect_loaded(Source *s) {
@@ -235,6 +273,8 @@ void collect_loaded(Source *s) {
     error = std::move(s->staged_error);
   }
   destroy_gpu(s->gpu);
+  s->mesh_vertices = 0;
+  s->mesh_indices = 0;
   s->model = {};
   s->model_ready = false;
   s->face_state = {};
@@ -369,21 +409,38 @@ void draw(Source *s, const Settings &config) {
   gs_set_cull_mode(GS_NEITHER);
   for (size_t i = 0; i < a.surfaces.size(); ++i) {
     const auto &surface = a.surfaces[i];
-    auto *vb = g.streams[i];
+    auto &mesh = g.streams[i];
+    auto *vb = mesh.vertices;
+    if (!vb || !mesh.indices)
+      continue;
     auto *points = gs_vertexbuffer_get_data(vb)->points;
-    for (size_t j = 0; j < surface.triangles.size(); ++j) {
-      auto pos = frame[i].positions[surface.triangles[j]];
+    bool changed = !mesh.uploaded;
+    for (size_t j = 0; j < mesh.source_vertices.size(); ++j) {
+      auto pos = frame[i].positions[mesh.source_vertices[j]];
       // VRM 0.x uses the opposite model-facing convention from 1.0.
       if (a.vrm_version == 0) {
         pos.x = -pos.x;
         pos.z = -pos.z;
       }
-      vec3_set(&points[j], width * .5f + (pos.x - focus_x) * scale,
-               height * .5f - (pos.y - focus_y) * scale, (pos.z - focus_z));
+      const float x = width * .5f + (pos.x - focus_x) * scale;
+      const float y = height * .5f - (pos.y - focus_y) * scale;
+      const float z = pos.z - focus_z;
+      if (points[j].x != x || points[j].y != y || points[j].z != z) {
+        vec3_set(&points[j], x, y, z);
+        changed = true;
+      }
     }
-    gs_vertexbuffer_flush(vb);
+    // Compare the final projected positions, not the tracking sequence:
+    // easing, morphs, framing and model transforms may continue changing.
+    if (changed) {
+      gs_vertexbuffer_flush(vb);
+      mesh.uploaded = true;
+      ++s->mesh_uploads;
+    } else {
+      ++s->mesh_reuses;
+    }
     gs_load_vertexbuffer(vb);
-    gs_load_indexbuffer(nullptr);
+    gs_load_indexbuffer(mesh.indices);
     const sight::vrm::Material *mat = nullptr;
     if (surface.material >= 0 && size_t(surface.material) < a.materials.size())
       mat = &a.materials[surface.material];
@@ -407,6 +464,7 @@ void draw(Source *s, const Settings &config) {
     while (gs_effect_loop(g.shader, "Draw"))
       gs_draw(GS_TRIS, 0, uint32_t(surface.triangles.size()));
   }
+  gs_load_indexbuffer(nullptr);
   gs_load_vertexbuffer(nullptr);
   gs_set_cull_mode(previous_cull);
   gs_enable_depth_test(false);
@@ -426,6 +484,13 @@ void draw(Source *s, const Settings &config) {
 }
 const char *name(void *) { return "lll.sight VRM Avatar (Native)"; }
 void update(void *data, obs_data_t *settings);
+void mesh_stats(void *data, calldata_t *params) {
+  auto *s = static_cast<Source *>(data);
+  calldata_set_int(params, "vertices", s->mesh_vertices.load());
+  calldata_set_int(params, "indices", s->mesh_indices.load());
+  calldata_set_int(params, "uploads", s->mesh_uploads.load());
+  calldata_set_int(params, "reused", s->mesh_reuses.load());
+}
 void *create(obs_data_t *settings, obs_source_t *context) {
   auto *s = new Source;
   s->context = context;
@@ -440,6 +505,11 @@ void *create(obs_data_t *settings, obs_source_t *context) {
   // OBS doesn't guarantee a later update callback for initial source
   // settings. Apply the entire saved configuration at construction time.
   update(s, settings);
+  auto *procedures = obs_source_get_proc_handler(context);
+  if (procedures)
+    proc_handler_add(procedures,
+      "void sight_vrm_mesh_stats_v1(out int vertices, out int indices, out int uploads, out int reused)",
+      mesh_stats, s);
   return s;
 }
 void destroy(void *data) {
