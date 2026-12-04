@@ -106,15 +106,24 @@ bool TrackingSignalBus::publish_group(
 bool TrackingSignalBus::read(const std::string& channel,
                              std::chrono::milliseconds max_age, TrackingSignal& out)
 {
+    return read_if_changed(channel,max_age,0,out)==TrackingRead::Changed;
+}
+
+TrackingRead TrackingSignalBus::read_if_changed(const std::string& channel,
+                             std::chrono::milliseconds max_age,
+                             uint64_t known_sequence, TrackingSignal& out)
+{
     if (channel.empty() || max_age.count() <= 0)
-        return false;
+        return TrackingRead::Unavailable;
     Bus& state = bus();
     std::lock_guard lock(state.mutex);
     auto it = state.channels.find(channel);
     if (it == state.channels.end() || Clock::now() - it->second.updated > max_age)
-        return false;
+        return TrackingRead::Unavailable;
+    if (known_sequence && it->second.sequence == known_sequence)
+        return TrackingRead::Unchanged;
     out = it->second;
-    return true;
+    return TrackingRead::Changed;
 }
 
 void TrackingSignalBus::withdraw(const std::string& channel, uint64_t publisher)

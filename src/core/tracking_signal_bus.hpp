@@ -22,6 +22,8 @@ struct TrackingSignal {
     std::chrono::steady_clock::time_point updated{};
 };
 
+enum class TrackingRead { Unavailable, Unchanged, Changed };
+
 class TrackingSignalBus {
 public:
     static uint64_t new_publisher_id();
@@ -39,6 +41,12 @@ public:
     // reads as a valid snapshot, with data.landmarks.empty() == true.
     static bool read(const std::string& channel, std::chrono::milliseconds max_age,
                      TrackingSignal& out);
+    // A globally unique publication sequence may omit an unchanged payload.
+    // Freshness and existence are always checked under the same lock.
+    // On Unchanged or Unavailable, out is left untouched.
+    static TrackingRead read_if_changed(const std::string& channel,
+                                       std::chrono::milliseconds max_age,
+                                       uint64_t known_sequence, TrackingSignal& out);
     static void withdraw(const std::string& channel, uint64_t publisher);
     static void clear_for_tests();
 };

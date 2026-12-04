@@ -3,6 +3,8 @@
 #include <util/platform.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -27,6 +29,7 @@ struct Receiver {
     uint32_t edge = 512;
 
     uint64_t last_sequence = 0;
+    std::atomic<int64_t> snapshot_copies{0}, snapshot_reuses{0}, uploads{0};
     uint32_t overlay_width = 0, overlay_height = 0;
     gs_texrender_t* source_render = nullptr;
     gs_texture_t* overlay_texture = nullptr;
@@ -78,6 +81,12 @@ void list_tracking_v1(void* ptr,calldata_t* params){
     sight::discovery::export_inventory(f->context,static_cast<obs_data_t*>(inventory));
     blog(LOG_DEBUG,"[Sight/Signals] SIGHT_INVENTORY_V1_20261118_C621");
 }
+void receiver_stats(void* data,calldata_t* params) {
+    auto* f=static_cast<Receiver*>(data);
+    calldata_set_int(params,"copies",f->snapshot_copies.load());
+    calldata_set_int(params,"reuses",f->snapshot_reuses.load());
+    calldata_set_int(params,"uploads",f->uploads.load());
+}
 void* create(obs_data_t* settings, obs_source_t* context) {
     auto* f = new Receiver;
     f->context = context;
@@ -89,6 +98,9 @@ void* create(obs_data_t* settings, obs_source_t* context) {
             read_tracking_snapshot_v1, nullptr);
     if(procedures)proc_handler_add(procedures,
         "void sight_tracking_list_v1(in ptr inventory)",list_tracking_v1,f);
+    if(procedures)proc_handler_add(procedures,
+        "void sight_tracking_receiver_stats_v1(out int copies, out int reuses, out int uploads)",
+        receiver_stats,f);
     return f;
 }
 void destroy(void* data) {
@@ -141,19 +153,28 @@ void render(void* data, gs_effect_t*) {
         edge=f->edge;
     }
 
-    sight::TrackingSignal signal;
-    if(!sight::TrackingSignalBus::read(
-            channel,std::chrono::milliseconds(max_age),signal) ||
-       signal.data.landmarks.empty()) {
-        obs_source_skip_video_filter(f->context);
-        return;
-    }
-
     const uint32_t longest=std::max(w,h);
     const uint32_t ow=std::max(1u,uint32_t(uint64_t(w)*edge/longest));
     const uint32_t oh=std::max(1u,uint32_t(uint64_t(h)*edge/longest));
-    if(signal.sequence != f->last_sequence || !f->overlay_texture ||
-       ow!=f->overlay_width || oh!=f->overlay_height) {
+    const uint64_t known=f->overlay_texture && ow==f->overlay_width &&
+        oh==f->overlay_height ? f->last_sequence : 0;
+    sight::TrackingSignal signal;
+    const auto read=sight::TrackingSignalBus::read_if_changed(
+        channel,std::chrono::milliseconds(max_age),known,signal);
+    if(read==sight::TrackingRead::Unavailable) {
+        obs_source_skip_video_filter(f->context);
+        return;
+    }
+    if(read==sight::TrackingRead::Unchanged)++f->snapshot_reuses;
+    if(read==sight::TrackingRead::Changed) {
+        ++f->snapshot_copies;
+        if(signal.data.landmarks.empty()) {
+            f->last_sequence=0;
+            obs_source_skip_video_filter(f->context);
+            return;
+        }
+        // Do not certify a sequence until its pixels have transferred.
+        f->last_sequence=0;
         auto overlay=sight::draw_tracking_overlay(
             ow,oh,signal.kind,signal.data);
         if(overlay.empty()) {
@@ -170,7 +191,21 @@ void render(void* data, gs_effect_t*) {
             obs_source_skip_video_filter(f->context);
             return;
         }
-        gs_texture_set_image(f->overlay_texture,overlay.data(),ow*4,false);
+        uint8_t* mapped=nullptr;
+        uint32_t pitch=0;
+        if(!gs_texture_map(f->overlay_texture,&mapped,&pitch)) {
+            obs_source_skip_video_filter(f->context);
+            return;
+        }
+        const bool ok=mapped && pitch>=ow*4;
+        if(ok)for(uint32_t y=0;y<oh;++y)
+            std::memcpy(mapped+size_t(y)*pitch,overlay.data()+size_t(y)*ow*4,ow*4);
+        gs_texture_unmap(f->overlay_texture);
+        if(!ok) {
+            obs_source_skip_video_filter(f->context);
+            return;
+        }
+        ++f->uploads;
         f->last_sequence=signal.sequence;
         if(!f->announced_first) {
             blog(LOG_INFO,"[Sight/Signals] First shared tracking signal '%s': %zu landmarks",

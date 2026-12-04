@@ -2728,6 +2728,16 @@ int main(int argc, char **argv)
             sequence=snapshot.sequence;
             return called&&available&&snapshot.point_count==expected;
         };
+        auto receiver_stats=[&](int64_t& copies,int64_t& reuses,int64_t& uploads) {
+            calldata_t args{};
+            const bool called=proc_handler_call(obs_source_get_proc_handler(filter),
+                "sight_tracking_receiver_stats_v1",&args);
+            copies=calldata_int(&args,"copies");reuses=calldata_int(&args,"reuses");
+            uploads=calldata_int(&args,"uploads");calldata_free(&args);
+            return called;
+        };
+        int64_t c0=0,r0=0,u0=0,c1=0,r1=0,u1=0;
+        if(!receiver_stats(c0,r0,u0))return 1;
         uint64_t first=0,last=0;
         if(!read(first))return 1;
         const auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(2400);
@@ -2740,6 +2750,11 @@ int main(int argc, char **argv)
         const auto publications=(last-first)/stride;
         std::cout<<"SIGHT_STATIC_TRACKING channel="<<channel<<" renders="<<samples<<" publications="
                  <<publications<<" fresh=1"<<std::endl;
+        if(!receiver_stats(c1,r1,u1))return 1;
+        const bool reuse_ok=c1>c0 && r1-r0>c1-c0 && c1-c0==u1-u0;
+        std::cout<<"SIGHT_RECEIVER_REUSE copies="<<c1-c0<<" reused="<<r1-r0
+                 <<" uploads="<<u1-u0<<" PASS="<<reuse_ok<<std::endl;
+        if(!reuse_ok)return 1;
         if(publications<5||publications>13) {
             std::cerr<<"FAIL: static tracking must publish a bounded heartbeat, not every render\n";
             return 1;

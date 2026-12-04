@@ -52,6 +52,11 @@ hypershader on the same source, disable its overlay, enable shared Sight
 snapshots in hypershader, select the hand channel and choose
 **Sight: Hand Ripples**. The former standalone Touch Field filter is removed.
 
+The Tracking Signal Receiver checks freshness and reuses its existing
+overlay for unchanged publication sequences without copying the landmark
+payload on every render. See [signal bus verification](tests/README-signals.md).
+
+
 The expanded Linux build registers the eleven entries above. Preprocessors, Spatial Motion
 and Text Obfuscation require optional system libraries; WholeBody needs
 LiteRT GPU support. Native Live2D remains an [optional local development build](docs/live2d-native.md) using a separately acquired official SDK; it is excluded from the default preview binary, not removed from the source. Unvalidated generative effects remain gated.

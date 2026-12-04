@@ -72,6 +72,35 @@ unrestricted cross-plugin memory API.
   global OBS canvas transform. Align source frames or add a coordinate
   transform if overlaying another camera.
 
+## Sequence-aware receiver reuse (2026-12-03)
+
+The native receiver checks the current channel's existence, age and
+publication sequence together under the bus lock. When a fresh sequence
+already has a valid uploaded overlay at the requested dimensions, the
+bus leaves the output payload untouched: no landmark, blendshape or
+nested hand-vector copy. New publications and changed overlay dimensions
+still request the full snapshot. Missing, expired and empty detections
+pass through; failed texture mappings do not certify a sequence and
+are retried. The public v1 snapshot procedure continues returning full
+caller-owned snapshots. Inference, timestamps, coordinates and cadence
+are unchanged.
+
+The read-only per-receiver procedure
+`sight_tracking_receiver_stats_v1` returns cumulative `copies`,
+`reuses` and successful `uploads`. These count receiver operations,
+not all bus consumers or model allocations.
+
+The focused bus regression verifies 120 unchanged reads leave the
+destination untouched, forced full read, missing and expired channels,
+explicit empty detection and owner withdrawal. Real MediaPipe face
+receiver static-camera regression measured 110 renders, nine copies,
+101 reuses and nine uploads with fresh publication heartbeats. All nine
+focused bus, export, procedure and native hand/body/face receiver tests
+passed on Linux with software OpenGL. A stale pre-rename procedure
+test executable was rebuilt from its current source before the final
+run. No physical GPU timing, injected driver failure or full-suite
+qualification is claimed.
+
 ## Tests
 
 - `sight_tracking_signal_bus_unit` tests multiple readers, copy isolation,

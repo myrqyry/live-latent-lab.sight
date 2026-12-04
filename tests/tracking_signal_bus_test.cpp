@@ -49,6 +49,24 @@ int main() {
       result.source_height != 360)
     return 3;
   const auto sequence = result.sequence;
+  using sight::TrackingRead;
+  sight::TrackingSignal unchanged;
+  unchanged.data.landmarks.resize(1);
+  unchanged.data.landmarks[0].x = 7.f;
+  // The unchanged path must not copy or modify any output payload.
+  for (int i=0;i<120;++i)
+    if (sight::TrackingSignalBus::read_if_changed("camera/face",300ms,sequence,unchanged)
+        != TrackingRead::Unchanged || unchanged.data.landmarks.size()!=1 ||
+        unchanged.data.landmarks[0].x!=7.f || unchanged.sequence!=0)
+      return 16;
+  if (sight::TrackingSignalBus::read_if_changed("camera/face",300ms,0,unchanged)
+      != TrackingRead::Changed || unchanged.sequence!=sequence ||
+      unchanged.data.landmarks.size()!=478)
+    return 17;
+  if (sight::TrackingSignalBus::read_if_changed("missing",300ms,sequence,unchanged)
+      != TrackingRead::Unavailable)
+    return 18;
+
   // Immutable copies: local consumer changes do not affect publisher.
   result.data.landmarks[4].x = 1.0f;
   if (!sight::TrackingSignalBus::read("camera/face", 300ms, result) ||
@@ -66,6 +84,9 @@ int main() {
   std::this_thread::sleep_for(4ms);
   if (sight::TrackingSignalBus::read("camera/face", 1ms, result))
     return 8;
+  if (sight::TrackingSignalBus::read_if_changed("camera/face",1ms,sequence,unchanged)
+      != TrackingRead::Unavailable)
+    return 19;
   // A no-face result is explicitly published, not replaced with stale eyes.
   if (!sight::TrackingSignalBus::publish(
           "camera/face", a, sight::TrackingKind::Face, {}, 640, 360))
@@ -73,7 +94,14 @@ int main() {
   if (!sight::TrackingSignalBus::read("camera/face", 300ms, result) ||
       !result.data.landmarks.empty() || result.sequence <= sequence)
     return 10;
+  if (sight::TrackingSignalBus::read_if_changed("camera/face",300ms,sequence,unchanged)
+      != TrackingRead::Changed || !unchanged.data.landmarks.empty())
+    return 20;
   sight::TrackingSignalBus::withdraw("camera/face", a);
+  if (sight::TrackingSignalBus::read_if_changed("camera/face",300ms,unchanged.sequence,unchanged)
+      != TrackingRead::Unavailable)
+    return 21;
+
   if (sight::TrackingSignalBus::read("camera/face", 300ms, result))
     return 11;
   if (!sight::TrackingSignalBus::publish(
