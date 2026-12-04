@@ -90,10 +90,10 @@ std::string signal(const TrackingSignal *v, std::string_view kind,
       }
     }
   }
+  const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+      now - v->updated);
   s << ", age="
-    << std::max(0L, std::chrono::duration_cast<std::chrono::milliseconds>(
-                        now - v->updated)
-                        .count())
+    << std::max(std::chrono::milliseconds::zero(), age).count()
     << "ms";
   return s.str();
 }

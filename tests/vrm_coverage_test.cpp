@@ -101,6 +101,12 @@ int main() {
   input.hand_signal = &hand_signal;
   input.hand_drive_arms = false;
   auto report = format_coverage(input, t);
+  assert(report.find("age=0ms") != std::string::npos);
+  const auto aged = format_coverage(input, t + std::chrono::milliseconds(125));
+  assert(aged.find("age=125ms") != std::string::npos);
+  const auto early = format_coverage(input, t - std::chrono::milliseconds(125));
+  assert(early.find("age=0ms") != std::string::npos);
+  assert(early.find("age=-") == std::string::npos);
   assert(report.find("world=33") != std::string::npos);
   assert(report.find("world=21") != std::string::npos);
   assert(report.find("neck") != std::string::npos);

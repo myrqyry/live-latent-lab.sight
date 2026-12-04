@@ -4,11 +4,16 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as E
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 ROOT = Path(__file__).resolve().parents[1]
 VALIDATOR = ROOT / "tools/verify-model-free-report.py"
 PIN = ROOT / "tools/ci-engine-pin.py"
+
+def obs_api_parse_script(helper, header):
+    return ('include("'+helper.as_posix()+'")\n'
+            'sight_read_obs_api_version("'+header.as_posix()+'" major minor)\n'
+            'message(STATUS "API=${major}.${minor}")\n')
 
 class Contract(unittest.TestCase):
     def test_report_rejects_incomplete_duplicate_and_failed_cases(self):
@@ -55,14 +60,19 @@ class Contract(unittest.TestCase):
             self.assertEqual((package / "live-latent-lab-sight.so").read_bytes(), b"live-latent-lab-sight.so")
             self.assertEqual((package / "libonnxruntime.so.1.17.1").read_bytes(), b"libonnxruntime.so.1.17.1")
             self.assertEqual((data / "locale.ini").read_bytes(), b"data")
+    def test_generated_cmake_script_uses_portable_paths(self):
+        helper = PureWindowsPath(r"D:\a\sight project\cmake\obs-api-version.cmake")
+        header = PureWindowsPath(r"C:\Users\Runner\Temp\obs-config.h")
+        script = obs_api_parse_script(helper, header)
+        self.assertIn('include("D:/a/sight project/cmake/obs-api-version.cmake")', script)
+        self.assertIn('sight_read_obs_api_version("C:/Users/Runner/Temp/obs-config.h" major minor)', script)
+
     def test_obs_api_header_parsing_accepts_zero_and_rejects_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             header = root / "obs-config.h"
             script = root / "parse.cmake"
-            script.write_text('include("'+str(ROOT / "cmake/obs-api-version.cmake")+'")\n'
-                              'sight_read_obs_api_version("'+str(header)+'" major minor)\n'
-                              'message(STATUS "API=${major}.${minor}")\n')
+            script.write_text(obs_api_parse_script(ROOT / "cmake/obs-api-version.cmake", header))
             for major, minor in [(32, 2), (33, 0)]:
                 header.write_text(f"#define LIBOBS_API_MAJOR_VER {major}\n#define LIBOBS_API_MINOR_VER {minor}\n")
                 result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)

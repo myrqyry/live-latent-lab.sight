@@ -459,3 +459,32 @@ The real complex avatar rendered colored pixels but its motion-signal
 regression did not pass; do not infer real-avatar motion acceptance
 from generated-fixture parity. No active OBS installation or binary
 release is included.
+
+## Native CI portability repairs (2026-12-04)
+
+At public revision 8ee0c81, the Linux source workflow and both Linux
+shared-matrix jobs passed; both Windows jobs failed in the generated
+CMake API-version test before native compilation, and all four macOS
+jobs (Intel/Apple Silicon, OBS 32.2/33.0) failed compiling VRM coverage
+because the milliseconds representation differed from long.
+See [shared matrix run](https://github.com/myrqyry/live-latent-lab.sight/actions/runs/47340155413).
+
+The test script now emits forward-slash paths via pathlib, with a
+Windows-shaped path regression that failed before the correction.
+VRM compares same-typed chrono durations before converting to a count,
+preserving zero clamping, positive ages and future timestamp handling.
+The mixed-representation compiler failure was reproduced locally with
+a long-long duration; the corrected expression compiles with GCC and
+Clang. The actual module and VRM coverage test rebuilt and passed.
+
+Local qualification: all five Python CI contract tests passed with
+optimization enabled; all 57 required CTest names passed in the
+configured Linux build after building all 50 referenced executable
+targets (the initial selection omitted 11 missing executables).
+The repository's JUnit report validator passed without removing any
+required tests. This is the required selection from an expanded local
+configuration, not a fresh model-free installation or a 126-test full
+suite. Native Windows/macOS reruns are still required to establish that
+the original CI jobs now pass and reveal any later blockers. No public
+binary publication, dependency redistribution clearance or installation
+is implied.
