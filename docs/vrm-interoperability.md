@@ -429,3 +429,43 @@ Both Rust options enabled: rebuilt module and all 17 focused CTests
 passed, including the Rust/C++ neutral-pixel hash and real depth
 inference. No whole-frame performance, cross-platform or full-suite
 qualification is claimed. Nothing installed or pushed.
+
+### Bounded two-lane deformation experiment (2026-12-03)
+
+Run `bash tests/run_vrm_parallel_benchmark.sh model.vrm [model.vrm ...]`
+to compare the current serial hybrid deformation with two CPU lanes
+using the same production C++/Rust deformation functions. The probe
+partitions surfaces deterministically by vertex count with a skinning
+cost multiplier. It uses one persistent helper thread plus the
+calling thread, independent reusable workspaces and a synchronous
+completion barrier. Both lanes finish before checking results or
+returning an exception. The helper is joined at teardown and does not
+access OBS or GPU resources.
+
+This is a benchmark-only prototype: it copies surface data into
+partitions once during setup and duplicates hierarchy/palette
+preparation. Setup and output parity checking are outside the
+timings. The benchmark validates every output position bitwise in
+the original surface order, warms up twelve poses, alternates
+measurement order and measures 240 changing poses.
+
+Three paired measurements of the complex 65,646-vertex avatar gave
+1.45x, 1.47x and 1.61x median throughput relative to the existing
+serial hybrid implementation. In the final nine-avatar sweep the
+complex model had 0.688698 ms serial median and 0.426494 ms parallel
+median, with p95 0.877034 vs 0.544446 ms. Across all runs, 3,120
+timed poses matched bitwise. Smaller avatar throughput varied;
+Marcus ranged from 0.81x to 1.81x across the three runs, and Chloe
+measured 0.97x in the final sweep. This does not establish a safe
+general-purpose dispatch threshold. Desktop contention and CPU
+frequency were uncontrolled.
+
+No production threads or dispatch changes are enabled by this
+experiment. Before integrating, separate immutable surface job
+preparation from execution without copying model assets, bound
+worker use across all avatar instances, and qualify contention,
+shutdown, exception handling, sanitizers, native rendering and
+frame-time tails with concurrent inference. The synchronous barrier
+must not allow a worker to access a retired asset. GPU skinning
+remains a separate candidate. Neither installation nor publication
+was performed.
