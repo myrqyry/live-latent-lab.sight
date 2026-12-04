@@ -110,3 +110,25 @@ Sight module. These are native rendering and work-count tests, not a
 physical GPU speed benchmark or proof of transfer success under driver
 failure. Complex production avatar fixtures and Live2D (the optional
 Cubism SDK is not configured in this build) were not requalified.
+
+### Exact CPU deformation reuse (2026-12-03)
+
+The native renderer now retains one world-space deformed frame and its
+effective bone/expression pose for the loaded asset. Exact finite float
+representations and map keys determine reuse. Tracking reads, easing,
+loss handling and coverage still run on each render. Changed poses
+deform normally; framing changes use the retained world-space geometry
+and recompute projected vertices. GPU/model resource reset drops the
+cached frame. The cache retains one frame between renders, and
+replacement may temporarily hold both old and new frames.
+
+The read-only `sight_vrm_deform_stats_v1` procedure reports cumulative
+`computed` and `reused` deformation calls separately from GPU uploads.
+The native textured fixture verified 16 repeated neutral renders with
+zero extra deformations and zero vertex flushes; zoom changes required
+no deformation, and restoring zoom restored byte-identical pixels.
+Actual expression motion and loss recovery performed 61 deformation
+calls and four reuses in the final run (timing-dependent). The rebuilt
+module and all seven focused VRM CTests passed. This supersedes the
+previous section's unconditional CPU-deformation-per-render behavior.
+No physical GPU timings or complex production avatar qualification.

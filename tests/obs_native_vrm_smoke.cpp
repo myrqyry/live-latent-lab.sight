@@ -143,6 +143,16 @@ int main(int argc, char **argv) {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
+  auto deformation_stats=[&](int64_t& computed,int64_t& reused) {
+    calldata_t call{};
+    bool ok=proc_handler_call(obs_source_get_proc_handler(avatar),
+                              "sight_vrm_deform_stats_v1",&call);
+    computed=calldata_int(&call,"computed");
+    reused=calldata_int(&call,"reused");
+    calldata_free(&call);
+    return ok;
+  };
+  int64_t deformation_before=0,deformation_reused=0;
   if (passed && std::getenv("SIGHT_VRM_MESH_REUSE")) {
     auto stats=[&](int64_t& vertices,int64_t& indices,int64_t& uploads,int64_t& reused) {
       calldata_t call{};
@@ -153,7 +163,10 @@ int main(int argc, char **argv) {
     };
     int64_t v=0,i=0,u=0,r=0,v2=0,i2=0,u2=0,r2=0;
     bool reuse=stats(v,i,u,r)&&v==4&&i==6;
+    int64_t d0=0,dr0=0,d1=0,dr1=0,d2=0,dr2=0;
+    bool deform_ok=deformation_stats(d0,dr0)&&d0>0;
     for(int n=0;n<16;++n)reuse &= draw(avatar)==neutral;
+    deform_ok &= deformation_stats(d1,dr1)&&d1==d0&&dr1-dr0>=16;
     reuse &= stats(v2,i2,u2,r2)&&u2==u&&r2-r>=16;
     auto* settings=obs_source_get_settings(avatar);
     obs_data_set_double(settings,"zoom",.8);
@@ -178,6 +191,13 @@ int main(int argc, char **argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     reuse &= restored;
+    deform_ok &= deformation_stats(d2,dr2)&&d2==d0&&dr2>dr1;
+    deformation_before=d2;
+    deformation_reused=dr2;
+    std::cout<<"NATIVE_VRM_DEFORM_REUSE computed="<<d1-d0
+             <<" reused="<<dr1-dr0<<" framing_computed="<<d2-d1
+             <<" PASS="<<deform_ok<<"\n";
+    passed &= deform_ok;
     std::cout<<"NATIVE_VRM_MESH_REUSE vertices="<<v<<" indices="<<i
              <<" uploads="<<u2-u<<" reused="<<r2-r<<" zoom_uploads="<<u3-u2
              <<" PASS="<<reuse<<"\n";
@@ -273,6 +293,13 @@ int main(int argc, char **argv) {
               << " return_started=" << return_started
               << " restored=" << returned_pixels << "\n";
     passed &= signal_works;
+    if(std::getenv("SIGHT_VRM_MESH_REUSE")){
+      int64_t computed=0,reused=0;
+      const bool animated_deform=deformation_stats(computed,reused)&&computed>deformation_before;
+      std::cout<<"NATIVE_VRM_DEFORM_MOTION computed="<<computed-deformation_before
+               <<" reused="<<reused-deformation_reused<<" PASS="<<animated_deform<<"\n";
+      passed &= animated_deform;
+    }
   }
   if (passed &&
       (test_body || test_hands || test_torso || test_yaw || test_wrists)) {

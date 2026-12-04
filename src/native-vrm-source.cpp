@@ -16,6 +16,7 @@
 #include <graphics/graphics.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <obs-module.h>
 #include <string>
 #include <thread>
@@ -86,6 +87,10 @@ struct GPU {
   gs_texrender_t *render_target = nullptr;
   sight::vrm::Vec3 min{}, max{};
   bool has_bounds = false;
+  // Both the retained pose and its world-space geometry belong to this
+  // loaded asset. destroy_gpu resets them on model replacement.
+  std::optional<sight::vrm::Pose> last_pose;
+  std::vector<sight::vrm::FrameSurface> deformed;
 };
 struct Source {
   obs_source_t *context = nullptr;
@@ -104,6 +109,7 @@ struct Source {
   bool warned = false;
   std::atomic<int64_t> mesh_vertices{0}, mesh_indices{0};
   std::atomic<int64_t> mesh_uploads{0}, mesh_reuses{0};
+  std::atomic<int64_t> deform_computed{0}, deform_reused{0};
   // Touched only on the OBS render thread. Reset whenever a new model loads.
   sight::vrm::FacePoseState face_state{};
   sight::vrm::BodyPoseState body_state{};
@@ -316,6 +322,26 @@ void collect_loaded(Source *s) {
        "[Sight/VRM] NATIVE_VRM_SOURCE_READY_20261104 (%zu surfaces, VRM %s)",
        s->model.surfaces.size(), s->model.vrm_version ? "1.0" : "0.x");
 }
+// Compare all effective pose inputs exactly, including floating-point
+// representation. No motion threshold, hash collision, or time shortcut.
+bool same_pose(const sight::vrm::Pose &a, const sight::vrm::Pose &b) {
+  const auto exact = [](const float &x, const float &y) {
+    return std::isfinite(x) && std::isfinite(y) &&
+           std::memcmp(&x, &y, sizeof(float)) == 0;
+  };
+  return a.bone_rotation.size() == b.bone_rotation.size() &&
+      a.expressions.size() == b.expressions.size() &&
+      std::equal(a.bone_rotation.begin(), a.bone_rotation.end(),
+                 b.bone_rotation.begin(), [&](const auto &l, const auto &r) {
+        return l.first == r.first && exact(l.second.x,r.second.x) &&
+            exact(l.second.y,r.second.y) && exact(l.second.z,r.second.z) &&
+            exact(l.second.w,r.second.w);
+      }) &&
+      std::equal(a.expressions.begin(), a.expressions.end(),
+                 b.expressions.begin(), [&](const auto &l, const auto &r) {
+        return l.first == r.first && exact(l.second,r.second);
+      });
+}
 void draw(Source *s, const Settings &config) {
   const auto &a = s->model;
   auto &g = s->gpu;
@@ -379,7 +405,16 @@ void draw(Source *s, const Settings &config) {
     }
     s->next_coverage_update = now + std::chrono::seconds(1);
   }
-  const auto frame = sight::vrm::deform(a, pose);
+  // Easing and tracking loss are evaluated above on every render. Only
+  // pure world-space deformation is memoized; framing stays independent.
+  if (!g.last_pose || !same_pose(*g.last_pose, pose)) {
+    g.deformed = sight::vrm::deform(a, pose);
+    g.last_pose = std::move(pose);
+    ++s->deform_computed;
+  } else {
+    ++s->deform_reused;
+  }
+  const auto &frame = g.deformed;
   const float width = float(config.width), height = float(config.height);
   const float body_height = std::max(.1f, g.max.y - g.min.y);
   const float body_width = std::max(.1f, g.max.x - g.min.x);
@@ -491,6 +526,11 @@ void mesh_stats(void *data, calldata_t *params) {
   calldata_set_int(params, "uploads", s->mesh_uploads.load());
   calldata_set_int(params, "reused", s->mesh_reuses.load());
 }
+void deform_stats(void *data, calldata_t *params) {
+  auto *s = static_cast<Source *>(data);
+  calldata_set_int(params, "computed", s->deform_computed.load());
+  calldata_set_int(params, "reused", s->deform_reused.load());
+}
 void *create(obs_data_t *settings, obs_source_t *context) {
   auto *s = new Source;
   s->context = context;
@@ -510,6 +550,10 @@ void *create(obs_data_t *settings, obs_source_t *context) {
     proc_handler_add(procedures,
       "void sight_vrm_mesh_stats_v1(out int vertices, out int indices, out int uploads, out int reused)",
       mesh_stats, s);
+  if (procedures)
+    proc_handler_add(procedures,
+      "void sight_vrm_deform_stats_v1(out int computed, out int reused)",
+      deform_stats, s);
   return s;
 }
 void destroy(void *data) {

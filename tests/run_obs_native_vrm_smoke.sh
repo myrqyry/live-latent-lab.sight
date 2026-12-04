@@ -16,4 +16,6 @@ SIGHT_VRM_MESH_REUSE=1 "$xvfb_run" -a -s "-screen 0 1280x1024x24" \
 grep -F "NATIVE_VRM_SOURCE_READY_20261104" "$work/obs.log" >/dev/null
 grep -F "NATIVE_VRM_OBS_PIXEL_PASS" "$work/obs.log"
 grep -E "NATIVE_VRM_MESH_REUSE.*PASS=1" "$work/obs.log"
+grep -E "NATIVE_VRM_DEFORM_REUSE.*PASS=1" "$work/obs.log"
+grep -E "NATIVE_VRM_DEFORM_MOTION.*PASS=1" "$work/obs.log"
 grep -F "NATIVE_VRM_SIGNAL_TO_RENDER PASS" "$work/obs.log"
