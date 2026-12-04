@@ -2704,6 +2704,22 @@ int main(int argc, char **argv)
             }
         }
     }
+    if(tracking_direct && std::getenv("SIGHT_SMOKE_SHARED_CAPTURE")) {
+        calldata_t stats{};
+        const bool called=proc_handler_call(obs_source_get_proc_handler(filter),
+            "sight_tracking_shared_capture_stats_v1",&stats);
+        const auto direct=calldata_int(&stats,"direct");
+        const auto shared=calldata_int(&stats,"shared");
+        const auto scaled=calldata_int(&stats,"scaled");
+        const auto full=calldata_int(&stats,"full");
+        calldata_free(&stats);
+        const bool expect_scaled=std::getenv("SIGHT_SMOKE_EXPECT_SCALED_CAPTURE")!=nullptr;
+        const bool ok=called&&shared>=3&&full>=shared&&
+            (expect_scaled?scaled==shared:scaled==0);
+        std::cout<<"SIGHT_SHARED_TRACKING_CAPTURE direct="<<direct<<" shared="<<shared
+                 <<" scaled="<<scaled<<" full="<<full<<" PASS="<<ok<<std::endl;
+        if(!ok)return 1;
+    }
     // Observe actual published sequences, not render counts, during an
     // unchanged camera fixture. Require a fresh heartbeat throughout.
     if(signal_receiver && std::getenv("SIGHT_SMOKE_STATIC_TRACKING")) {

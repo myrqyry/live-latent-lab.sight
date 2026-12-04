@@ -181,3 +181,28 @@ measurements. GPU staging and pixel copies remain. Dynamic resize
 and model changes may require new capacity. Render-lock contention,
 duplicate upstream overlay rendering, full-suite and sanitizer
 qualification remain future work. No installation or push performed.
+
+### Shared tracking and overlay capture (2026-12-03)
+
+When a visible overlay is available, the upstream image is rendered
+once at native resolution. Inference stages that texture directly
+when dimensions match, otherwise samples it into the existing
+inference-sized target with replacement blending. The original
+overlay shader consumes the full-resolution image. Invisible
+producers and startup before the first overlay retain direct
+inference capture. Overlay updates are consumed before capture;
+a result arriving during capture may appear on the following render.
+
+The read-only sight_tracking_shared_capture_stats_v1 procedure
+reports direct, shared, scaled, and full capture counts. The two
+new real face OBS tests (512 and 256 inference edges) each observed
+one startup direct submission and 15 shared submissions over 31
+full captures; the 512 case staged directly and the 256 case
+resampled all 15. Both passed the real landmark and visible overlay
+checks. All ten focused native OBS tracking and unified mode-switch
+tests passed. This avoids redundant upstream rendering when an
+overlay is available; GPU readbacks remain. Resampling a native
+image can differ from directly drawing an upstream source at a
+reduced resolution, particularly for resolution-dependent shaders.
+Bitwise inference equivalence for arbitrary source chains and
+physical GPU performance are not established. No install or push.

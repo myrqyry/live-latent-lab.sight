@@ -260,6 +260,7 @@ struct TrackingFilter {
     // The exact dedup cache is the fourth and final reusable buffer.
     std::vector<uint8_t> capture_scratch;
     std::atomic<int64_t> capture_growths{0},capture_count{0};
+    std::atomic<int64_t> direct_captures{0},shared_captures{0},scaled_captures{0},full_captures{0};
     std::atomic<bool> model_ready{false},wants_frame{false};
     std::atomic<unsigned> capture_cadence{2};
     std::atomic<int> smoothing{35};
@@ -289,6 +290,14 @@ void capture_stats_proc(void* ptr,calldata_t* data) {
     auto* f=static_cast<TrackingFilter*>(ptr);
     calldata_set_int(data,"captures",f->capture_count.load());
     calldata_set_int(data,"growths",f->capture_growths.load());
+}
+
+void shared_capture_stats_proc(void* ptr,calldata_t* data) {
+    auto* f=static_cast<TrackingFilter*>(ptr);
+    calldata_set_int(data,"direct",f->direct_captures.load());
+    calldata_set_int(data,"shared",f->shared_captures.load());
+    calldata_set_int(data,"scaled",f->scaled_captures.load());
+    calldata_set_int(data,"full",f->full_captures.load());
 }
 
 void object_snapshot_proc(void* ptr,calldata_t* data) {
@@ -887,6 +896,9 @@ void* create_common(obs_data_t *settings, obs_source_t *source,Mode selected) {
                 "void sight_tracking_capture_stats_v1(out int captures, out int growths)",
                 capture_stats_proc,f);
             proc_handler_add(procs,
+                "void sight_tracking_shared_capture_stats_v1(out int direct, out int shared, out int scaled, out int full)",
+                shared_capture_stats_proc,f);
+            proc_handler_add(procs,
                 "void sight_object_read_v1(out string objects_json, out int count, "
                 "out int source_width, out int source_height, out bool available)",
                 object_snapshot_proc,f);
@@ -1403,62 +1415,6 @@ void render(void *data,gs_effect_t*) {
     if(f->draw_overlay && !f->effect){
         obs_source_skip_video_filter(f->context);return;
     }
-    const auto [pw,ph]=capture_dimensions(width,height,f->capture_edge);
-    ++f->render_index;
-    if(f->model_ready&&f->wants_frame&&
-       lll::depth_capture_due(f->render_index,f->next_capture)&&
-       f->wants_frame.exchange(false)) {
-        bool submitted=false;
-        if(!f->capture)f->capture=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
-        if(!f->staging||f->stage_w!=pw||f->stage_h!=ph) {
-            if(f->staging)gs_stagesurface_destroy(f->staging);
-            f->staging=gs_stagesurface_create(pw,ph,GS_RGBA);
-            f->stage_w=pw;f->stage_h=ph;
-        }
-        if(f->capture&&f->staging) {
-            gs_texrender_reset(f->capture);
-            if(gs_texrender_begin(f->capture,pw,ph)) {
-                gs_projection_push();gs_matrix_push();gs_matrix_identity();
-                gs_ortho(0,float(width),0,float(height),-100,100);
-                auto* effect=obs_get_base_effect(OBS_EFFECT_DEFAULT);
-                if(effect)while(gs_effect_loop(effect,"Draw"))obs_source_video_render(target);
-                gs_matrix_pop();gs_projection_pop();gs_texrender_end(f->capture);
-                auto* tex=gs_texrender_get_texture(f->capture);
-                if(tex) {
-                    gs_stage_texture(f->staging,tex);
-                    uint8_t *pixels=nullptr;uint32_t pitch=0;
-                    if(gs_stagesurface_map(f->staging,&pixels,&pitch)) {
-                        const bool copied=pixels && pitch>=pw*4;
-                        if(copied) {
-                            auto& rgba=f->capture_scratch;
-                            const size_t bytes=size_t(pw)*ph*4;
-                            if(rgba.capacity()<bytes)++f->capture_growths;
-                            rgba.resize(bytes);
-                            for(uint32_t y=0;y<ph;y++)
-                                std::memcpy(rgba.data()+size_t(y)*pw*4,
-                                    pixels+size_t(y)*pitch,size_t(pw)*4);
-                        }
-                        gs_stagesurface_unmap(f->staging);
-                        if(copied) {
-                            std::lock_guard lock(f->input_mutex);
-                            if(f->model_ready&&!f->loading) {
-                                f->frame_captured=std::chrono::steady_clock::now();
-                                f->frame.swap(f->capture_scratch);
-                                f->frame_w=pw;f->frame_h=ph;
-                                f->native_w=width;f->native_h=height;
-                                f->pending=true;submitted=true;
-                                ++f->capture_count;
-                                f->next_capture=lll::next_depth_capture(
-                                    f->render_index,f->capture_cadence);
-                                f->cv.notify_one();
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if(!submitted&&f->model_ready)f->wants_frame=true;
-    }
     {
         std::lock_guard lock(f->output_mutex);
         if(f->new_overlay) {
@@ -1475,22 +1431,105 @@ void render(void *data,gs_effect_t*) {
             f->new_overlay=false;
         }
     }
-    if(!f->draw_overlay || !f->model_ready||!f->overlay_texture){
+    // Snapshot the visible overlay path before inference capture. Both
+    // consumers use the same full-resolution source image in this render.
+    // No full-size intermediate is allocated for invisible producers.
+    gs_texture_t *full_texture=nullptr;
+    if(f->draw_overlay && f->model_ready && f->overlay_texture){
+        if(!f->full_resolution)
+            f->full_resolution=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
+        if(f->full_resolution){
+            gs_texrender_reset(f->full_resolution);
+            if(gs_texrender_begin(f->full_resolution,width,height)){
+                gs_projection_push();gs_matrix_push();gs_matrix_identity();
+                gs_ortho(0,float(width),0,float(height),-100,100);
+                auto *original=obs_get_base_effect(OBS_EFFECT_DEFAULT);
+                if(original)while(gs_effect_loop(original,"Draw"))obs_source_video_render(target);
+                gs_matrix_pop();gs_projection_pop();gs_texrender_end(f->full_resolution);
+                full_texture=gs_texrender_get_texture(f->full_resolution);
+                if(full_texture)++f->full_captures;
+            }
+        }
+    }
+    const auto [pw,ph]=capture_dimensions(width,height,f->capture_edge);
+    ++f->render_index;
+    if(f->model_ready&&f->wants_frame&&
+       lll::depth_capture_due(f->render_index,f->next_capture)&&
+       f->wants_frame.exchange(false)) {
+        bool submitted=false;
+        const bool same_size=full_texture&&width==pw&&height==ph;
+        if(!same_size&&!f->capture)f->capture=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
+        if(!f->staging||f->stage_w!=pw||f->stage_h!=ph) {
+            if(f->staging)gs_stagesurface_destroy(f->staging);
+            f->staging=gs_stagesurface_create(pw,ph,GS_RGBA);
+            f->stage_w=pw;f->stage_h=ph;
+        }
+        gs_texture_t *tex=same_size?full_texture:nullptr;
+        if(!same_size&&f->capture&&f->staging) {
+            gs_texrender_reset(f->capture);
+            if(gs_texrender_begin(f->capture,pw,ph)) {
+                gs_projection_push();gs_matrix_push();gs_matrix_identity();
+                gs_ortho(0,float(width),0,float(height),-100,100);
+                auto* effect=obs_get_base_effect(OBS_EFFECT_DEFAULT);
+                if(effect){
+                    if(full_texture){
+                        // Copy the already composited premultiplied source
+                        // into the inference-sized target, without blending
+                        // it a second time or re-entering upstream filters.
+                        gs_blend_state_push();
+                        gs_blend_function(GS_BLEND_ONE,GS_BLEND_ZERO);
+                        gs_effect_set_texture(gs_effect_get_param_by_name(effect,"image"),full_texture);
+                        while(gs_effect_loop(effect,"Draw"))gs_draw_sprite(full_texture,0,width,height);
+                        gs_blend_state_pop();
+                    }else{
+                        while(gs_effect_loop(effect,"Draw"))obs_source_video_render(target);
+                    }
+                }
+                gs_matrix_pop();gs_projection_pop();gs_texrender_end(f->capture);
+                tex=gs_texrender_get_texture(f->capture);
+            }
+        }
+        if(tex&&f->staging) {
+            gs_stage_texture(f->staging,tex);
+            uint8_t *pixels=nullptr;uint32_t pitch=0;
+            if(gs_stagesurface_map(f->staging,&pixels,&pitch)) {
+                const bool copied=pixels && pitch>=pw*4;
+                if(copied) {
+                    auto& rgba=f->capture_scratch;
+                    const size_t bytes=size_t(pw)*ph*4;
+                    if(rgba.capacity()<bytes)++f->capture_growths;
+                    rgba.resize(bytes);
+                    for(uint32_t y=0;y<ph;y++)
+                        std::memcpy(rgba.data()+size_t(y)*pw*4,
+                            pixels+size_t(y)*pitch,size_t(pw)*4);
+                }
+                gs_stagesurface_unmap(f->staging);
+                if(copied) {
+                    std::lock_guard lock(f->input_mutex);
+                    if(f->model_ready&&!f->loading) {
+                        f->frame_captured=std::chrono::steady_clock::now();
+                        f->frame.swap(f->capture_scratch);
+                        f->frame_w=pw;f->frame_h=ph;
+                        f->native_w=width;f->native_h=height;
+                        f->pending=true;submitted=true;
+                        ++f->capture_count;
+                        if(full_texture){
+                            ++f->shared_captures;
+                            if(!same_size)++f->scaled_captures;
+                        }else ++f->direct_captures;
+                        f->next_capture=lll::next_depth_capture(
+                            f->render_index,f->capture_cadence);
+                        f->cv.notify_one();
+                    }
+                }
+            }
+        }
+        if(!submitted&&f->model_ready)f->wants_frame=true;
+    }
+    if(!full_texture || !f->draw_overlay || !f->model_ready){
         obs_source_skip_video_filter(f->context);return;
     }
-    if(!f->full_resolution)
-        f->full_resolution=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
-    if(!f->full_resolution){obs_source_skip_video_filter(f->context);return;}
-    gs_texrender_reset(f->full_resolution);
-    if(!gs_texrender_begin(f->full_resolution,width,height)) {
-        obs_source_skip_video_filter(f->context);return;
-    }
-    gs_projection_push();gs_matrix_push();gs_matrix_identity();
-    gs_ortho(0,float(width),0,float(height),-100,100);
-    auto *original=obs_get_base_effect(OBS_EFFECT_DEFAULT);
-    if(original)while(gs_effect_loop(original,"Draw"))obs_source_video_render(target);
-    gs_matrix_pop();gs_projection_pop();gs_texrender_end(f->full_resolution);
-    auto *texture=gs_texrender_get_texture(f->full_resolution);
+    auto *texture=full_texture;
     auto *source_param=gs_effect_get_param_by_name(f->effect,"original_frame");
     auto *overlay_param=gs_effect_get_param_by_name(f->effect,"tracking_overlay");
     if(!texture||!source_param||!overlay_param){

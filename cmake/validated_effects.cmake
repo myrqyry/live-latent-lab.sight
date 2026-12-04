@@ -1260,6 +1260,20 @@ if(SIGHT_ANIMEGAN_MODEL)
                             ENVIRONMENT
                                 "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.unified_tracking_filter;SIGHT_SMOKE_TRACK_MODE=${kind};SIGHT_SMOKE_TRACK_EDGE=512;SIGHT_SMOKE_EXPECT_TASK=${kind};SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
                     endforeach()
+                    foreach(edge IN ITEMS 512 256)
+                        add_test(NAME sight_tracking_shared_capture_${edge}
+                            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                                "$<TARGET_FILE:sight_obs_effect_render_smoke>"
+                                "$<TARGET_FILE:live-latent-lab-sight>"
+                                "${SIGHT_MEDIAPIPE_FACE_MODEL}"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                        set(shared_env "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.unified_tracking_filter;SIGHT_SMOKE_TRACK_MODE=face;SIGHT_SMOKE_TRACK_EDGE=${edge};SIGHT_SMOKE_EXPECT_TASK=face;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE};SIGHT_SMOKE_SHARED_CAPTURE=1;SIGHT_SMOKE_HOLD_MS=1800")
+                        if(edge EQUAL 256)
+                            list(APPEND shared_env "SIGHT_SMOKE_EXPECT_SCALED_CAPTURE=1")
+                        endif()
+                        set_tests_properties(sight_tracking_shared_capture_${edge} PROPERTIES
+                            TIMEOUT 75 ENVIRONMENT "${shared_env}")
+                    endforeach()
                 if(SIGHT_MEDIAPIPE_LIB AND SIGHT_GESTURE_MODEL AND SIGHT_GESTURE_TEST_IMAGE)
                     add_test(NAME sight_tasks_obs_hand
                         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
