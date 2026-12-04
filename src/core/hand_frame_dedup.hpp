@@ -35,12 +35,26 @@ public:
   void accept(std::vector<uint8_t> &&pixels, uint32_t width, uint32_t height,
               Clock::time_point now) {
     previous_ = std::move(pixels);
+    mark_accepted(width,height,now);
+  }
+
+  // Return the old cache allocation to the inference worker instead
+  // of destroying it. Neither vector aliases the newly accepted image.
+  void accept_recycle(std::vector<uint8_t> &pixels, uint32_t width,
+                      uint32_t height, Clock::time_point now) {
+    previous_.swap(pixels);
+    mark_accepted(width,height,now);
+  }
+
+private:
+  void mark_accepted(uint32_t width,uint32_t height,Clock::time_point now) {
     width_ = width;
     height_ = height;
     last_inference_ = now;
     if (accepted_ < warmup_) ++accepted_;
   }
 
+public:
   void reset() {
     previous_.clear();
     width_ = height_ = 0;

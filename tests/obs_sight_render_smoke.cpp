@@ -2747,6 +2747,16 @@ int main(int argc, char **argv)
             ++samples;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
+        calldata_t capture_stats{};
+        const bool capture_called=producer&&proc_handler_call(obs_source_get_proc_handler(producer),
+            "sight_tracking_capture_stats_v1",&capture_stats);
+        const auto captures=calldata_int(&capture_stats,"captures");
+        const auto growths=calldata_int(&capture_stats,"growths");
+        calldata_free(&capture_stats);
+        const bool capture_reuse=capture_called&&captures>=8&&growths>0&&growths<=4&&captures>growths;
+        std::cout<<"SIGHT_TRACKING_BUFFER_REUSE captures="<<captures<<" growths="<<growths
+                 <<" PASS="<<capture_reuse<<std::endl;
+        if(!capture_reuse)return 1;
         const auto publications=(last-first)/stride;
         std::cout<<"SIGHT_STATIC_TRACKING channel="<<channel<<" renders="<<samples<<" publications="
                  <<publications<<" fresh=1"<<std::endl;

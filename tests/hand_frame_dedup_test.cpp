@@ -84,6 +84,27 @@ int main() {
   }
   holistic.reset();
   assert(holistic.should_infer(std::vector<uint8_t>(32*32*4,17),32,32,start));
+  // Accepted frames exchange ownership with the previous-frame cache.
+  // Four storage slots model capture scratch, pending, worker and dedup.
+  sight::TrackingFrameDedup recycled;
+  std::vector<uint8_t> scratch,pending,worker;
+  unsigned growths=0, skipped_recycled=0, accepted_recycled=0;
+  for(unsigned i=0;i<120;++i){
+    if(scratch.capacity()<32*32*4)++growths;
+    scratch.resize(32*32*4);
+    std::fill(scratch.begin(),scratch.end(),uint8_t(i/2));
+    scratch.swap(pending);
+    worker.swap(pending);
+    const auto at=start+std::chrono::milliseconds(i*16);
+    if(recycled.should_infer(worker,32,32,at)){
+      recycled.accept_recycle(worker,32,32,at);
+      ++accepted_recycled;
+    }else ++skipped_recycled;
+  }
+  assert(growths<=4 && accepted_recycled==60 && skipped_recycled==60);
+  recycled.reset();
+  assert(recycled.should_infer(worker,32,32,start));
+  std::cout<<"TRACKING_BUFFER_REUSE captures=120 growths="<<growths<<" PASS=1\n";
   // Zero-size or malformed buffers cannot silently count as a valid frame.
   assert(!gate.should_infer({}, 0, 0, start));
   assert(!gate.should_infer({1, 2, 3}, 100, 100, start));

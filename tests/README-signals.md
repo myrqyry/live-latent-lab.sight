@@ -148,3 +148,36 @@ for a selected target, but it isn't a general pub/sub bus. Sight's bus
 decouples obtaining a signal from consuming it, permitting multiple effects
 with one inference. A Move-style scene-item action consumer remains future
 work. We have not copied GPL code from Move into Sight.
+
+### Tracking capture buffer rotation (2026-12-03)
+
+Tracking now swaps owned CPU storage between render scratch, the
+existing pending slot, the inference worker and the exact-frame dedup
+cache. Successful inference exchanges the previous dedup allocation
+instead of discarding it; skipped and failed inference also retain
+the worker allocation. No additional pending frames are queued.
+Mapped GPU memory is copied row-by-row and unmapped before taking
+the existing input mutex. Capture dimensions, model generation checks,
+dedup heartbeat and object inference policy are unchanged. Capacity
+is retained for the current/recent inference sizes until source
+destruction (four slots rather than a growing frame history).
+
+The read-only producer procedure sight_tracking_capture_stats_v1
+reports submitted captures and render-side vector capacity growths.
+The unit regression verified 120 frames, 60 accepted and 60 duplicate
+frames, and four growths. Real static OBS/MediaPipe tests measured:
+
+| Mode | Captures | Capacity growths | Fresh heartbeat publications |
+|---|---:|---:|---:|
+| Face | 190 | 4 | 9 |
+| Body | 167 | 4 | 9 |
+| Hands | 197 | 4 | 9 |
+| Holistic | 184 | 4 | 10 |
+
+All nine focused tracking tests and the unified tracking real OBS
+mode-switch regression passed (10 tests total). These are capacity
+growth counts, not whole-process allocation counts or GPU frame-time
+measurements. GPU staging and pixel copies remain. Dynamic resize
+and model changes may require new capacity. Render-lock contention,
+duplicate upstream overlay rendering, full-suite and sanitizer
+qualification remain future work. No installation or push performed.

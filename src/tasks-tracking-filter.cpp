@@ -256,6 +256,10 @@ struct TrackingFilter {
     uint32_t frame_w=0,frame_h=0;
     uint32_t native_w=0,native_h=0;
     std::vector<uint8_t> frame;
+    // Render-owned scratch; the pending slot and worker exchange ownership.
+    // The exact dedup cache is the fourth and final reusable buffer.
+    std::vector<uint8_t> capture_scratch;
+    std::atomic<int64_t> capture_growths{0},capture_count{0};
     std::atomic<bool> model_ready{false},wants_frame{false};
     std::atomic<unsigned> capture_cadence{2};
     std::atomic<int> smoothing{35};
@@ -280,6 +284,12 @@ struct TrackingFilter {
     gs_texture_t *overlay_texture=nullptr;
     gs_effect_t *effect=nullptr;
 };
+
+void capture_stats_proc(void* ptr,calldata_t* data) {
+    auto* f=static_cast<TrackingFilter*>(ptr);
+    calldata_set_int(data,"captures",f->capture_count.load());
+    calldata_set_int(data,"growths",f->capture_growths.load());
+}
 
 void object_snapshot_proc(void* ptr,calldata_t* data) {
     auto* f=static_cast<TrackingFilter*>(ptr);
@@ -348,8 +358,8 @@ void worker_main(TrackingFilter *f) {
     Clock::time_point delivery_window_start{};
     unsigned delivery_samples=0, delivery_with_hands=0;
     double delivery_inference_ms=0;
+    std::vector<uint8_t> frame;
     for(;;) {
-        std::vector<uint8_t> frame;
         uint32_t w=0,h=0,native_w=0,native_h=0;
         uint64_t generation=0;
         std::string model,lib,detector_path;
@@ -373,7 +383,7 @@ void worker_main(TrackingFilter *f) {
                 f->loading=false;
                 f->pending=false;
             } else {
-                frame=std::move(f->frame);
+                frame.swap(f->frame);
                 w=f->frame_w;h=f->frame_h;
                 native_w=f->native_w;native_h=f->native_h;
                 captured=f->frame_captured;
@@ -543,7 +553,7 @@ void worker_main(TrackingFilter *f) {
                 frame_dedup.reset();
                 blog(LOG_WARNING,"[Sight/RTMW] Inference failed: %s",rtmw_tracker->last_error().c_str());
             } else {
-                frame_dedup.accept(std::move(frame),w,h,before);
+                frame_dedup.accept_recycle(frame,w,h,before);
                 const bool published=sight::TrackingSignalBus::publish(
                     f->channel,f->publisher,kind,result,native_w,native_h);
                 if(!published&&!f->warned_channel_collision) {
@@ -639,7 +649,7 @@ void worker_main(TrackingFilter *f) {
             if(quality_mode!=sight::FaceQualityMode::Legacy)
                 face_quality.apply(result.face,{frame.data(),w,h,frame.size()},sample_time,
                     quality_mode,quality_strength);
-            frame_dedup.accept(std::move(frame),w,h,before);
+            frame_dedup.accept_recycle(frame,w,h,before);
             std::array<sight::TrackingData,3> payload{
                 std::move(result.face),std::move(result.body),
                 std::move(result.hand)
@@ -734,7 +744,7 @@ void worker_main(TrackingFilter *f) {
             if(kind==sight::TrackingKind::Face && quality_mode!=sight::FaceQualityMode::Legacy)
                 face_quality.apply(landmarks,{frame.data(),w,h,frame.size()},sample_time,
                     quality_mode,quality_strength);
-            frame_dedup.accept(std::move(frame),w,h,before);
+            frame_dedup.accept_recycle(frame,w,h,before);
             // Hand results are identity-smoothed below, then hand[0]
             // becomes the backwards-compatible primary alias. Smoothing
             // the alias by array position here would cross-contaminate
@@ -872,11 +882,15 @@ void* create_common(obs_data_t *settings, obs_source_t *source,Mode selected) {
     ++f->generation;
     f->worker=std::thread(worker_main,f);
     {
-        if(auto* procs=obs_source_get_proc_handler(source))
+        if(auto* procs=obs_source_get_proc_handler(source)) {
+            proc_handler_add(procs,
+                "void sight_tracking_capture_stats_v1(out int captures, out int growths)",
+                capture_stats_proc,f);
             proc_handler_add(procs,
                 "void sight_object_read_v1(out string objects_json, out int count, "
                 "out int source_width, out int source_height, out bool available)",
                 object_snapshot_proc,f);
+        }
     }
     if(f->loading)f->cv.notify_one();
     return f;
@@ -1414,24 +1428,31 @@ void render(void *data,gs_effect_t*) {
                     gs_stage_texture(f->staging,tex);
                     uint8_t *pixels=nullptr;uint32_t pitch=0;
                     if(gs_stagesurface_map(f->staging,&pixels,&pitch)) {
-                        if(pitch>=pw*4) {
-                            std::vector<uint8_t> rgba(size_t(pw)*ph*4);
+                        const bool copied=pixels && pitch>=pw*4;
+                        if(copied) {
+                            auto& rgba=f->capture_scratch;
+                            const size_t bytes=size_t(pw)*ph*4;
+                            if(rgba.capacity()<bytes)++f->capture_growths;
+                            rgba.resize(bytes);
                             for(uint32_t y=0;y<ph;y++)
                                 std::memcpy(rgba.data()+size_t(y)*pw*4,
                                     pixels+size_t(y)*pitch,size_t(pw)*4);
+                        }
+                        gs_stagesurface_unmap(f->staging);
+                        if(copied) {
                             std::lock_guard lock(f->input_mutex);
                             if(f->model_ready&&!f->loading) {
                                 f->frame_captured=std::chrono::steady_clock::now();
-                                f->frame=std::move(rgba);
+                                f->frame.swap(f->capture_scratch);
                                 f->frame_w=pw;f->frame_h=ph;
                                 f->native_w=width;f->native_h=height;
                                 f->pending=true;submitted=true;
+                                ++f->capture_count;
                                 f->next_capture=lll::next_depth_capture(
                                     f->render_index,f->capture_cadence);
                                 f->cv.notify_one();
                             }
                         }
-                        gs_stagesurface_unmap(f->staging);
                     }
                 }
             }
