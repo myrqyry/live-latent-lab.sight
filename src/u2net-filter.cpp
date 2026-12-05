@@ -24,6 +24,7 @@
 #include "core/segmentation_processor.hpp"
 #include "core/compact-matte.hpp"
 #include "core/capture-target.hpp"
+#include "common/interop/revision_client.hpp"
 #include "core/shared_gpu_map.hpp"
 #include "core/sight_matte_gpu_v1.h"
 #include "core/subject_matte_history.hpp"
@@ -74,7 +75,15 @@ std::pair<uint32_t, uint32_t> capture_dimensions(uint32_t width, uint32_t height
     };
 }
 
-std::atomic<uint64_t> matte_sequence{0};
+std::atomic<uint64_t> matte_sequence{0},matte_stream_sequence{0};
+
+struct MatteRevision {
+    uint64_t binding=0;
+    sight::interop::ContentRevision content{};
+    bool matches(const MatteRevision& other)const{
+        return binding&&binding==other.binding&&content.valid()&&content==other.content;
+    }
+};
 
 struct U2NetFilter : lll::SharedGpuMap {
     obs_source_t *context = nullptr;
@@ -100,6 +109,14 @@ struct U2NetFilter : lll::SharedGpuMap {
     uint64_t output_generation=0,texture_generation=0;
     std::atomic<bool> model_ready{false};
     std::atomic<bool> stateless_family{false};
+    std::atomic<bool> exact_static{false};
+    std::atomic<int64_t> last_reader_ns{0};
+    std::atomic<uint64_t> exact_reuses{0};
+    const uint64_t matte_stream=++matte_stream_sequence;
+    sight::interop::RevisionClient revision_client;
+    uint64_t revision_binding=1;
+    bool certified=false;
+    MatteRevision frame_revision,output_revision,upload_revision,texture_revision;
     // OBS property writes can arrive off the graphics thread.
     std::atomic<int> treatment_mode{0};
     std::atomic<float> treatment_strength{0.7f};
@@ -138,20 +155,34 @@ struct U2NetFilter : lll::SharedGpuMap {
     uint32_t stage_width = 0, stage_height = 0;
 };
 
+int64_t matte_now_ns(){
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+void record_reader(U2NetFilter*f){
+    const auto now=matte_now_ns();
+    auto old=f->last_reader_ns.load();
+    while(old<now&&!f->last_reader_ns.compare_exchange_weak(old,now)){}
+}
+bool live_reader(U2NetFilter*f){
+    const auto stamp=f->last_reader_ns.load(),now=matte_now_ns();
+    return stamp>0&&now>=stamp&&now-stamp<=5000000000LL;
+}
+
 void resize_pixels(U2NetFilter* f,std::vector<uint8_t>&v,size_t n){
     if(v.capacity()<n)++f->growths;
     v.resize(n);
 }
 
 bool try_submit(U2NetFilter* f,uint64_t generation,uint32_t edge,uint32_t w,uint32_t h,
-                uint32_t sw,uint32_t sh,std::chrono::steady_clock::time_point captured){
+                uint32_t sw,uint32_t sh,std::chrono::steady_clock::time_point captured,const MatteRevision& revision={}){
     std::unique_lock lock(f->input_mutex,std::try_to_lock);
     if(!lock||!f->model_ready||f->load_requested||f->stopping||f->frame_pending||
        generation!=f->model_generation||edge!=f->capture_edge||
        f->capture_scratch.size()!=size_t(w)*h*4)return false;
     f->capture_scratch.swap(f->input_rgba);
     f->frame_width=w;f->frame_height=h;f->frame_source_width=sw;f->frame_source_height=sh;
-    f->frame_time=captured;f->frame_pending=true;++f->captures;
+    f->frame_time=captured;f->frame_revision=revision;f->frame_pending=true;++f->captures;
     lock.unlock();f->frame_cv.notify_one();return true;
 }
 void rearm_capture(U2NetFilter*f,uint64_t generation){
@@ -171,7 +202,7 @@ bool try_copy_matte(U2NetFilter*f,bool want_raw,uint32_t&w,uint32_t&h,uint64_t&g
     // the small R8 mask; no driver operations while holding this lock.
     resize_pixels(f,f->upload_scratch,pixels.size());
     std::memcpy(f->upload_scratch.data(),pixels.data(),pixels.size());
-    w=f->output_width;h=f->output_height;generation=f->output_generation;
+    w=f->output_width;h=f->output_height;generation=f->output_generation;f->upload_revision=f->output_revision;
     f->new_output=false;return true;
 }
 
@@ -216,6 +247,7 @@ void worker_main(U2NetFilter *f)
         auto device=Device::Auto;
         uint32_t w = 0, h = 0, source_w = 0, source_h = 0;
         Clock::time_point captured{};
+        MatteRevision revision;
         uint64_t generation = 0;
         bool do_load = false;
         {
@@ -240,7 +272,7 @@ void worker_main(U2NetFilter *f)
                 h = f->frame_height;
                 source_w = f->frame_source_width;
                 source_h = f->frame_source_height;
-                captured = f->frame_time;
+                captured = f->frame_time;revision=f->frame_revision;
                 frame.swap(f->input_rgba);
                 f->frame_pending = false;
             }
@@ -362,6 +394,7 @@ void worker_main(U2NetFilter *f)
             f->shared_width=sw;f->shared_height=sh;
             f->raw_mask.swap(raw);frame.swap(f->input_rgba);
             f->output_generation=generation;++f->completed;
+            f->output_revision=f->exact_static&&f->stateless_family&&retention==0.f&&!f->retention?revision:MatteRevision{};
             f->output_width = w;
             f->output_height = h;
             f->output_source_width = source_w;
@@ -390,7 +423,7 @@ void worker_main(U2NetFilter *f)
     }
 }
 
-void read_matte(void *data, calldata_t *params)
+void read_matte_impl(void *data, calldata_t *params,bool timed)
 {
     auto *f = static_cast<U2NetFilter *>(data);
     calldata_set_bool(params, "available", false);
@@ -404,6 +437,7 @@ void read_matte(void *data, calldata_t *params)
     if (out->abi_version != SIGHT_MATTE_ABI_V1 || out->struct_size != sizeof(*out))
         return;
     out->sequence = 0;
+    if(obs_source_enabled(f->context))record_reader(f);
     // Never wait for a producer upload or a model change.
     auto* target=obs_filter_get_target(f->context);
     if(!target||!obs_filter_get_parent(f->context))return;
@@ -426,8 +460,15 @@ void read_matte(void *data, calldata_t *params)
     out->sequence = f->output_sequence;
     if (uint64_t(known_sequence) != out->sequence)
         std::memcpy(out->pixels,pixels.data(),count);
+    if(timed){
+        calldata_set_int(params,"capture_ns",std::chrono::duration_cast<std::chrono::nanoseconds>(f->output_time.time_since_epoch()).count());
+        calldata_set_int(params,"stream_id",f->matte_stream);
+        calldata_set_int(params,"generation",f->output_generation);
+    }
     calldata_set_bool(params,"available",true);
 }
+void read_matte(void*data,calldata_t*params){read_matte_impl(data,params,false);}
+void read_matte_timed(void*data,calldata_t*params){read_matte_impl(data,params,true);}
 
 void read_motion(void *data, calldata_t *params)
 {
@@ -441,6 +482,7 @@ void read_motion(void *data, calldata_t *params)
     auto *out=static_cast<sight_motion_v1 *>(buffer);
     if (out->abi_version!=SIGHT_MOTION_ABI_V1 || out->struct_size!=sizeof(*out)) return;
     out->sequence=0; out->energy=0.f;
+    if(obs_source_enabled(f->context))record_reader(f);
     auto* target=obs_filter_get_target(f->context);
     if(!target||!obs_filter_get_parent(f->context))return;
     const auto sw=obs_source_get_base_width(target),sh=obs_source_get_base_height(target);
@@ -556,6 +598,7 @@ void buffer_stats(void* data,calldata_t*d){
     calldata_set_int(d,"captures",f->captures.load());calldata_set_int(d,"completed",f->completed.load());
     calldata_set_int(d,"growths",f->growths.load());calldata_set_int(d,"uploads",f->uploads.load());
     calldata_set_int(d,"source_draws",f->source_draws.load());calldata_set_int(d,"reused_draws",f->reused_draws.load());
+    calldata_set_int(d,"exact_reuses",f->exact_reuses.load());
 }
 
 void *create(obs_data_t *settings, obs_source_t *context)
@@ -576,6 +619,7 @@ void *create(obs_data_t *settings, obs_source_t *context)
     if (f->retention.exchange(retention) != retention)
         f->reset_history = true;
     f->matte_view = std::clamp(int(obs_data_get_int(settings, "matte_view")), 0, 4);
+    f->exact_static=obs_data_get_bool(settings,"exact_static_matte");
     f->requested_family=model_family(settings);
     f->requested_flow=obs_data_get_string(settings,FLOW_PATH);
     f->device=requested_device(settings);
@@ -607,10 +651,13 @@ void *create(obs_data_t *settings, obs_source_t *context)
                 calldata_set_int(args,"active",f->shared_active.load());
                 calldata_set_int(args,"bytes",f->shared_bytes.load());
             },f);
-        proc_handler_add(procs,"void sight_cutout_buffer_stats_v1(out int captures, out int completed, out int growths, out int uploads, out int source_draws, out int reused_draws)",buffer_stats,f);
+        proc_handler_add(procs,"void sight_cutout_buffer_stats_v1(out int captures, out int completed, out int growths, out int uploads, out int source_draws, out int reused_draws, out int exact_reuses)",buffer_stats,f);
         proc_handler_add(procs,
             "void sight_matte_read_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out bool available)",
             read_matte, f);
+        proc_handler_add(procs,
+            "void sight_matte_read_timed_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out int capture_ns, out int stream_id, out int generation, out bool available)",
+            read_matte_timed,f);
         proc_handler_add(procs,
             "void sight_motion_read_v1(in int max_age_ms, in ptr snapshot, out bool available)",
             read_motion,f);
@@ -668,21 +715,26 @@ void update(void *data, obs_data_t *settings)
     f->matte_low = std::clamp(float(obs_data_get_double(settings, "matte_low")), 0.f, .49f);
     f->matte_high = std::clamp(float(obs_data_get_double(settings, "matte_high")), .51f, 1.f);
     const float retention = std::clamp(float(obs_data_get_double(settings, "matte_retention")), 0.f, .9f);
-    if (f->retention.exchange(retention) != retention)
-        f->reset_history = true;
-    f->matte_view = std::clamp(int(obs_data_get_int(settings, "matte_view")), 0, 4);
+    const int view=std::clamp(int(obs_data_get_int(settings,"matte_view")),0,4);
+    const bool exact=obs_data_get_bool(settings,"exact_static_matte");
     {
         std::lock_guard lock(f->input_mutex);
-        if (selected == f->requested_path && family==f->requested_family && device==f->device && flow_path==f->requested_flow)
-            return;
-        f->requested_path = selected;
-        f->requested_family=family;
-        f->requested_flow=flow_path;
-        f->device=device;
-        f->backend_status.request(selected);
-        f->load_requested = true;
-        f->model_ready = false;
-        f->wants_frame = false;
+        const bool reload=selected!=f->requested_path||family!=f->requested_family||device!=f->device||flow_path!=f->requested_flow;
+        const bool policy_changed=exact!=f->exact_static||
+            ((exact||f->exact_static)&&(retention!=f->retention||view!=f->matte_view));
+        if(f->retention.exchange(retention)!=retention)f->reset_history=true;
+        f->matte_view=view;f->exact_static=exact;
+        if(!reload&&!policy_changed)return;
+        if(reload||!f->model_ready){
+            f->requested_path=selected;
+            f->requested_family=family;
+            f->requested_flow=flow_path;
+            f->device=device;
+            f->backend_status.request(selected);
+            f->load_requested=true;
+            f->model_ready=false;
+            f->wants_frame=false;
+        }else f->wants_frame=true;
         f->frame_pending = false;
         f->backend_status.health={};
         ++f->model_generation;
@@ -713,6 +765,7 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_double(settings, "matte_low", 0.);
     obs_data_set_default_double(settings, "matte_high", 1.);
     obs_data_set_default_double(settings, "matte_retention", 0.);
+    obs_data_set_default_bool(settings,"exact_static_matte",false);
     obs_data_set_default_int(settings, "matte_view", 0);
 }
 
@@ -820,6 +873,8 @@ obs_properties_t *properties(void *data)
     obs_properties_add_float_slider(p, "matte_gamma", "Matte gamma", .1, 4., .05);
     obs_properties_add_float_slider(p, "matte_low", "Background cutoff", 0., .49, .01);
     obs_properties_add_float_slider(p, "matte_high", "Foreground cutoff", .51, 1., .01);
+    auto* exact=obs_properties_add_bool(p,"exact_static_matte","Reuse certified unchanged matte");
+    obs_property_set_long_description(exact,"Opt-in U2Net with zero stabilization, direct opaque SDR revision source. Matte/motion readers restore real captures for five seconds; analysis-only mode always captures.");
     auto *retention = obs_properties_add_float_slider(p, "matte_retention", "Matte stabilization", 0., .9, .05);
     obs_property_set_long_description(retention,
         "Blend recent inference masks only where source color and alpha remain similar. "
@@ -859,12 +914,14 @@ void render(void *data, gs_effect_t *)
     auto *f = static_cast<U2NetFilter *>(data);
     obs_source_t *target = obs_filter_get_target(f->context);
     if (!target || !obs_filter_get_parent(f->context)) {
+        f->revision_client.reset();++f->revision_binding;f->certified=false;
         obs_source_skip_video_filter(f->context);
         return;
     }
     const uint32_t width = obs_source_get_base_width(target);
     const uint32_t height = obs_source_get_base_height(target);
     if (!width || !height) {
+        f->revision_client.reset();++f->revision_binding;f->certified=false;
         obs_source_skip_video_filter(f->context);
         return;
     }
@@ -896,13 +953,36 @@ void render(void *data, gs_effect_t *)
 
     const auto generation=f->model_generation.load();
     const int matte_view=f->matte_view.load();
+    auto* parent=obs_filter_get_parent(f->context);
+    const gs_color_space spaces[]={GS_CS_SRGB,GS_CS_SRGB_16F,GS_CS_709_EXTENDED};
+    sight::interop::ContentRevision content;
+    bool changed=false;
+    if(f->exact_static&&f->stateless_family&&!f->retention&&matte_view!=4&&!live_reader(f)&&
+       target==parent&&!gs_get_effect()&&gs_get_color_space()==GS_CS_SRGB&&
+       obs_source_get_color_space(target,3,spaces)==GS_CS_SRGB){
+        if(f->revision_client.bind(target,changed))content=f->revision_client.read_bound(target,width,height);
+    }else{f->revision_client.reset();changed=f->certified;}
+    if(changed||f->certified!=content.valid())++f->revision_binding;
+    f->certified=content.valid();
+    const MatteRevision current{f->revision_binding,content};
+    auto exact_texture=[&](){
+        return f->exact_static&&f->stateless_family&&!f->retention&&matte_view!=4&&!live_reader(f)&&
+            f->model_ready&&f->shared_candidate.load()&&f->output_texture&&
+            f->texture_generation==f->model_generation.load()&&f->texture_revision.matches(current);
+    };
+    bool pending=false;
+    if(content.valid()&&!exact_texture()){
+        std::unique_lock out(f->output_mutex,std::try_to_lock);
+        pending=!out||(f->new_output&&f->output_generation==generation&&f->output_revision.matches(current)&&f->shared_candidate.load());
+    }
+    if(exact_texture())++f->exact_reuses;
     gs_texture_t* native_texture=nullptr;
     // Reuse the already-needed full-resolution draw for ordinary input
     // sources. Nested filters/custom draws retain their analysis behavior.
     const bool reusable=f->reuse_source_draw&&pw==width&&ph==height&&obs_source_get_type(target)==OBS_SOURCE_TYPE_INPUT&&
         !(obs_source_get_output_flags(target)&OBS_SOURCE_CUSTOM_DRAW)&&
         matte_view!=4&&f->output_texture&&f->texture_generation==generation;
-    if (f->model_ready && f->wants_frame.exchange(false)) {
+    if (!exact_texture()&&!pending&&f->model_ready && f->wants_frame.exchange(false)) {
         const auto captured=std::chrono::steady_clock::now();
         bool submitted = false;
         if(reusable)native_texture=capture_full(f,target,width,height);
@@ -932,7 +1012,8 @@ void render(void *data, gs_effect_t *)
                         while(gs_effect_loop(effect,"Draw"))gs_draw_sprite(native_texture,0,width,height);
                         ++f->reused_draws;
                     }else{sight_draw_analysis_source(target);++f->source_draws;}
-                }else{sight_draw_analysis_source(target);++f->source_draws;}
+                }else if(content.valid()){obs_source_skip_video_filter(f->context);++f->source_draws;}
+                else{sight_draw_analysis_source(target);++f->source_draws;}
                 gs_blend_state_pop();
                 gs_matrix_pop();
                 gs_projection_pop();
@@ -949,7 +1030,10 @@ void render(void *data, gs_effect_t *)
                             resize_pixels(f,frame,size_t(pw)*ph*4);
                             for(uint32_t y=0;y<ph;++y)
                                 std::memcpy(frame.data()+size_t(y)*pw*4,pixels+size_t(y)*pitch,pw*4);
-                            submitted=try_submit(f,generation,edge,pw,ph,width,height,captured);
+                            MatteRevision tag{};
+                            if(content.valid()&&obs_filter_get_target(f->context)==target&&
+                               obs_filter_get_parent(f->context)==parent&&f->revision_client.read_bound(target,width,height)==content)tag=current;
+                            submitted=try_submit(f,generation,edge,pw,ph,width,height,captured,tag);
                         }
                         gs_stagesurface_unmap(f->stage);
                     }
@@ -974,10 +1058,12 @@ void render(void *data, gs_effect_t *)
         }
         if(f->output_texture){
             gs_texture_set_image(f->output_texture,f->upload_scratch.data(),mw,false);
-            f->uploaded_raw=want_raw;f->texture_generation=output_gen;++f->uploads;
+            f->uploaded_raw=want_raw;f->texture_generation=output_gen;f->texture_revision=f->upload_revision;++f->uploads;
         }
     }
-    if(!f->model_ready||!f->output_texture||f->texture_generation!=f->model_generation){
+    const bool exact_current=exact_texture()&&obs_filter_get_target(f->context)==target&&
+        obs_filter_get_parent(f->context)==parent&&f->revision_client.read_bound(target,width,height)==content;
+    if(!f->model_ready||!f->output_texture||f->texture_generation!=f->model_generation||(content.valid()&&!exact_current)){
         obs_source_skip_video_filter(f->context);return;
     }
     if(!native_texture)native_texture=capture_full(f,target,width,height);

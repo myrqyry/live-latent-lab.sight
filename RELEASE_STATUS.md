@@ -744,3 +744,36 @@ Final 67/67 selected CTests passed in 38.46 seconds, including the
 and the new sight_depth_exact_obs test. Five CI contracts passed.
 CPU ONNX/software OpenGL only; hardware CUDA and GPU-lease revision
 metadata remain unqualified. No installation or publication.
+
+### Certified Cutout matte reuse and reader-demand recovery (2026-12-05)
+
+Ported opt-in exact_static_matte to public's staged capture and
+existing recycled worker storage. Only direct cooperating opaque SDR
+inputs, loaded U2Net models and zero temporal stabilization qualify.
+Certificate tags follow the captured input, worker publication and
+uploaded matte; geometry, source identity, model generation and
+policy changes invalidate reuse. Original source/share matte mode
+always captures. Valid matte or motion reads, including expired
+snapshot requests, sustain live capture for five seconds after the
+last request; no timestamp refresh without inference. MODNet and
+Longpipe retain their ordinary processing. The original snapshot and
+GPU lease structures are unchanged.
+
+Added sight_matte_read_timed_v1 with monotonic capture_ns, nonzero
+producer stream_id and inference generation for the returned snapshot.
+The existing freshness and known-sequence contracts are preserved.
+The buffer stats procedure includes exact_reuses.
+
+Real U2Net red test measured 13 extra captures and completions for
+unchanged input; green measured zero, with identical visual pixels.
+Changed input refresh, expired matte reader recovery, advancing real
+sequence/capture time, stable stream/generation, demand expiry,
+motion-only wakeup, continuous analysis mode and visual reuse
+restoration passed. Certificate loss and smoothing resumed ordinary
+inference. All 63 selected CTests passed in 48.10 seconds, including
+57 required names, existing Cutout rendering and GPU map lease,
+and new sight_cutout_exact_obs. Five CI contracts passed. Separate
+real Longpipe XS moving/restored shared matte smoke passed, including
+two flow runs. CPU ONNX and software OpenGL only; actual hardware
+CUDA, MODNet runtime and native hosted matrix remain outstanding.
+No installation, model assets or publication.

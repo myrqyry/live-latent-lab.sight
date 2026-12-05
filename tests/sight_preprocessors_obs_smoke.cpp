@@ -1,6 +1,8 @@
 #include <obs.h>
 #include "../src/common/interop/renderloom_revision_v1.h"
 #include "../src/core/sight_depth_v1.h"
+#include "../src/core/sight_matte_v1.h"
+#include "../src/core/sight_motion_v1.h"
 #include <atomic>
 #include <obs-module.h>
 #include <graphics/graphics.h>
@@ -67,7 +69,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
     const uint8_t *bytes = rgba.data();
     obs_enter_graphics();
     p->tex = gs_texture_create(W, H, GS_RGBA, 1, &bytes, 0);
-    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")){
+    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
         // A mirrored asymmetric pattern changes the actual spatial content.
         for(uint32_t y=0;y<H;++y)
             for(uint32_t x=0;x<W/2;++x)
@@ -76,7 +78,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
         p->alternate=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);
     }
     obs_leave_graphics();
-    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")){
+    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
         proc_handler_add(obs_source_get_proc_handler(source),RENDERLOOM_REVISION_DECL_V1,
             [](void*context,calldata_t*a){
                 auto*p=static_cast<renderloom_revision_provider_v1*>(calldata_ptr(a,"provider"));
@@ -583,6 +585,135 @@ int main(int argc, char **argv)
         std::cout<<"SKETCH_EXACT changed="<<refreshed<<" unknown_resumed="<<fallback
             <<" settings_refresh="<<settings_refresh<<std::endl;
         good &= refreshed&&fallback&&settings_refresh;
+        obs_source_filter_remove(source,filter);obs_source_release(filter);obs_data_release(cfg);
+        obs_source_release(source);drain_ui();obs_shutdown();return good?0:1;
+    }
+
+    if(const char*model=std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
+        auto*cfg=obs_data_create();
+        obs_data_set_string(cfg,"model_path",model);
+        obs_data_set_int(cfg,"cutout_device",std::getenv("SIGHT_CUTOUT_EXACT_CUDA")?2:0);
+        obs_data_set_int(cfg,"matte_view",1);
+        obs_data_set_double(cfg,"matte_retention",0.);
+        obs_data_set_bool(cfg,"exact_static_matte",true);
+        auto*filter=obs_source_create_private("lll.sight.u2net_filter","Cutout exact",cfg);
+        if(!filter){obs_data_release(cfg);obs_source_release(source);obs_shutdown();return 1;}
+        obs_source_filter_add(source,filter);
+        auto count=[&](const char*key){
+            calldata_t a{};
+            const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_cutout_buffer_stats_v1",&a);
+            auto n=ok?calldata_int(&a,key):-1;calldata_free(&a);return n;
+        };
+        auto await=[&](const std::vector<uint8_t>&old,int64_t before){
+            for(int j=0;j<300;++j){
+                if(render(source,output)&&count("completed")>before&&changed(output,old)>W*H/100){
+                    unsigned lo=255,hi=0;bool gray=true;
+                    for(size_t k=0;k<output.size();k+=4){
+                        lo=std::min(lo,unsigned(output[k]));hi=std::max(hi,unsigned(output[k]));
+                        gray &= output[k]==output[k+1]&&output[k]==output[k+2];
+                    }
+                    if(gray&&hi>lo+10)return true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            }
+            return false;
+        };
+        bool good=await(baseline,0);
+        for(int j=0;j<16;++j){render(source,output);std::this_thread::sleep_for(std::chrono::milliseconds(45));}
+        auto settled=output;
+        auto before=count("completed"),staged=count("captures");
+        bool same=true;
+        for(int j=0;j<70;++j){
+            same &= render(source,output)&&output==settled;
+            std::this_thread::sleep_for(std::chrono::milliseconds(45));
+        }
+        auto extra=count("completed")-before,extra_stage=count("captures")-staged;
+        std::cout<<"CUTOUT_EXACT extra_submitted="<<extra<<" extra_staged="<<extra_stage<<" pixels_equal="<<same<<std::endl;
+        good &= same&&extra==0&&extra_stage==0&&count("exact_reuses")>0;
+        alternate_requested=true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        bool refreshed=await(settled,before);
+        for(int j=0;j<80;++j){render(source,output);std::this_thread::sleep_for(std::chrono::milliseconds(45));}
+        sight_matte_v1 snap{};
+        int64_t stamp=0,stream=0,generation=0;
+        auto read=[&](){
+            snap.abi_version=SIGHT_MATTE_ABI_V1;snap.struct_size=sizeof(snap);
+            calldata_t a{};calldata_set_ptr(&a,"snapshot",&snap);
+            calldata_set_int(&a,"max_age_ms",1000);calldata_set_int(&a,"known_sequence",0);
+            const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_matte_read_timed_v1",&a)&&calldata_bool(&a,"available");
+            stamp=calldata_int(&a,"capture_ns");stream=calldata_int(&a,"stream_id");generation=calldata_int(&a,"generation");
+            calldata_free(&a);return ok;
+        };
+        const bool expired=!read();
+        before=count("completed");
+        bool shared_fresh=false;
+        for(int j=0;j<200;++j){
+            if(render(source,output)&&read()&&snap.sequence&&stamp>0&&snap.source_width==W&&snap.source_height==H&&count("completed")>before){
+                shared_fresh=true;break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        auto first_stamp=stamp,first_stream=stream,first_generation=generation;
+        const auto first_sequence=snap.sequence;
+        bool continuous=false;
+        for(int j=0;j<200;++j){
+            if(render(source,output)&&read()&&stamp>first_stamp&&snap.sequence>first_sequence&&stream>0&&stream==first_stream&&generation>0&&generation==first_generation){continuous=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        std::cout<<"CUTOUT_EXACT refreshed="<<refreshed<<" shared_expired="<<expired<<" shared_fresh="<<shared_fresh<<" shared_continuous="<<continuous<<std::endl;
+        good &= refreshed&&expired&&shared_fresh&&continuous;
+        // Stop polling; the demand lease must expire and allow exact reuse again.
+        const auto reuse_before=count("exact_reuses");
+        bool recached=false;
+        for(int j=0;j<200;++j){
+            render(source,output);
+            if(count("exact_reuses")>reuse_before){recached=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(45));
+        }
+        before=count("completed");
+        for(int j=0;j<20;++j){render(source,output);std::this_thread::sleep_for(std::chrono::milliseconds(45));}
+        recached &= count("completed")==before;
+        // A motion-only reader must wake the same capture worker without
+        // relying on any recent matte reader demand.
+        const auto motion_before=count("completed");
+        bool motion_live=false;
+        for(int j=0;j<150&&!motion_live;++j){
+            sight_motion_v1 m{};m.abi_version=SIGHT_MOTION_ABI_V1;m.struct_size=sizeof(m);
+            calldata_t a{};calldata_set_ptr(&a,"snapshot",&m);calldata_set_int(&a,"max_age_ms",1000);
+            const bool valid=proc_handler_call(obs_source_get_proc_handler(filter),"sight_motion_read_v1",&a)&&calldata_bool(&a,"available");
+            calldata_free(&a);
+            motion_live=valid&&m.sequence&&count("completed")>motion_before+1;
+            render(source,output);std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        // Analysis-only mode must continue even when no consumers poll.
+        obs_data_set_int(cfg,"matte_view",4);obs_source_update(filter,cfg);
+        before=count("completed");
+        for(int j=0;j<150&&count("completed")<before+3;++j){
+            render(source,output);std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        const bool analysis_live=count("completed")>=before+3;
+        obs_data_set_int(cfg,"matte_view",1);obs_source_update(filter,cfg);
+        const auto resume=count("exact_reuses");
+        bool analysis_recovered=false;
+        for(int j=0;j<220&&!analysis_recovered;++j){
+            render(source,output);analysis_recovered=count("exact_reuses")>resume;
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        std::cout<<"CUTOUT_DEMAND motion="<<motion_live<<" analysis="<<analysis_live<<" visual_recovered="<<analysis_recovered<<std::endl;
+        good &= motion_live&&analysis_live&&analysis_recovered;
+        provider_valid=false;
+        before=count("completed");
+        for(int j=0;j<150&&count("completed")<before+2;++j){render(source,output);std::this_thread::sleep_for(std::chrono::milliseconds(40));}
+        const bool unknown_resumed=count("completed")>=before+2;
+        provider_valid=true;
+        obs_data_set_double(cfg,"matte_retention",.65);
+        obs_source_update(filter,cfg);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        before=count("completed");
+        for(int j=0;j<150&&count("completed")<before+2;++j){render(source,output);std::this_thread::sleep_for(std::chrono::milliseconds(40));}
+        const bool smoothing_resumed=count("completed")>=before+2;
+        std::cout<<"CUTOUT_EXACT recached="<<recached<<" unknown_resumed="<<unknown_resumed<<" smoothing_resumed="<<smoothing_resumed<<std::endl;
+        good &= recached&&unknown_resumed&&smoothing_resumed;
         obs_source_filter_remove(source,filter);obs_source_release(filter);obs_data_release(cfg);
         obs_source_release(source);drain_ui();obs_shutdown();return good?0:1;
     }

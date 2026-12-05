@@ -79,3 +79,19 @@ when available is true. Content evidence describes the actual captured
 input; it does not certify the present source after that capture.
 Uncertified captures return zero content fields. GPU lease layouts
 and metadata are unchanged by this port.
+
+## Cutout certified reuse and CPU timing
+
+Subject Cutout's optional "Reuse certified unchanged matte" setting
+(default off) applies to direct cooperating opaque SDR inputs using
+U2Net without stabilization. A settled visual matte may skip redundant
+captures. Valid matte and motion reader requests sustain ordinary
+inference for five seconds after the last request, including expired
+reads; analysis-only mode remains live. Other model families and
+temporal stabilization retain ordinary capture. No synthetic freshness.
+
+sight_matte_read_timed_v1 uses the same inputs and snapshot layout as
+sight_matte_read_v1 and adds capture_ns (monotonic nanoseconds),
+stream_id (nonzero producer instance identity) and generation
+(inference settings/source generation). Inspect only when available
+is true. GPU map lease ABI is unchanged.
