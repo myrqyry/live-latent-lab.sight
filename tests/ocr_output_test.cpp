@@ -42,6 +42,10 @@ int main(){
  CHECK(!gate.reuse(a,2100));gate.reset();CHECK(!gate.reuse(a,151));
  CHECK(ocr_numeric("CODE 12345")==12345);
  CHECK(ocr_numeric("HP -12.5")==-12.5);
+ CHECK(ocr_numeric("HP +12.5")==12.5);
+ CHECK(ocr_numeric("0.125")==0.125);
+ CHECK(!ocr_numeric(std::string(400,'9')));
+ CHECK(!ocr_numeric("0."+std::string(400,'0')+"1"));
  CHECK(!ocr_numeric("HP 12 / 20"));CHECK(!ocr_numeric("abc123"));
  CHECK(!ocr_numeric("1,234"));CHECK(!ocr_numeric("1e3"));
  CHECK(ocr_match("LEVEL UP","LEVEL",false)==1.0);

@@ -1,7 +1,9 @@
 #pragma once
 #include <algorithm>
 #include <array>
-#include <charconv>
+#include <sstream>
+#include <locale>
+#include <string>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -76,10 +78,13 @@ inline std::optional<double> ocr_numeric(std::string_view text){
   if(i+1<text.size()&&text[i]=='.'&&digit(text[i+1])){++i;while(i<text.size()&&digit(text[i]))++i;}
   if((start&&(word(text[start-1])||text[start-1]=='.'||text[start-1]==','))||
      (i<text.size()&&(word(text[i])||text[i]==','||text[i]=='.'))||found)return {};
+  // C++17 floating from_chars is unavailable on older macOS deployment
+  // targets. The grammar above already restricts the token to ASCII decimal.
+  std::istringstream input{std::string(text.substr(start,i-start))};
+  input.imbue(std::locale::classic());
   double value=0;
-  auto* first=text.data()+start+(text[start]=='+');
-  auto r=std::from_chars(first,text.data()+i,value,std::chars_format::fixed);
-  if(r.ec!=std::errc{}||r.ptr!=text.data()+i||!std::isfinite(value))return {};
+  if(!(input>>value)||!input.eof()||!std::isfinite(value))return {};
+  if(value==0&&text.substr(start,i-start).find_first_of("123456789")!=std::string_view::npos)return {};
   found=value;
  }
  return found;

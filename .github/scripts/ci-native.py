@@ -33,6 +33,8 @@ def stage(root, installed, stage_root, target, version):
     work = installed.parent
     result = native_ctest.run(work / "build", work / "ctest-evidence", "RelWithDebInfo",
                               len(REQUIRED_NATIVE_TESTS), required=REQUIRED_NATIVE_TESTS)
+    if not isinstance(result, dict) or not isinstance(result.get("passed"), list):
+        raise ValueError("Unexpected shared CTest result")
     if set(result["passed"]) != set(REQUIRED_NATIVE_TESTS):
         raise ValueError("Native smoke inventory changed; review requirements")
     binary, data, notice = caller.layout(stage_root, MODULE, target, version)
