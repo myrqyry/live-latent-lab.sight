@@ -105,3 +105,11 @@ They also test changed content, unavailable certificates and recovery.
 This port qualifies Preprocessors as a consumer, not Sketch as a settled
 producer, shared map content-revision propagation, arbitrary filter
 chains, HDR, or CUDA-specific capture paths.
+
+Portrait Sketch offers an opt-in "Reuse certified unchanged input"
+setting for directly attached cooperating SDR sources on the staged
+path. A settled output can itself provide the filter revision
+contract to HED or Renderloom. Native CUDA texture mode continues
+ordinary live processing. The optional sight_sketch_exact_obs,
+sight_sketch_hed_exact_obs and sight_sketch_renderloom_hed_exact_obs
+cases require local Sketch, HED and Renderloom inputs as applicable.

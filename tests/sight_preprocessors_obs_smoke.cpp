@@ -66,7 +66,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
     const uint8_t *bytes = rgba.data();
     obs_enter_graphics();
     p->tex = gs_texture_create(W, H, GS_RGBA, 1, &bytes, 0);
-    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")){
+    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")){
         // A mirrored asymmetric pattern changes the actual spatial content.
         for(uint32_t y=0;y<H;++y)
             for(uint32_t x=0;x<W/2;++x)
@@ -75,7 +75,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
         p->alternate=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);
     }
     obs_leave_graphics();
-    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")){
+    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")){
         proc_handler_add(obs_source_get_proc_handler(source),RENDERLOOM_REVISION_DECL_V1,
             [](void*context,calldata_t*a){
                 auto*p=static_cast<renderloom_revision_provider_v1*>(calldata_ptr(a,"provider"));
@@ -285,6 +285,305 @@ int main(int argc, char **argv)
     if (!source || !render(source, baseline)) {
         std::cerr << "FAIL: source baseline readback\n";
         obs_shutdown(); return 1;
+    }
+
+    if(const char*hed=std::getenv("SIGHT_SKETCH_CHAIN_HED")){
+        const char*sketch=std::getenv("SIGHT_SKETCH_EXACT_MODEL");
+        if(!sketch)return 1;
+        auto*cfg=obs_data_create();
+        obs_data_set_string(cfg,"model_path",sketch);
+        obs_data_set_int(cfg,"detail_size",256);
+        obs_data_set_bool(cfg,"exact_static_sketch",true);
+        auto*first=obs_source_create_private("lll.sight.neural_enhance_filter","Sketch chain",cfg);
+        if(!first)return 1;
+        obs_source_filter_add(source,first);
+        auto count=[&](const char*key,const char*proc="sight_sketch_capture_stats_v1"){
+            calldata_t a{};
+            bool ok=proc_handler_call(obs_source_get_proc_handler(first),proc,&a);
+            auto n=ok?calldata_int(&a,key):-1;calldata_free(&a);return n;
+        };
+        auto loop=[&](int n){
+            for(int j=0;j<n;++j){if(!render(source,output))return false;
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));}
+            return true;
+        };
+        bool ready=false;
+        for(int j=0;j<250;++j){if(!loop(1))break;if(count("completed")>0&&changed(output,baseline)>W*H/100){ready=true;break;}}
+        ready &= loop(20);
+        renderloom_revision_provider_v1 provider{};
+        provider.size=sizeof(provider);provider.abi=RENDERLOOM_REVISION_ABI_V1;
+        calldata_t a{};calldata_set_ptr(&a,"provider",&provider);
+        const bool registered=proc_handler_call(obs_source_get_proc_handler(first),RENDERLOOM_FILTER_REVISION_PROC_V1,&a)&&provider.read;
+        calldata_free(&a);
+        auto read=[&](){
+            uint64_t g=0,r=0;obs_enter_graphics();
+            const bool ok=registered&&provider.read(provider.context,&g,&r);
+            obs_leave_graphics();return ok&&g&&r?r:0;
+        };
+        const auto stable=read();
+        std::cout<<"SKETCH_CHAIN_PROVIDER ready="<<ready<<" registered="<<registered<<" revision="<<stable<<std::endl;
+        if(!ready||!registered||!stable)return 1;
+        auto*hc=obs_data_create();
+        obs_data_set_string(hc,"mode_id","hed");
+        obs_data_set_string(hc,"hed_model_path",hed);
+        obs_data_set_int(hc,"hed_resolution",256);
+        auto*second=obs_source_create_private("lll.sight.preprocessors_filter","HED downstream",hc);
+        obs_data_release(hc);
+        if(!second)return 1;
+        const auto sketch_pixels=output;
+        obs_source_filter_add(source,second);
+        bool inferred=false;
+        for(int j=0;j<250;++j){
+            if(!loop(1))break;
+            if(stat(second,"exact_reuses")>0&&stat(second,"completed")>0&&changed(output,sketch_pixels)>W*H/100){inferred=true;break;}
+        }
+        bool good=inferred&&loop(15);
+        auto settled=output;
+        int64_t sk=count("completed"), hd=stat(second,"completed"), cap=stat(second,"captures");
+        const auto draws_before=count("draws","sight_sketch_render_stats_v1");
+        bool same=true;
+        for(int j=0;j<70;++j)same &= loop(1)&&output==settled;
+        int64_t sk_delta=count("completed")-sk, hd_delta=stat(second,"completed")-hd, cap_delta=stat(second,"captures")-cap;
+        std::cout<<"SKETCH_CHAIN_STABLE inferred="<<inferred<<" sketch="<<sk_delta<<" hed="<<hd_delta<<" captures="<<cap_delta<<" equal="<<same<<std::endl;
+        const auto redundant_draws=count("draws","sight_sketch_render_stats_v1")-draws_before;
+        std::cout<<"SKETCH_CHAIN_REDUNDANT_DRAWS="<<redundant_draws<<std::endl;
+        good &= same&&!sk_delta&&!hd_delta&&!cap_delta&&!redundant_draws;
+        alternate_requested=true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const bool invalidated=read()==0;
+        bool refreshed=false;
+        const auto old_reuse=stat(second,"exact_reuses");
+        for(int j=0;j<250;++j){
+            if(!loop(1))break;
+            if(count("completed")>sk&&stat(second,"completed")>hd&&stat(second,"exact_reuses")>old_reuse&&
+                read()!=0&&read()!=stable&&changed(output,settled)>W*H/100){refreshed=true;break;}
+        }
+        good &= invalidated&&refreshed;
+        obs_source_set_enabled(first,false);
+        const bool disabled_invalid=read()==0;
+        hd=stat(second,"completed");
+        bool fallback=false;
+        for(int j=0;j<150;++j){if(!loop(1))break;if(stat(second,"completed")>=hd+2){fallback=true;break;}}
+        obs_source_set_enabled(first,true);
+        const auto reuse=stat(second,"exact_reuses");
+        bool restored=false;
+        for(int j=0;j<200;++j){if(!loop(1))break;if(stat(second,"exact_reuses")>reuse&&read()!=0){restored=true;break;}}
+        // Insert an ordinary, uncertified no-op filter between the two.
+        auto*off=obs_data_create();obs_data_set_string(off,"mode_id","off");
+        auto*unknown=obs_source_create_private("lll.sight.preprocessors_filter","Unknown chain link",off);
+        obs_data_release(off);
+        bool unknown_fallback=false, unknown_restored=false;
+        if(unknown){
+            obs_source_filter_add(source,unknown);
+            obs_source_filter_set_order(source,unknown,OBS_ORDER_MOVE_UP);
+            const bool placed=obs_filter_get_target(second)==unknown;
+            hd=stat(second,"completed");
+            for(int j=0;j<150;++j){if(!loop(1))break;if(stat(second,"completed")>=hd+2){unknown_fallback=placed;break;}}
+            obs_source_filter_remove(source,unknown);obs_source_release(unknown);
+            const auto reuse=stat(second,"exact_reuses");
+            for(int j=0;j<200;++j){if(!loop(1))break;if(stat(second,"exact_reuses")>reuse){unknown_restored=true;break;}}
+        }
+        std::cout<<"SKETCH_CHAIN_UNKNOWN fallback="<<unknown_fallback<<" restored="<<unknown_restored<<std::endl;
+        good &= unknown_fallback&&unknown_restored;
+        obs_data_set_int(cfg,"detail_size",512);obs_source_update(first,cfg);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        const bool settings_invalid=read()==0;
+        std::cout<<"SKETCH_CHAIN_CHANGE invalid="<<invalidated<<" refreshed="<<refreshed
+            <<" disabled="<<disabled_invalid<<" fallback="<<fallback<<" restored="<<restored
+            <<" settings_invalid="<<settings_invalid<<std::endl;
+        good &= disabled_invalid&&fallback&&restored&&settings_invalid;
+        obs_source_filter_remove(source,second);obs_source_release(second);
+        if(const char*module_path=std::getenv("SIGHT_SKETCH_CHAIN_RENDERLOOM")){
+            bool settled_again=false;
+            for(int j=0;j<200;++j){if(!loop(1))break;if(read()!=0){settled_again=true;break;}}
+            settled_again &= loop(2);
+            auto plain=output;
+            obs_module_t*rl=nullptr;
+            bool loaded=obs_open_module(&rl,module_path,".")==MODULE_SUCCESS&&obs_init_module(rl);
+            auto*rcfg=obs_data_create();
+            obs_data_set_bool(rcfg,"opaque_opt_in",true);
+            obs_data_set_bool(rcfg,"exact_revision",true);
+            auto*reuse=loaded?obs_source_create_private("renderloom_frame_reuse","Settled Sketch reuse",rcfg):nullptr;
+            obs_data_release(rcfg);
+            bool cached=false,equal=false,invalid=false,recovered=false;
+            int64_t extra=-1;
+            if(reuse){
+                obs_source_filter_add(source,reuse);
+                auto bytes=[&](){
+                    calldata_t a{};
+                    bool ok=proc_handler_call(obs_source_get_proc_handler(reuse),"renderloom_cache_status",&a);
+                    auto n=ok?calldata_int(&a,"surface_bytes"):-1;calldata_free(&a);return n;
+                };
+                for(int j=0;j<100;++j){if(!loop(1))break;if(bytes()==int64_t(W)*H*4){cached=true;break;}}
+                auto delta=[](const std::vector<uint8_t>&a,const std::vector<uint8_t>&b){
+                    if(a.size()!=b.size())return 256u;
+                    unsigned d=0;for(size_t i=0;i<a.size();++i)d=std::max(d,unsigned(std::abs(int(a[i])-int(b[i]))));return d;
+                };
+                cached &= loop(2);
+                auto cached_pixels=output;equal=delta(plain,cached_pixels)<=1;
+                const auto before=count("draws","sight_sketch_render_stats_v1");
+                for(int j=0;j<24;++j)equal &= loop(1)&&output==cached_pixels;
+                extra=count("draws","sight_sketch_render_stats_v1")-before;
+                provider_valid=false;
+                loop(4);invalid=bytes()==0;
+                provider_valid=true;
+                for(int j=0;j<200;++j){if(!loop(1))break;if(bytes()==int64_t(W)*H*4){recovered=true;break;}}
+                // Exercise the actual model-backed consumer of Renderloom's
+                // settled-filter certificate, not merely two cache instances.
+                auto*cfg3=obs_data_create();
+                obs_data_set_string(cfg3,"mode_id","hed");
+                obs_data_set_string(cfg3,"hed_model_path",hed);
+                obs_data_set_int(cfg3,"hed_resolution",256);
+                auto*third=obs_source_create_private("lll.sight.preprocessors_filter","HED after Renderloom",cfg3);
+                obs_data_release(cfg3);
+                bool chain_ok=false;
+                if(third){
+                    obs_source_filter_add(source,third);
+                    auto rl_draws=[&](){
+                        calldata_t a{};
+                        const bool ok=proc_handler_call(obs_source_get_proc_handler(reuse),"renderloom_cache_status_v2",&a)&&calldata_bool(&a,"available");
+                        int64_t n=ok?calldata_int(&a,"hits")+calldata_int(&a,"captures")+calldata_int(&a,"bypasses"):-1;
+                        calldata_free(&a);return n;
+                    };
+                    // First qualify the direct model chain as a reference.
+                    obs_source_set_enabled(reuse,false);
+                    bool direct_ready=false;
+                    for(int j=0;j<250;++j){
+                        if(!loop(1))break;
+                        if(stat(third,"completed")>0&&changed(output,cached_pixels)>W*H/100){direct_ready=true;break;}
+                    }
+                    direct_ready &= loop(20);
+                    const auto direct=output;
+                    obs_source_set_enabled(reuse,true);
+                    bool chain_ready=false;
+                    auto old_exact=stat(third,"exact_reuses");
+                    for(int j=0;j<250;++j){
+                        if(!loop(1))break;
+                        if(bytes()>0&&stat(third,"exact_reuses")>old_exact){chain_ready=true;break;}
+                    }
+                    chain_ready &= loop(20);
+                    const auto reference=output;
+                    bool same=delta(direct,reference)<=1;
+                    auto rl_before=rl_draws(); auto sk_before=count("draws","sight_sketch_render_stats_v1");
+                    auto captures=stat(third,"captures"),completed=stat(third,"completed");
+                    const auto sketch_completed=count("completed");
+                    for(int j=0;j<70;++j)same &= loop(1)&&output==reference;
+                    const auto rl_extra=rl_draws()-rl_before; const auto sk_extra=count("draws","sight_sketch_render_stats_v1")-sk_before;
+                    const auto cap_extra=stat(third,"captures")-captures,inf_extra=stat(third,"completed")-completed;
+                    const auto sketch_inf_extra=count("completed")-sketch_completed;
+                    alternate_requested=!alternate_requested.load();
+                    bool changed_ok=false;
+                    for(int j=0;j<250;++j){
+                        if(!loop(1))break;
+                        if(stat(third,"completed")>completed&&changed(output,reference)>W*H/100){changed_ok=true;break;}
+                    }
+                    provider_valid=false;
+                    bool lost=false;
+                    for(int j=0;j<100;++j){if(!loop(1))break;if(bytes()==0){lost=true;break;}}
+                    provider_valid=true;
+                    bool restored_chain=false;
+                    old_exact=stat(third,"exact_reuses");
+                    for(int j=0;j<250;++j){if(!loop(1))break;if(bytes()>0&&stat(third,"exact_reuses")>old_exact){restored_chain=true;break;}}
+                    chain_ok=direct_ready&&chain_ready&&same&&rl_before>=0&&rl_extra==0&&sk_extra==0&&cap_extra==0&&inf_extra==0&&sketch_inf_extra==0&&changed_ok&&lost&&restored_chain;
+                    std::cout<<"SKETCH_RENDERLOOM_HED direct="<<direct_ready<<" ready="<<chain_ready
+                        <<" equal="<<same<<" renderloom_draws="<<rl_extra<<" sketch_draws="<<sk_extra
+                        <<" captures="<<cap_extra<<" inferences="<<inf_extra<<" sketch_inferences="<<sketch_inf_extra<<" changed="<<changed_ok
+                        <<" lost="<<lost<<" restored="<<restored_chain<<std::endl;
+                    obs_source_filter_remove(source,third);obs_source_release(third);
+                }
+                good &= chain_ok;
+                obs_source_filter_remove(source,reuse);obs_source_release(reuse);
+            }
+            std::cout<<"SKETCH_RENDERLOOM settled="<<settled_again<<" cached="<<cached<<" equal="<<equal
+                <<" redundant_draws="<<extra<<" invalid="<<invalid<<" recovered="<<recovered<<std::endl;
+            good &= settled_again&&cached&&equal&&extra==0&&invalid&&recovered;
+        }
+        obs_source_filter_remove(source,first);obs_source_release(first);obs_data_release(cfg);
+        obs_source_release(source);drain_ui();obs_shutdown();return good?0:1;
+    }
+
+    if(const char*model=std::getenv("SIGHT_SKETCH_EXACT_MODEL")){
+        auto*cfg=obs_data_create();
+        obs_data_set_string(cfg,"model_path",model);
+        obs_data_set_int(cfg,"detail_size",256);
+        obs_data_set_bool(cfg,"exact_static_sketch",false);
+        auto*filter=obs_source_create_private("lll.sight.neural_enhance_filter","Sketch exact",cfg);
+        if(!filter)return 1;
+        obs_source_filter_add(source,filter);
+        auto count=[&](const char*key,const char*proc="sight_sketch_capture_stats_v1"){
+            calldata_t a{};
+            const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),proc,&a);
+            auto n=ok?calldata_int(&a,key):-1;calldata_free(&a);return n;
+        };
+        auto loop=[&](int n){for(int j=0;j<n;++j){
+            if(!render(source,output))return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }return true;};
+        auto await=[&](const std::vector<uint8_t>&old,int64_t before){
+            for(int j=0;j<300;++j){
+                if(!loop(1))return false;
+                if(count("completed")>before&&changed(output,old)>W*H/100)return true;
+            }return false;
+        };
+        bool good=await(baseline,0)&&loop(20);
+        auto ordinary=output;
+        auto before=count("completed");
+        auto before_stage=count("captures");
+        unsigned baseline_max_delta=0;
+        size_t baseline_different=0;
+        for(int j=0;j<70;++j){
+            good &= loop(1);
+            baseline_different=std::max(baseline_different,changed(output,ordinary));
+            for(size_t k=0;k<output.size()&&k<ordinary.size();++k)
+                baseline_max_delta=std::max(baseline_max_delta,unsigned(std::abs(int(output[k])-int(ordinary[k]))));
+        }
+        good &= count("completed")>before;
+        std::cout<<"SKETCH_BASELINE_VARIATION pixels="<<baseline_different<<" max_delta="<<baseline_max_delta<<std::endl;
+        ordinary=output;
+        std::cout<<"SKETCH_BASELINE completed="<<count("completed")-before
+            <<" staged="<<count("captures")-before_stage<<std::endl;
+        obs_data_set_bool(cfg,"exact_static_sketch",true);
+        obs_source_update(filter,cfg);
+        good &= loop(35);
+        auto settled=output;
+        before=count("completed");
+        auto staged=count("captures");
+        bool same=true;
+        for(int j=0;j<70;++j){same &= loop(1)&&output==settled;}
+        auto extra=count("completed")-before;
+        auto extra_staged=count("captures")-staged;
+        std::cout<<"SKETCH_EXACT extra_completed="<<extra<<" extra_staged="<<extra_staged
+            <<" pixels_equal="<<same<<" ordinary_equal="<<(ordinary==settled)<<std::endl;
+        unsigned max_delta=0;
+        for(size_t k=0;k<ordinary.size()&&k<settled.size();++k)
+            max_delta=std::max(max_delta,unsigned(std::abs(int(ordinary[k])-int(settled[k]))));
+        std::cout<<"SKETCH_COMPARE different="<<changed(ordinary,settled)<<" max_delta="<<max_delta<<std::endl;
+        // CUDA convolution kernels can differ by a single quantized channel
+        // value on repeated inference of the same frame. Cached draws must
+        // be byte-exact; ordinary re-inference may vary by at most one code.
+        good &= same&&ordinary.size()==settled.size()&&baseline_max_delta<=1&&
+            max_delta<=1&&extra==0&&extra_staged==0;
+        if(!good)return 1;
+        alternate_requested=true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        bool refreshed=await(settled,before);
+        provider_valid=false;
+        before=count("completed");
+        bool fallback=false;
+        for(int j=0;j<150;++j){if(!loop(1))break;if(count("completed")>before+1){fallback=true;break;}}
+        provider_valid=true;
+        good &= loop(35);
+        before=count("completed");
+        good &= loop(20)&&count("completed")==before;
+        obs_data_set_int(cfg,"detail_size",512);
+        obs_source_update(filter,cfg);
+        bool settings_refresh=false;
+        for(int j=0;j<150;++j){if(!loop(1))break;if(count("completed")>before){settings_refresh=true;break;}}
+        std::cout<<"SKETCH_EXACT changed="<<refreshed<<" unknown_resumed="<<fallback
+            <<" settings_refresh="<<settings_refresh<<std::endl;
+        good &= refreshed&&fallback&&settings_refresh;
+        obs_source_filter_remove(source,filter);obs_source_release(filter);obs_data_release(cfg);
+        obs_source_release(source);drain_ui();obs_shutdown();return good?0:1;
     }
 
     auto *settings = obs_data_create();

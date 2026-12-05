@@ -268,3 +268,33 @@ if(SIGHT_DEPTH_MODEL AND SIGHT_XVFB_RUN)
             TIMEOUT 95
             ENVIRONMENT "SIGHT_PREPROCESSORS_DEPTH_MODEL=${SIGHT_DEPTH_MODEL}")
 endif()
+
+
+# Certified staged Sketch and real downstream HED/Renderloom chains.
+if(SIGHT_XVFB_RUN AND SIGHT_ANIMEGAN_MODEL AND TARGET sight_preprocessors_obs_smoke)
+    add_test(NAME sight_sketch_exact_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+            "$<TARGET_FILE:live-latent-lab-sight>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_sketch_exact_obs PROPERTIES TIMEOUT 90
+        ENVIRONMENT "SIGHT_SKETCH_EXACT_MODEL=${SIGHT_ANIMEGAN_MODEL}")
+    if(SIGHT_HED_MODEL)
+        add_test(NAME sight_sketch_hed_exact_obs
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+                "$<TARGET_FILE:live-latent-lab-sight>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_sketch_hed_exact_obs PROPERTIES TIMEOUT 120
+            ENVIRONMENT "SIGHT_SKETCH_EXACT_MODEL=${SIGHT_ANIMEGAN_MODEL};SIGHT_SKETCH_CHAIN_HED=${SIGHT_HED_MODEL}")
+        if(SIGHT_RENDERLOOM_REVISION_MODULE)
+            add_test(NAME sight_sketch_renderloom_hed_exact_obs
+                COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                    "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+                    "$<TARGET_FILE:live-latent-lab-sight>"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/data")
+            set_tests_properties(sight_sketch_renderloom_hed_exact_obs PROPERTIES TIMEOUT 180
+                ENVIRONMENT "SIGHT_SKETCH_EXACT_MODEL=${SIGHT_ANIMEGAN_MODEL};SIGHT_SKETCH_CHAIN_HED=${SIGHT_HED_MODEL};SIGHT_SKETCH_CHAIN_RENDERLOOM=${SIGHT_RENDERLOOM_REVISION_MODULE}")
+        endif()
+    endif()
+endif()

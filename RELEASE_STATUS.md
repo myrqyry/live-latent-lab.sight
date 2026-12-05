@@ -677,3 +677,34 @@ corrected it and reran the selection. CPU ONNX/software OpenGL only.
 Sketch producer certificates, depth/matte revision metadata, CUDA,
 hardware graphics and hosted platforms need separate qualification.
 No installation, model assets, or publication.
+
+### Certified Portrait Sketch reuse and settled downstream revisions (2026-12-05)
+
+Ported opt-in exact_static_sketch for the staged Sketch path. Direct
+cooperating opaque SDR source certificates are carried through the
+capture, worker, publication and texture. A settled Sketch can publish
+the Renderloom filter revision contract to adjacent consumers; pending
+work, unavailable input certificate, geometry or settings changes,
+disabled or detached filter and unsupported graphics scopes refuse
+certification. Ordinary live processing remains the default. The
+resident CUDA texture path retains its original fenced processing
+and is deliberately not certified by this change.
+
+The red test completed 62 extra captures/inferences for unchanged
+input; after the port the same stable interval had zero extra
+captures/inferences and identical pixels. Actual local Sketch/HED
+models and the real Renderloom module passed direct and three-stage
+chains, with no redundant Sketch draws, Renderloom draws, HED
+captures or inference completions during the settled interval.
+Changed content, lost certificates, disable, unknown intermediate
+filter, settings change and recovery passed. The first chain test
+had an independently rendering OBS output source and sampled a
+pre-settlement image; removed the competing fixture render and
+sampled settled output before comparison.
+
+Final 75/75 unique selected CTests passed in 82.18 seconds, including
+all 57 required names, ordinary Sketch regression, the four prior
+preprocessor revision cases and all three new Sketch exact/chain
+cases. Five CI contracts passed. CPU ONNX and software OpenGL only;
+native CUDA texture certification, other producers and hosted
+platforms remain outstanding. No installation or publication.
