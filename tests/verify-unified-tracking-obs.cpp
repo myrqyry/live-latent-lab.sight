@@ -36,7 +36,19 @@ static bool backend(obs_source_t*source,const char*expected){
         ok=ok&&health_text.find("unavailable")!=std::string::npos;
     std::cout<<"SIGHT_TRACKING_HEALTH "<<health_text<<"\n";
     if(!ok)fprintf(stderr,"backend expected %s, got %s\n",expected,desc?desc:"missing");
-    obs_properties_destroy(props);return ok;
+    calldata_t snapshot;calldata_init(&snapshot);
+    bool published=proc_handler_call(obs_source_get_proc_handler(source),"sight_inference_status_v1",&snapshot);
+    const char*phase=nullptr,*provider=nullptr,*health_state=nullptr;
+    long long successes=-1,failures=-1;double ms=-1;
+    published=published&&calldata_get_string(&snapshot,"phase",&phase)&&phase&&
+        calldata_get_string(&snapshot,"backend",&provider)&&provider&&calldata_get_string(&snapshot,"health",&health_state)&&health_state&&
+        calldata_get_int(&snapshot,"successes",&successes)&&successes>=0&&calldata_get_int(&snapshot,"failures",&failures)&&failures>=0&&calldata_get_float(&snapshot,"last_ms",&ms)&&ms>=0;
+    if(published&&std::string(expected).find("Loaded")!=std::string::npos)
+        published=std::string(phase)=="loaded"&&std::string("Loaded — "+std::string(provider)).find(expected)!=std::string::npos&&successes>0;
+    else if(published&&std::string(expected)=="Tracking off")published=std::string(phase)=="off"&&successes==0;
+    std::cout<<"SIGHT_INFERENCE_SNAPSHOT_PASS="<<published<<"\n";
+    calldata_free(&snapshot);
+    obs_properties_destroy(props);return ok&&published;
 }
 static bool inventory(obs_source_t* receiver,const std::string& channel,unsigned kind){
     auto* out=obs_data_create();calldata_t d{};calldata_set_ptr(&d,"inventory",out);

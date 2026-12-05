@@ -264,6 +264,11 @@ void worker_main(U2NetFilter *f)
 
         resize_pixels(f,mask,size_t(w)*h);
         const auto inference_start = Clock::now();
+        {
+            std::lock_guard lock(f->input_mutex);
+            if(generation!=f->model_generation||!f->model_ready)continue;
+            f->backend_status.health.begin(inference_start);
+        }
         const bool succeeded = processor.process(rgb.data(), w, h, mask.data());
         double inference_ms = std::chrono::duration<double, std::milli>(
             Clock::now() - inference_start).count();
@@ -422,6 +427,7 @@ void *create(obs_data_t *settings, obs_source_t *context)
 {
     auto *f = new U2NetFilter;
     f->context = context;
+    sight_backend::register_snapshot(context,f);
     f->treatment_mode = std::clamp(
         static_cast<int>(obs_data_get_int(settings, TREATMENT_MODE)), 0, MAX_TREATMENT);
     f->treatment_strength = std::clamp(

@@ -71,6 +71,20 @@ inline void show_health(obs_property_t*label,const Status&s){
         case State::Error:message="Last inference failed. See OBS log.";type=OBS_TEXT_INFO_ERROR;break;
         }
         char buf[160];
+        using WorkState=InferenceHealth::WorkState;
+        const auto work=h.work_state(now);
+        if(work!=WorkState::Idle){
+            if(h.state(now)!=State::Recent&&h.state(now)!=State::Error){
+                message.clear();type=OBS_TEXT_INFO_NORMAL;
+            }
+            std::snprintf(buf,sizeof(buf),"%sInference in progress: %.1f s.",
+                message.empty()?"":" ",h.work_age(now)/1000.);
+            message+=buf;
+            if(work==WorkState::Slow){
+                message+=" Longer than 5 seconds; not necessarily a failure.";
+                if(type!=OBS_TEXT_INFO_ERROR)type=OBS_TEXT_INFO_WARNING;
+            }
+        }
         if(h.successes||h.failures){
             std::snprintf(buf,sizeof(buf)," Last inference: %.1f ms. Successful: %llu. Failed: %llu.",
                 h.last_ms,(unsigned long long)h.successes,(unsigned long long)h.failures);
@@ -87,6 +101,26 @@ inline void show_health(obs_property_t*label,const Status&s){
     }
     obs_property_set_description(label,message.c_str());
     obs_property_text_set_info_type(label,type);
+}
+// Read-only snapshot for optional consumers such as Aftermarket. Never query
+// a backend or allocate GPU resources from a diagnostics request.
+template<class Filter>
+void register_snapshot(obs_source_t*source,Filter*f){
+    if(auto*handler=obs_source_get_proc_handler(source))
+        proc_handler_add(handler,"void sight_inference_status_v1(out string phase, out string backend, out string health, out string error, out int successes, out int failures, out float last_ms)",
+            [](void*data,calldata_t*out){
+                auto*f=static_cast<Filter*>(data);Status s;
+                {std::lock_guard lock(f->input_mutex);s=f->backend_status;}
+                using P=Status::Phase;using H=InferenceHealth::State;
+                const auto now=InferenceHealth::Clock::now();
+                const char*phase=s.phase==P::Off?"off":s.phase==P::Unselected?"unselected":s.phase==P::Loading?"loading":s.phase==P::Loaded?"loaded":"failed";
+                const auto h=s.health.state(now);const auto work=s.health.work_state(now);
+                const char*health=s.phase!=P::Loaded?"unavailable":work==InferenceHealth::WorkState::Slow?"slow":work==InferenceHealth::WorkState::Running?"running":h==H::Waiting?"waiting":h==H::Recent?"recent":h==H::Quiet?"quiet":"error";
+                calldata_set_string(out,"phase",phase);calldata_set_string(out,"backend",s.backend.c_str());
+                calldata_set_string(out,"health",health);calldata_set_string(out,"error",s.error.c_str());
+                calldata_set_int(out,"successes",s.health.successes);calldata_set_int(out,"failures",s.health.failures);
+                calldata_set_float(out,"last_ms",s.health.last_ms);
+            },f);
 }
 template<class Filter>
 bool refresh(obs_properties_t*props,obs_property_t*,void*data){

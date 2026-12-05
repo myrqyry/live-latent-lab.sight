@@ -549,6 +549,11 @@ void worker_main(TrackingFilter *f) {
         int64_t now=std::chrono::duration_cast<std::chrono::milliseconds>(
             before.time_since_epoch()).count();
         next_timestamp=std::max(now,next_timestamp+1);
+        {
+            std::lock_guard lock(f->input_mutex);
+            if(generation!=f->generation||!f->model_ready)continue;
+            f->backend_status.health.begin(Clock::now());
+        }
 #ifdef SIGHT_HAVE_RTMW
         if(kind==sight::TrackingKind::WholeBody) {
             sight::TrackingData result;
@@ -851,6 +856,7 @@ void* create_common(obs_data_t *settings, obs_source_t *source,Mode selected) {
     auto *f=new TrackingFilter;
     const bool holistic=selected==Mode::Holistic,objects=selected==Mode::Object;
     f->context=source;f->holistic=holistic;f->objects=objects;
+    sight_backend::register_snapshot(source,f);
     f->mode=selected;
     f->requested_options=native_options(settings,f->mode);
     if(objects)f->object_score=int(std::clamp<int64_t>(

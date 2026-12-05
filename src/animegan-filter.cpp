@@ -218,6 +218,11 @@ void worker_main(AnimeGanFilter *f)
 #ifdef SIGHT_WITH_CUDA_TEXTURE
         if(gpu_mode){
             const auto begin=sight_backend::InferenceHealth::Clock::now();
+            if(!do_prepare){
+                std::lock_guard lock(f->input_mutex);
+                if(generation==f->model_generation&&f->model_ready)
+                    f->backend_status.health.begin(begin);
+            }
             bool success=false;std::string failure;
             try{
                 if(!gpu)throw std::runtime_error("CUDA model unavailable");
@@ -280,6 +285,11 @@ void worker_main(AnimeGanFilter *f)
         }
         resize_pixels(f, result, rgb.size());
         const auto inference_start=sight_backend::InferenceHealth::Clock::now();
+        {
+            std::lock_guard lock(f->input_mutex);
+            if(generation!=f->model_generation||!f->model_ready)continue;
+            f->backend_status.health.begin(inference_start);
+        }
         const bool succeeded=processor->process(rgb.data(),infer_w,infer_h,result.data(),infer_w,infer_h);
         f->tensor_growths = static_cast<int64_t>(processor->input_buffer_growths());
         const double inference_ms=std::chrono::duration<double,std::milli>(
@@ -361,6 +371,7 @@ void *create(obs_data_t *settings, obs_source_t *context)
 {
     auto *f = new AnimeGanFilter;
     f->context = context;
+    sight_backend::register_snapshot(context,f);
     proc_handler_add(obs_source_get_proc_handler(context),
         "void sight_sketch_capture_stats_v1(out int captures, out int completed, out int skipped)",
         capture_stats_proc, f);

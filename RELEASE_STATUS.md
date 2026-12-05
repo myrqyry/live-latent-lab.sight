@@ -527,3 +527,35 @@ acceptance or redistribution approval. Public CUDA device paths remain
 unchanged. The newer CUDA warp sidecar and shared resident input,
 RF-DETR, diagnostics and shared GPU resource-lifetime work require
 separate integration. No installation, model downloads or binary release.
+
+### Compact matte and inference diagnostics (2026-12-05)
+
+The public Cutout worker already recycled frame, mask, raw and compact
+vectors with allocation counters. Kept that architecture and ported
+only worker-owned compact matte coordinate caching. The red/green
+flow test adds 33 exact reference cases and axis reuse; real isolated
+Longpipe XS rendering retained shared matte and motion restoration
+(flow runs=2). No change to CUDA-bound tensor paths.
+
+Portrait Sketch, Depth, Cutout and Unified Tracking now provide
+sight_inference_status_v1, a read-only OBS procedure with phase,
+backend, health, error, successes, failures and last_ms. It copies
+the existing mutex-protected worker status, without querying device
+resources or launching inference. The health observation distinguishes
+waiting, recent, quiet, error, running and slow; slow denotes work
+outstanding for at least five seconds, not proven failure. Generation
+changes reset counters and reject stale work; depth geometry changes
+also reset health. GPU Sketch preparation is not counted as inference.
+CUDA texture execution is instrumented but not qualified in this build.
+
+Verification: new health unit cases failed to compile before the
+implementation and passed afterward. Actual Unified Tracking inference
+and off transition exercised the procedure. Separate backend status
+smoke verified unselected, failed, loaded/waiting, and off states,
+including procedure availability on Sketch and Cutout. Sketch, Cutout
+and depth resize smoke passed. The first six-case selection lacked a
+built backend-status executable; rebuilding and extending that test
+passed. The final required Linux selection passed 57/57 and all five
+CI contract tests passed. Expanded full suite, native hosted matrix,
+CUDA texture runtime and external Aftermarket consumption remain
+unverified in this port. No model assets, installation or publication.

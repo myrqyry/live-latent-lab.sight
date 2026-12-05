@@ -169,7 +169,7 @@ bool observe_geometry(DepthFilter*f,uint32_t w,uint32_t h){
     std::unique_lock lock(f->input_mutex,std::try_to_lock);
     if(!lock)return false;
     f->source_geometry.observe(w,h);
-    if(f->model_ready&&!f->load_requested){++f->model_generation;f->wants_frame=true;}
+    if(f->model_ready&&!f->load_requested){f->backend_status.health={};++f->model_generation;f->wants_frame=true;}
     f->frame_pending=false;f->input_rgba.clear();f->next_capture=0;f->last_successful_ms=0;
     f->reset_output_texture=true;f->announced_expired_depth=false;
     lock.unlock();
@@ -259,6 +259,11 @@ void worker_main(DepthFilter *f)
 
         resize_pixels(f,mask,size_t(w)*h);
         const auto inference_start = Clock::now();
+        {
+            std::lock_guard lock(f->input_mutex);
+            if(generation!=f->model_generation||!f->model_ready)continue;
+            f->backend_status.health.begin(inference_start);
+        }
         const bool succeeded = processor.estimate(rgb.data(), w, h, mask);
         const double inference_ms = std::chrono::duration<double, std::milli>(
             Clock::now() - inference_start).count();
@@ -379,6 +384,7 @@ void *create(obs_data_t *settings, obs_source_t *context)
 {
     auto *f = new DepthFilter;
     f->context = context;
+    sight_backend::register_snapshot(context,f);
     f->edge = valid_edge(obs_data_get_int(settings, INFERENCE_EDGE));
     f->cadence = valid_cadence(obs_data_get_int(settings, INFERENCE_CADENCE));
     f->temporal_blend = valid_blend(obs_data_get_int(settings, TEMPORAL_BLEND));
