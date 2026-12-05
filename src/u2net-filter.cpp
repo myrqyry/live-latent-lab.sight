@@ -23,6 +23,7 @@
 
 #include "core/segmentation_processor.hpp"
 #include "core/compact-matte.hpp"
+#include "core/capture-target.hpp"
 #include "core/subject_matte_history.hpp"
 #include "core/sight_matte_v1.h"
 #include "core/sight_motion_v1.h"
@@ -108,6 +109,8 @@ struct U2NetFilter {
     // Avoid copying pixels off the GPU 60 times/sec for ~4fps CPU inference.
     std::atomic<bool> wants_frame{false};
 
+    sight::CaptureTarget capture_target;
+    uint32_t capture_source_width=0,capture_source_height=0;
     std::mutex output_mutex;
     std::vector<uint8_t> output_mask, raw_mask, shared_mask;
     uint32_t shared_width=0,shared_height=0;
@@ -169,6 +172,27 @@ bool try_copy_matte(U2NetFilter*f,bool want_raw,uint32_t&w,uint32_t&h,uint64_t&g
     f->new_output=false;return true;
 }
 
+bool observe_matte_target(U2NetFilter*f,obs_source_t*target,uint32_t w,uint32_t h){
+    if(!target||!w||!h)return false;
+    if(f->capture_target.matches(target)&&f->capture_source_width==w&&f->capture_source_height==h)return true;
+    std::unique_lock input(f->input_mutex,std::try_to_lock);
+    if(!input)return false;
+    std::unique_lock output(f->output_mutex,std::try_to_lock);
+    if(!output)return false;
+    const bool had_target=f->capture_target.bound();
+    if(!f->capture_target.bind(target))return false;
+    f->capture_source_width=w;f->capture_source_height=h;
+    if(!had_target)return true;
+    if(f->model_ready&&!f->load_requested){
+        f->backend_status.health={};++f->model_generation;f->wants_frame=true;
+    }
+    f->frame_pending=false;f->input_rgba.clear();f->new_output=false;
+    f->output_mask.clear();f->raw_mask.clear();f->shared_mask.clear();
+    f->output_sequence=0;f->shared_width=f->shared_height=0;f->output_motion={};
+    f->reset_output_texture=true;f->reset_history=true;
+    return true;
+}
+
 void worker_main(U2NetFilter *f)
 {
     lll::SegmentationProcessor processor;
@@ -180,6 +204,7 @@ void worker_main(U2NetFilter *f)
     uint32_t measured_frames = 0;
     bool announced_history = false;
     Clock::time_point previous_result{};
+    uint64_t previous_generation=0;
     std::vector<uint8_t> frame,rgb,mask,raw,compact;
     sight::CompactMatteSampler compact_sampler;
     for (;;) {
@@ -284,6 +309,10 @@ void worker_main(U2NetFilter *f)
             continue;
         }
 
+        if(previous_generation!=generation){
+            history.reset();flow.reset();motion.reset();previous_result={};
+            previous_generation=generation;
+        }
         if (f->reset_history.exchange(false)){
             history.reset();flow.reset();
         }
@@ -371,8 +400,12 @@ void read_matte(void *data, calldata_t *params)
         return;
     out->sequence = 0;
     // Never wait for a producer upload or a model change.
+    auto* target=obs_filter_get_target(f->context);
+    if(!target||!obs_filter_get_parent(f->context))return;
+    const auto sw=obs_source_get_base_width(target),sh=obs_source_get_base_height(target);
     std::unique_lock lock(f->output_mutex, std::try_to_lock);
-    if (!lock || !f->model_ready || !obs_source_enabled(f->context) ||
+    if (!lock || !f->capture_target.matches(target) || !sw || !sh ||
+        sw!=f->output_source_width || sh!=f->output_source_height || !f->model_ready || !obs_source_enabled(f->context) ||
         !f->output_sequence || f->output_generation!=f->model_generation || f->output_mask.empty() ||
         std::chrono::steady_clock::now() - f->output_time > std::chrono::milliseconds(max_age))
         return;
@@ -403,8 +436,12 @@ void read_motion(void *data, calldata_t *params)
     auto *out=static_cast<sight_motion_v1 *>(buffer);
     if (out->abi_version!=SIGHT_MOTION_ABI_V1 || out->struct_size!=sizeof(*out)) return;
     out->sequence=0; out->energy=0.f;
+    auto* target=obs_filter_get_target(f->context);
+    if(!target||!obs_filter_get_parent(f->context))return;
+    const auto sw=obs_source_get_base_width(target),sh=obs_source_get_base_height(target);
     std::unique_lock lock(f->output_mutex,std::try_to_lock);
-    if (!lock || !f->model_ready || !obs_source_enabled(f->context) ||
+    if (!lock || !f->capture_target.matches(target) || !sw || !sh ||
+        sw!=f->output_source_width || sh!=f->output_source_height || !f->model_ready || !obs_source_enabled(f->context) ||
         !f->output_sequence || f->output_generation!=f->model_generation || !f->output_motion.valid ||
         std::chrono::steady_clock::now()-f->output_time>std::chrono::milliseconds(max_age))
         return;
@@ -711,6 +748,9 @@ void render(void *data, gs_effect_t *)
     if (!width || !height) {
         obs_source_skip_video_filter(f->context);
         return;
+    }
+    if(!observe_matte_target(f,target,width,height)){
+        obs_source_skip_video_filter(f->context);return;
     }
     if (f->reset_output_texture.exchange(false) && f->output_texture) {
         gs_texture_destroy(f->output_texture);

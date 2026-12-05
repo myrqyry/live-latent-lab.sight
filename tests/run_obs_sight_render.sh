@@ -5,7 +5,8 @@ log="$(mktemp)"
 config=""
 if [[ -z "${SIGHT_SMOKE_MODULE_CONFIG_ROOT:-}" ]]; then
     config="$(mktemp -d)"
-    export SIGHT_SMOKE_MODULE_CONFIG_ROOT="$config"
+    mkdir -p "$config/plugin_config"
+    export SIGHT_SMOKE_MODULE_CONFIG_ROOT="$config/plugin_config"
 fi
 cleanup(){ rm -f "$log"; if [[ -n "$config" ]]; then rm -rf -- "$config"; fi; }
 trap cleanup EXIT

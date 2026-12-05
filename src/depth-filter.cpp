@@ -25,6 +25,7 @@
 #include "core/analysis_capture.hpp"
 #include "core/sight_depth_v1.h"
 #include "core/depth_texture.hpp"
+#include "core/capture-target.hpp"
 
 // Depth Anything v2: genuine ONNX depth inference, with independent
 // capture, CPU worker, and graphics texture ownership.
@@ -107,6 +108,7 @@ struct DepthFilter {
     std::atomic<uint64_t> last_successful_ms{0};
     // Graphics-thread state only, validated against the current source size.
     lll::DepthSourceGeometry source_geometry;
+    sight::CaptureTarget capture_target;
     bool announced_expired_depth = false;
     std::atomic<int> view_mode{0};
     std::atomic<int> fog_amount{40};
@@ -159,20 +161,26 @@ bool try_copy_depth(DepthFilter*f,uint32_t&w,uint32_t&h,uint64_t&generation){
     w=f->output_width;h=f->output_height;generation=f->output_generation;f->new_output=false;
     return true;
 }
-bool observe_geometry(DepthFilter*f,uint32_t w,uint32_t h){
-    if(!f->source_geometry.width||!f->source_geometry.height){
-        f->source_geometry.observe(w,h);return true;
-    }
-    if(f->source_geometry.width==w&&f->source_geometry.height==h)return true;
-    // Defer resize rather than wait for worker/control ownership. Until
-    // accepted, render passthrough and the ABI rejects mismatched geometry.
-    std::unique_lock lock(f->input_mutex,std::try_to_lock);
-    if(!lock)return false;
+bool observe_geometry(DepthFilter*f,obs_source_t* target,uint32_t w,uint32_t h){
+    if(!target||!w||!h)return false;
+    // Only the graphics thread changes the binding. Readers inspect it
+    // under output_mutex. The unchanged path never waits on worker locks.
+    if(f->capture_target.matches(target)&&f->source_geometry.width==w&&f->source_geometry.height==h)return true;
+    std::unique_lock input(f->input_mutex,std::try_to_lock);
+    if(!input)return false;
+    std::unique_lock output(f->output_mutex,std::try_to_lock);
+    if(!output)return false;
+    const bool had_target=f->capture_target.bound();
+    if(!f->capture_target.bind(target))return false;
     f->source_geometry.observe(w,h);
-    if(f->model_ready&&!f->load_requested){f->backend_status.health={};++f->model_generation;f->wants_frame=true;}
+    if(!had_target)return true;
+    if(f->model_ready&&!f->load_requested){
+        f->backend_status.health={};++f->model_generation;f->wants_frame=true;
+    }
     f->frame_pending=false;f->input_rgba.clear();f->next_capture=0;f->last_successful_ms=0;
+    f->output_sequence=0;f->output_mask.clear();f->new_output=false;
     f->reset_output_texture=true;f->announced_expired_depth=false;
-    lock.unlock();
+    output.unlock();input.unlock();
     blog(LOG_INFO,"[Sight/Depth] Source geometry changed to %ux%u; depth invalidated",w,h);
     return true;
 }
@@ -360,7 +368,7 @@ void read_depth(void* data,calldata_t* params)
     std::unique_lock input(f->input_mutex,std::try_to_lock);
     if(!input||!f->model_ready||f->load_requested)return;
     std::unique_lock output(f->output_mutex,std::try_to_lock);
-    if(!output||!f->output_sequence||f->output_generation!=f->model_generation||
+    if(!output||!f->capture_target.matches(target)||!f->output_sequence||f->output_generation!=f->model_generation||
        !sw||!sh||sw!=f->output_source_width||sh!=f->output_source_height||
        !f->output_width||!f->output_height||f->output_width>SIGHT_DEPTH_MAX_EDGE||
        f->output_height>SIGHT_DEPTH_MAX_EDGE||
@@ -623,7 +631,7 @@ void render(void *data, gs_effect_t *)
     // A new camera/source size invalidates the spatial correspondence of
     // every old depth pixel. Cancel stale queued/in-flight inference and
     // demand a fresh capture; do not restart a model still loading.
-    if(!observe_geometry(f,width,height)){
+    if(!observe_geometry(f,target,width,height)){
         obs_source_skip_video_filter(f->context);return;
     }
     if (f->reset_output_texture.exchange(false)) {

@@ -961,6 +961,30 @@ int main(int argc, char **argv)
             obs_source_filter_add(source,filter);
             recovered=wait([&](){return read(1500)&&same();});
         }
+        if(recovered&&std::getenv("SIGHT_SMOKE_TARGET_REBIND")){
+            auto* cfg=obs_source_get_settings(source);
+            auto* other=obs_source_create_private(obs_source_get_id(source),"equal-size replacement",cfg);
+            obs_data_release(cfg);
+            if(!other)return 1;
+            obs_source_filter_remove(source,filter);
+            const bool detached=!read(5000);
+            obs_source_filter_add(other,filter);
+            const bool equal=obs_source_get_base_width(other)==W&&obs_source_get_base_height(other)==H;
+            const bool rejected=!read(5000);
+            bool fresh=false;
+            for(int i=0;i<100&&!fresh;++i){
+                if(!render_image(other,current))break;
+                fresh=read(1500);
+                if(!fresh)std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            }
+            obs_source_filter_remove(other,filter);
+            obs_source_filter_add(source,filter);
+            const bool return_rejected=!read(5000);
+            const bool restored=wait([&](){return read(1500)&&same();});
+            obs_source_release(other);
+            recovered=detached&&equal&&rejected&&fresh&&return_rejected&&restored;
+            std::cout<<"SIGHT_DEPTH_TARGET_REBIND detached="<<detached<<" equal="<<equal<<" rejected="<<rejected<<" fresh="<<fresh<<" return_rejected="<<return_rejected<<" restored="<<restored<<" PASS="<<recovered<<std::endl;
+        }
         bool triple_ok=true;
         if(recovered&&std::getenv("SIGHT_SMOKE_DEPTH_COMPOSE")){
             obs_module_t* mod=nullptr;
@@ -3084,6 +3108,33 @@ int main(int argc, char **argv)
                 const size_t n=size_t(snap->width)*snap->height;
                 auto [lo,hi]=std::minmax_element(snap->pixels,snap->pixels+n);
                 ok=*hi>*lo+20;
+            }
+            if(ok&&std::getenv("SIGHT_SMOKE_TARGET_REBIND")){
+                auto* cfg=obs_source_get_settings(source);
+                auto* other=obs_source_create_private(obs_source_get_id(source),"equal-size replacement",cfg);
+                obs_data_release(cfg);
+                if(!other)return 1;
+                obs_source_filter_remove(source,filter);
+                const bool detached=!read(0);
+                obs_source_filter_add(other,filter);
+                const bool equal=obs_source_get_base_width(other)==W&&obs_source_get_base_height(other)==H;
+                const bool rejected=!read(0);
+                auto recover=[&](obs_source_t* s){
+                    for(int i=0;i<100;++i){
+                        if(!render_image(s,current))return false;
+                        if(read(0))return true;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(35));
+                    }
+                    return false;
+                };
+                const bool fresh=recover(other);
+                obs_source_filter_remove(other,filter);
+                obs_source_filter_add(source,filter);
+                const bool return_rejected=!read(0);
+                const bool restored=recover(source);
+                obs_source_release(other);
+                ok=detached&&equal&&rejected&&fresh&&return_rejected&&restored;
+                std::cout<<"SIGHT_MATTE_TARGET_REBIND detached="<<detached<<" equal="<<equal<<" rejected="<<rejected<<" fresh="<<fresh<<" return_rejected="<<return_rejected<<" restored="<<restored<<" PASS="<<ok<<std::endl;
             }
             if(ok&&std::getenv("SIGHT_SMOKE_CUTOUT_SNAPSHOT")){
                 FILE* output=std::fopen(std::getenv("SIGHT_SMOKE_CUTOUT_SNAPSHOT"),"wb");

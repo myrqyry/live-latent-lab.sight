@@ -590,3 +590,35 @@ router OBS tests passed. Required Linux tests 57/57, CI contracts 5/5.
 Actual GPU driver crash, simultaneous Sound initialization, hosted
 native matrix and external recovery-client consumption remain
 unqualified. No installation or public synchronization in this pass.
+
+### Shared CPU snapshot source identity (2026-12-05)
+
+Adapted the development source-lifetime protection to the public
+Depth and Cutout workers without importing the newer staged-capture,
+content-revision or GPU texture ABI stack. A producer retains a libobs
+weak reference to its capture target; shared CPU depth, matte and
+motion reads check the current target identity, source dimensions,
+generation and existing freshness rules. Equal-size replacement is
+not treated as an unchanged input. The graphics thread defers a
+binding change if either handoff mutex is busy. Accepted changes
+invalidate previous results, rearm capture, reset generation-scoped
+health and prevent temporal history from crossing sources. The
+existing snapshot structures and procedure signatures are unchanged.
+
+The real libobs handoff tests exercised equal-size replacement,
+contention on both mutexes, invalidation and generation advancement.
+All 12 configured Depth/Cutout/subject-treatment render regressions
+passed. Explicit real Depth and Longpipe XS OBS snapshot tests
+detached, rebound to a separate equal-size source, rejected the
+previous snapshot before rendering, produced fresh output and then
+repeated the protection on returning to the original source. Depth
+also passed its ABI, freshness, disabled-source and known-sequence
+checks. The previous smoke isolation change initially caused 11
+model-picker fixture failures; corrected the isolated config root
+to preserve the expected plugin_config layout and reran all 12.
+Required Linux selection 57/57; CI contracts 5/5.
+
+This is CPU snapshot lifetime protection, not the new GPU lease ABI,
+content-revision sharing or a cross-plugin consumer qualification.
+Those require separate integration. No installation, push or model
+assets added.
