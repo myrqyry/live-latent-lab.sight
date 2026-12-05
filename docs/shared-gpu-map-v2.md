@@ -1,0 +1,64 @@
+# Shared GPU analysis maps
+
+Sight exposes optional source-local texture provider procedures for
+Depth Camera and Subject Cutout. Existing CPU snapshot ABIs remain
+unchanged. Headers in src/core define the C layouts:
+
+- sight_depth_gpu_v1.h and sight_matte_gpu_v1.h: exclusive v1 leases.
+- sight_gpu_map_v2.h: bounded multi-reader v2 leases (eight readers).
+
+Discover through sight_depth_gpu_provider_v1/v2 or
+sight_matte_gpu_provider_v1/v2, passing a zero-initialized provider
+structure with its ABI version and size set. Hold a strong reference
+to the producer source and OBS graphics ownership for acquisition,
+sampling and release. The texture is immutable producer-owned R8.
+Never modify, destroy, retain it past release, or use its handle
+outside the current graphics scope. v1 requires exactly one release
+per successful acquire. v2 requires the returned nonzero token;
+duplicate, zero and unknown releases cannot unpin another reader.
+v1 and v2 cannot coexist on one producer.
+
+## Eligibility and scheduling
+
+Depth must be in original-source/share-depth mode; Cutout must use
+the loaded U2Net family in original-source/share-matte mode. The
+producer must directly target its parent, have matching weak capture
+identity and source dimensions, and be enabled with valid current
+model generation. Downstream consumers must independently validate
+adjacency and any intervening transformations. Other modes/families
+and unavailable providers use the existing CPU snapshot path.
+No content-revision certification is implied.
+
+Acquire checks graphics ownership, ABI version, structure size and
+capture freshness (1–5000 ms). It posts demand and only borrows an
+already prepared texture; cold requests may fail. A video tick
+copies a bounded completed CPU snapshot under try-locks and uploads
+outside worker locks. Same-sequence requests do not upload again.
+No uploads or destruction while pinned. Idle demand expires after
+two seconds, releasing texture and upload scratch on a subsequent
+tick. Capture identity, inference failure and generation invalidation
+prevent new leases of invalid results. A valid acquired lease remains
+immutable until release. The map is separate from visual output,
+not a zero-copy inference or GPU tensor pipeline.
+
+The sight_depth_gpu_stats_v1 and sight_matte_gpu_stats_v1 procedures
+return uploads, leases, active and bytes. Bytes are nominal texture
+payload, not total driver VRAM.
+
+## Qualification
+
+The optional model-backed tests sight_depth_gpu_map_real_obs and
+sight_matte_gpu_map_real_obs run when the corresponding local model
+is configured in the Linux render smoke build. Actual Depth Anything
+and U2Net inference plus libobs software OpenGL demonstrated cold
+no-upload, invalid age/ABI/no-context refusal, eight simultaneous
+views, ninth refusal, v1/v2 exclusion, duplicate-release isolation,
+disable rejection, byte-exact R8 readback against the CPU snapshot
+of the same sequence, unchanged pixels while pinned, no additional
+uploads during acquisition, zero active leases and idle reclamation.
+
+This qualifies the public producer and independent test readers,
+not hardware OpenGL, native CUDA inference, a real downstream
+HyperShader pairing, arbitrary filter chains, or frame-time gains.
+The private development line has separate native evidence; that
+evidence is not a substitute for testing this public integration.

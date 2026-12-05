@@ -238,6 +238,109 @@ obs_source_info pattern_info = {
     .get_height=source_h,
     .video_render=pattern_render,
 };
+// Exercise the public source-local ABI with actual texture readback.
+#include "../src/core/sight_gpu_map_v2.h"
+#include "../src/core/sight_depth_gpu_v1.h"
+#include "../src/core/sight_matte_gpu_v1.h"
+bool render_image(obs_source_t *source, std::vector<uint8_t> &frame);
+template<class Provider,class View,class Snapshot>
+bool gpu_map_probe(obs_source_t* source,obs_source_t* filter,const char* proc1,const char* proc2,
+                   const char* stats,const char* cpu,uint32_t abi){
+    auto* handler=obs_source_get_proc_handler(filter);
+    auto discover=[&](const char* proc,auto& provider){
+        calldata_t c;calldata_init(&c);calldata_set_ptr(&c,"provider",&provider);
+        const bool called=proc_handler_call(handler,proc,&c);calldata_free(&c);
+        return called&&provider.context&&provider.acquire&&provider.release;
+    };
+    auto stat=[&](const char* key){
+        calldata_t c;calldata_init(&c);const bool called=proc_handler_call(handler,stats,&c);
+        const auto value=called?calldata_int(&c,key):-1;calldata_free(&c);return value;
+    };
+    Provider v1{abi,sizeof(Provider)};
+    sight_gpu_map_provider_v2 v2{SIGHT_GPU_MAP_ABI_V2,sizeof(v2)};
+    if(!discover(proc1,v1)||!discover(proc2,v2)){std::cerr<<"FAIL: GPU map provider unavailable\n";return false;}
+    auto make_view=[](){return sight_gpu_map_view_v2{SIGHT_GPU_MAP_ABI_V2,sizeof(sight_gpu_map_view_v2)};};
+    auto cold=make_view();
+    const bool no_context=!v2.acquire(v2.context,5000,&cold);
+    obs_enter_graphics();
+    const bool cold_ok=no_context&&!v2.acquire(v2.context,5000,&cold)&&stat("uploads")==0&&stat("bytes")==0;
+    auto bad=make_view();bad.abi_version=99;
+    const bool invalid=!v2.acquire(v2.context,5000,&bad)&&!v2.acquire(v2.context,0,&cold)&&!v2.acquire(v2.context,5001,&cold);
+    obs_leave_graphics();
+    obs_source_inc_showing(source);obs_set_output_source(0,source);
+    bool ready=false,capacity=false,duplicates=false,exclusive=false,pixels=false,no_upload=false,zero=false;
+    std::vector<uint8_t> frame;
+    auto snapshot=std::make_unique<Snapshot>();
+    for(int attempt=0;attempt<120&&!ready;++attempt){
+        render_image(source,frame);
+        obs_enter_graphics();
+        auto first=make_view();
+        if(v2.acquire(v2.context,5000,&first)){
+            snapshot->abi_version=abi;snapshot->struct_size=sizeof(Snapshot);
+            calldata_t c;calldata_init(&c);calldata_set_ptr(&c,"snapshot",snapshot.get());
+            calldata_set_int(&c,"max_age_ms",5000);calldata_set_int(&c,"known_sequence",0);
+            const bool match=proc_handler_call(handler,cpu,&c)&&calldata_bool(&c,"available")&&
+                snapshot->sequence==first.sequence&&snapshot->width==first.width&&snapshot->height==first.height;
+            calldata_free(&c);
+            if(match){
+                ready=true;
+                auto* tex=static_cast<gs_texture_t*>(first.texture);
+                auto* stage=gs_stagesurface_create(first.width,first.height,GS_R8);
+                auto read=[&](std::vector<uint8_t>& dest){
+                    if(!stage)return false;
+                    gs_stage_texture(stage,tex);uint8_t* data=nullptr;uint32_t pitch=0;
+                    if(!gs_stagesurface_map(stage,&data,&pitch))return false;
+                    bool ok=pitch>=first.width;
+                    if(ok){dest.resize(size_t(first.width)*first.height);
+                        for(unsigned y=0;y<first.height;++y)
+                            std::memcpy(dest.data()+size_t(y)*first.width,data+size_t(y)*pitch,first.width);}
+                    gs_stagesurface_unmap(stage);return ok;
+                };
+                std::vector<uint8_t> before,after;
+                bool same=read(before);
+                const auto uploads=stat("uploads");
+                std::array<sight_gpu_map_view_v2,SIGHT_GPU_MAP_MAX_READERS-1> readers{};
+                for(auto& r:readers){
+                    r=make_view();same=v2.acquire(v2.context,5000,&r)&&r.sequence==first.sequence&&r.texture==first.texture&&r.token&&same;
+                }
+                auto ninth=make_view();View legacy{abi,sizeof(View)};
+                capacity=same&&!v2.acquire(v2.context,5000,&ninth)&&stat("active")==SIGHT_GPU_MAP_MAX_READERS;
+                exclusive=!v1.acquire(v1.context,5000,&legacy);
+                v2.release(v2.context,first.token);v2.release(v2.context,first.token);v2.release(v2.context,0);
+                duplicates=stat("active")==SIGHT_GPU_MAP_MAX_READERS-1;
+                obs_source_set_enabled(filter,false);
+                auto disabled_view=make_view();
+                const bool disabled=!v2.acquire(v2.context,5000,&disabled_view);
+                obs_source_set_enabled(filter,true);
+                pixels=disabled&&read(after)&&before==after&&before.size()==size_t(first.width)*first.height&&
+                    std::equal(before.begin(),before.end(),snapshot->pixels);
+                no_upload=uploads==stat("uploads");
+                for(auto& r:readers)if(r.token)v2.release(v2.context,r.token);
+                zero=stat("active")==0;
+                if(v1.acquire(v1.context,5000,&legacy)){
+                    auto blocked=make_view();View nested{abi,sizeof(View)};
+                    exclusive=exclusive&&!v2.acquire(v2.context,5000,&blocked)&&!v1.acquire(v1.context,5000,&nested);
+                    v1.release(v1.context);
+                }else exclusive=false;
+                if(stage)gs_stagesurface_destroy(stage);
+            }else v2.release(v2.context,first.token);
+        }
+        obs_leave_graphics();
+        if(!ready)std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    // Keep ticking without requests until producer reclaims its separate map.
+    bool idle=false;
+    for(int i=0;i<100&&!idle;++i){
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        idle=stat("bytes")==0&&stat("active")==0;
+    }
+    obs_set_output_source(0,nullptr);obs_source_dec_showing(source);
+    const bool ok=cold_ok&&invalid&&ready&&capacity&&duplicates&&exclusive&&pixels&&no_upload&&zero&&idle;
+    std::cout<<"SIGHT_GPU_MAP cold="<<cold_ok<<" invalid="<<invalid<<" ready="<<ready<<" capacity="<<capacity
+             <<" duplicate="<<duplicates<<" exclusive="<<exclusive<<" pixels="<<pixels<<" no_upload="<<no_upload
+             <<" zero="<<zero<<" idle="<<idle<<" PASS="<<ok<<std::endl;
+    return ok;
+}
 bool render_image(obs_source_t *source, std::vector<uint8_t> &frame)
 {
     bool success = false;
@@ -985,6 +1088,9 @@ int main(int argc, char **argv)
             recovered=detached&&equal&&rejected&&fresh&&return_rejected&&restored;
             std::cout<<"SIGHT_DEPTH_TARGET_REBIND detached="<<detached<<" equal="<<equal<<" rejected="<<rejected<<" fresh="<<fresh<<" return_rejected="<<return_rejected<<" restored="<<restored<<" PASS="<<recovered<<std::endl;
         }
+        if(recovered&&std::getenv("SIGHT_SMOKE_GPU_MAP"))
+            recovered=gpu_map_probe<sight_depth_gpu_provider_v1,sight_depth_gpu_view_v1,sight_depth_v1>(
+                source,filter,SIGHT_DEPTH_GPU_PROC_V1,SIGHT_DEPTH_GPU_PROC_V2,"sight_depth_gpu_stats_v1","sight_depth_read_v1",SIGHT_DEPTH_GPU_ABI_V1);
         bool triple_ok=true;
         if(recovered&&std::getenv("SIGHT_SMOKE_DEPTH_COMPOSE")){
             obs_module_t* mod=nullptr;
@@ -1198,6 +1304,22 @@ int main(int argc, char **argv)
         obs_source_filter_remove(source,filter);obs_source_release(filter);obs_source_release(source);
         smoke_drain_ui();obs_shutdown();
         return !(ready&&range&&metadata&&known&&abi&&disabled&&expired&&recovered&&triple_ok);
+    }
+    if(std::strcmp(selected_filter,"lll.sight.u2net_filter")==0&&std::getenv("SIGHT_SMOKE_GPU_MAP")){
+        auto* cfg=obs_data_create();obs_data_set_int(cfg,"matte_view",4);obs_source_update(filter,cfg);obs_data_release(cfg);
+        obs_source_filter_add(source,filter);
+        bool ready=false;
+        for(int i=0;i<100&&!ready;++i){
+            if(!render_image(source,current))break;
+            sight_matte_v1 snap{};snap.abi_version=SIGHT_MATTE_ABI_V1;snap.struct_size=sizeof(snap);
+            calldata_t c;calldata_init(&c);calldata_set_ptr(&c,"snapshot",&snap);calldata_set_int(&c,"max_age_ms",5000);
+            ready=proc_handler_call(obs_source_get_proc_handler(filter),"sight_matte_read_v1",&c)&&calldata_bool(&c,"available");calldata_free(&c);
+            if(!ready)std::this_thread::sleep_for(std::chrono::milliseconds(35));
+        }
+        const bool pass=ready&&gpu_map_probe<sight_matte_gpu_provider_v1,sight_matte_gpu_view_v1,sight_matte_v1>(
+            source,filter,SIGHT_MATTE_GPU_PROC_V1,SIGHT_MATTE_GPU_PROC_V2,"sight_matte_gpu_stats_v1","sight_matte_read_v1",SIGHT_MATTE_GPU_ABI_V1);
+        obs_source_filter_remove(source,filter);obs_source_release(filter);obs_source_release(source);
+        smoke_drain_ui();obs_shutdown();return !pass;
     }
     if (std::strcmp(selected_filter,"lll.sight.u2net_filter")==0 &&
         std::getenv("SIGHT_SMOKE_COMPOSED_EFFECT")) {

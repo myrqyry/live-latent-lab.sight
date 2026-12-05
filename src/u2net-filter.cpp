@@ -24,6 +24,8 @@
 #include "core/segmentation_processor.hpp"
 #include "core/compact-matte.hpp"
 #include "core/capture-target.hpp"
+#include "core/shared_gpu_map.hpp"
+#include "core/sight_matte_gpu_v1.h"
 #include "core/subject_matte_history.hpp"
 #include "core/sight_matte_v1.h"
 #include "core/sight_motion_v1.h"
@@ -74,7 +76,7 @@ std::pair<uint32_t, uint32_t> capture_dimensions(uint32_t width, uint32_t height
 
 std::atomic<uint64_t> matte_sequence{0};
 
-struct U2NetFilter {
+struct U2NetFilter : lll::SharedGpuMap {
     obs_source_t *context = nullptr;
     std::mutex input_mutex;
     std::condition_variable frame_cv;
@@ -97,6 +99,7 @@ struct U2NetFilter {
     std::vector<uint8_t> upload_scratch;
     uint64_t output_generation=0,texture_generation=0;
     std::atomic<bool> model_ready{false};
+    std::atomic<bool> stateless_family{false};
     // OBS property writes can arrive off the graphics thread.
     std::atomic<int> treatment_mode{0};
     std::atomic<float> treatment_strength{0.7f};
@@ -188,7 +191,7 @@ bool observe_matte_target(U2NetFilter*f,obs_source_t*target,uint32_t w,uint32_t 
     }
     f->frame_pending=false;f->input_rgba.clear();f->new_output=false;
     f->output_mask.clear();f->raw_mask.clear();f->shared_mask.clear();
-    f->output_sequence=0;f->shared_width=f->shared_height=0;f->output_motion={};
+    f->output_sequence=0;f->shared_candidate=0;f->shared_prepared=0;f->shared_width=f->shared_height=0;f->output_motion={};
     f->reset_output_texture=true;f->reset_history=true;
     return true;
 }
@@ -261,6 +264,7 @@ void worker_main(U2NetFilter *f)
                 f->backend_status.detail=flow.status();
                 f->capture_edge=family==lll::SegModelType::U2Net?320:
                     family==lll::SegModelType::Longpipe&&loaded?std::max(512,processor.input_edge()):512;
+                f->stateless_family=loaded&&family==lll::SegModelType::U2Net;
                 f->model_ready = loaded;
                 f->wants_frame = loaded;
             }
@@ -304,6 +308,7 @@ void worker_main(U2NetFilter *f)
             std::lock_guard lock(f->input_mutex);
             if (f->model_ready && generation == f->model_generation) {
                 f->backend_status.health.record(false,inference_ms,Clock::now());
+                f->shared_candidate=0;f->shared_prepared=0;
                 frame.swap(f->input_rgba);f->wants_frame = true;
             }
             continue;
@@ -362,7 +367,7 @@ void worker_main(U2NetFilter *f)
             f->output_source_width = source_w;
             f->output_source_height = source_h;
             f->output_time = captured;
-            f->output_sequence = ++matte_sequence;
+            f->output_sequence = ++matte_sequence;f->shared_candidate=f->output_sequence;
             f->output_motion = motion_sample;
             f->new_output = true;
             f->backend_status.detail=flow.status();
@@ -453,6 +458,99 @@ void read_motion(void *data, calldata_t *params)
     calldata_set_bool(params,"available",true);
 }
 
+void release_shared_texture(U2NetFilter *f) { f->release_texture(); }
+
+// Graphics ownership is required. Capture identity is retained weakly,
+// so same-size reparenting cannot certify another source's analysis.
+bool shared_target_valid(U2NetFilter *f,obs_source_t *parent)
+{
+    return parent&&obs_filter_get_target(f->context)==parent&&
+        f->capture_target.matches(parent)&&
+        f->matte_view==4&&f->stateless_family.load()&&obs_source_enabled(f->context)&&!obs_source_removed(f->context);
+}
+
+void prepare_matte_gpu(U2NetFilter *f)
+{
+    auto *parent=obs_filter_get_parent(f->context);
+    if(f->shared_pinned||!shared_target_valid(f,parent))return;
+    const auto sw=obs_source_get_base_width(parent),sh=obs_source_get_base_height(parent);
+    const uint64_t policy=0;
+    uint32_t w=0,h=0;uint64_t seq=0,gen=0,captured=0;
+    {
+        std::unique_lock in(f->input_mutex,std::try_to_lock);
+        if(!in||!f->model_ready||f->load_requested||f->stopping)return;
+        std::unique_lock out(f->output_mutex,std::try_to_lock);
+        if(!out||!f->shared_candidate.load()||!f->output_sequence||f->output_generation!=f->model_generation||
+           !sw||!sh||sw!=f->output_source_width||sh!=f->output_source_height||
+           !f->shared_width||!f->shared_height||f->shared_width>SIGHT_MATTE_MAX_EDGE||
+           f->shared_height>SIGHT_MATTE_MAX_EDGE||
+           !lll::depth_result_recent(uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()),uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(f->output_time.time_since_epoch()).count()),5000))return;
+        w=f->shared_width;h=f->shared_height;seq=f->output_sequence;
+        gen=f->output_generation;captured=uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(f->output_time.time_since_epoch()).count());
+        const auto& pixels=f->shared_mask.empty()?f->output_mask:f->shared_mask;
+        if(pixels.size()!=size_t(w)*h)return;
+        if(!f->shared_texture||f->shared_sequence!=seq)
+            f->shared_upload.assign(pixels.begin(),pixels.end());
+    }
+    if(!f->upload(w,h,seq))return;
+    if(gen!=f->model_generation.load()||!f->model_ready||
+       !shared_target_valid(f,parent)||obs_filter_get_parent(f->context)!=parent||
+       obs_source_get_base_width(parent)!=sw||obs_source_get_base_height(parent)!=sh){
+        f->shared_prepared=0;return;
+    }
+    f->shared_generation=gen;f->shared_capture_ms=captured;f->shared_policy=policy;
+    f->shared_source_width=sw;f->shared_source_height=sh;f->shared_prepared=seq;
+    if(f->shared_candidate.load()!=seq)f->shared_prepared=0;
+}
+
+void matte_gpu_tick(void *data,float)
+{
+    auto *f=static_cast<U2NetFilter*>(data);
+    auto wanted=[&](){
+        return f->matte_view==4&&f->stateless_family.load()&&obs_source_enabled(f->context)&&
+            lll::depth_result_recent(uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()),f->shared_requested_ms.load(),2000);
+    };
+    f->tick(wanted,[&]{prepare_matte_gpu(f);});
+}
+
+// The renderer only posts demand and borrows an already-prepared texture.
+// No worker mutex, allocations, pixel copying or GPU upload here.
+int acquire_matte_gpu(void *data,uint32_t age,sight_matte_gpu_view_v1 *view)
+{
+    auto *f=static_cast<U2NetFilter*>(data);
+    if(!gs_get_context()||!view||view->abi_version!=SIGHT_MATTE_GPU_ABI_V1||view->struct_size!=sizeof(*view))return 0;
+    view->texture=nullptr;view->sequence=0;
+    auto *parent=obs_filter_get_parent(f->context);
+    if(!shared_target_valid(f,parent)||!age||age>5000||f->shared_pinned)return 0;
+    const auto now=uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    f->request(now);
+    return f->acquire(now,age,f->model_generation.load(),0,
+                      obs_source_get_base_width(parent),obs_source_get_base_height(parent),
+                      f->model_ready.load(),*view)?1:0;
+}
+
+int acquire_matte_gpu_v2(void *data,uint32_t age,sight_gpu_map_view_v2 *view)
+{
+    auto *f=static_cast<U2NetFilter*>(data);
+    if(!gs_get_context()||!view||view->abi_version!=SIGHT_GPU_MAP_ABI_V2||view->struct_size!=sizeof(*view))return 0;
+    view->texture=nullptr;view->sequence=0;view->token=0;
+    auto *parent=obs_filter_get_parent(f->context);
+    if(!shared_target_valid(f,parent)||!age||age>5000||f->shared_exclusive)return 0;
+    const auto now=uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    f->request(now);
+    return f->acquire_shared(now,age,f->model_generation.load(),0,
+                      obs_source_get_base_width(parent),obs_source_get_base_height(parent),
+                      f->model_ready.load(),*view)?1:0;
+}
+
+void release_matte_gpu_v2(void *data,uint64_t token) { if(gs_get_context())static_cast<U2NetFilter*>(data)->release_shared(token); }
+
+void release_matte_gpu(void *data)
+{
+    auto *f=static_cast<U2NetFilter*>(data);
+    if(gs_get_context())f->release();
+}
+
 void buffer_stats(void* data,calldata_t*d){
     auto*f=static_cast<U2NetFilter*>(data);
     calldata_set_int(d,"captures",f->captures.load());calldata_set_int(d,"completed",f->completed.load());
@@ -489,6 +587,26 @@ void *create(obs_data_t *settings, obs_source_t *context)
         ++f->model_generation;
     }
     if (auto *procs = obs_source_get_proc_handler(context)) {
+        proc_handler_add(procs,SIGHT_MATTE_GPU_DECL_V2,[](void *data,calldata_t *args){
+            auto *p=static_cast<sight_gpu_map_provider_v2*>(calldata_ptr(args,"provider"));
+            if(p&&p->abi_version==SIGHT_GPU_MAP_ABI_V2&&p->struct_size==sizeof(*p)){
+                p->context=data;p->acquire=acquire_matte_gpu_v2;p->release=release_matte_gpu_v2;
+            }
+        },f);
+        proc_handler_add(procs,SIGHT_MATTE_GPU_DECL_V1,[](void *data,calldata_t *args){
+            auto *p=static_cast<sight_matte_gpu_provider_v1*>(calldata_ptr(args,"provider"));
+            if(p&&p->abi_version==SIGHT_MATTE_GPU_ABI_V1&&p->struct_size==sizeof(*p)){
+                p->context=data;p->acquire=acquire_matte_gpu;p->release=release_matte_gpu;
+            }
+        },f);
+        proc_handler_add(procs,"void sight_matte_gpu_stats_v1(out int uploads, out int leases, out int active, out int bytes)",
+            [](void *data,calldata_t *args){
+                auto *f=static_cast<U2NetFilter*>(data);
+                calldata_set_int(args,"uploads",f->shared_uploads.load());
+                calldata_set_int(args,"leases",f->shared_leases.load());
+                calldata_set_int(args,"active",f->shared_active.load());
+                calldata_set_int(args,"bytes",f->shared_bytes.load());
+            },f);
         proc_handler_add(procs,"void sight_cutout_buffer_stats_v1(out int captures, out int completed, out int growths, out int uploads, out int source_draws, out int reused_draws)",buffer_stats,f);
         proc_handler_add(procs,
             "void sight_matte_read_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out bool available)",
@@ -517,6 +635,7 @@ void destroy(void *data)
         f->worker.join();
 
     obs_enter_graphics();
+    release_shared_texture(f);
     if (f->output_texture)
         gs_texture_destroy(f->output_texture);
     if (f->full_resolution)
@@ -573,7 +692,7 @@ void update(void *data, obs_data_t *settings)
         f->new_output = false;
         f->output_mask.clear();
         f->shared_mask.clear();f->shared_width=f->shared_height=0;
-        f->output_sequence = 0;
+        f->output_sequence=0;f->shared_candidate=0;f->shared_prepared=0;
         f->output_motion = {};
         f->raw_mask.clear();
     }
@@ -920,5 +1039,6 @@ struct obs_source_info sight_u2net_filter_info = {
     .get_defaults = defaults,
     .get_properties = properties,
     .update = update,
+    .video_tick = matte_gpu_tick,
     .video_render = render,
 };

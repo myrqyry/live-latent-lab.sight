@@ -26,6 +26,8 @@
 #include "core/sight_depth_v1.h"
 #include "core/depth_texture.hpp"
 #include "core/capture-target.hpp"
+#include "core/shared_gpu_map.hpp"
+#include "core/sight_depth_gpu_v1.h"
 
 // Depth Anything v2: genuine ONNX depth inference, with independent
 // capture, CPU worker, and graphics texture ownership.
@@ -80,7 +82,7 @@ std::pair<uint32_t, uint32_t> capture_dimensions(
     return {aligned(width), aligned(height)};
 }
 
-struct DepthFilter {
+struct DepthFilter : lll::SharedGpuMap {
     obs_source_t *context = nullptr;
     std::mutex input_mutex;
     std::condition_variable frame_cv;
@@ -178,7 +180,7 @@ bool observe_geometry(DepthFilter*f,obs_source_t* target,uint32_t w,uint32_t h){
         f->backend_status.health={};++f->model_generation;f->wants_frame=true;
     }
     f->frame_pending=false;f->input_rgba.clear();f->next_capture=0;f->last_successful_ms=0;
-    f->output_sequence=0;f->output_mask.clear();f->new_output=false;
+    f->output_sequence=0;f->shared_candidate=0;f->shared_prepared=0;f->output_mask.clear();f->new_output=false;
     f->reset_output_texture=true;f->announced_expired_depth=false;
     output.unlock();input.unlock();
     blog(LOG_INFO,"[Sight/Depth] Source geometry changed to %ux%u; depth invalidated",w,h);
@@ -282,7 +284,7 @@ void worker_main(DepthFilter *f)
             if (f->model_ready && generation == f->model_generation) {
                 f->backend_status.health.record(false,inference_ms,Clock::now());
                 std::lock_guard out_lock(f->output_mutex);
-                f->output_sequence=0;
+                f->output_sequence=0;f->shared_candidate=0;f->shared_prepared=0;
                 frame.swap(f->input_rgba);f->wants_frame=true;
             }
             continue;
@@ -329,7 +331,7 @@ void worker_main(DepthFilter *f)
             f->output_height = h;
             f->output_source_width=sw;f->output_source_height=sh;
             f->output_capture_ms=capture_ms;f->output_generation=generation;
-            f->output_sequence=++depth_sequence;
+            f->output_sequence=++depth_sequence;f->shared_candidate=f->output_sequence;
             f->new_output = true;
             f->last_successful_ms = monotonic_milliseconds();
             f->backend_status.health.record(true,inference_ms,Clock::now());
@@ -381,6 +383,98 @@ void read_depth(void* data,calldata_t* params)
     calldata_set_bool(params,"available",true);
 }
 
+void release_shared_texture(DepthFilter *f) { f->release_texture(); }
+
+// Graphics ownership is required. Capture identity is retained weakly,
+// so same-size reparenting cannot certify another source's analysis.
+bool shared_target_valid(DepthFilter *f,obs_source_t *parent)
+{
+    return parent&&obs_filter_get_target(f->context)==parent&&
+        f->capture_target.matches(parent)&&
+        f->view_mode==2&&obs_source_enabled(f->context)&&!obs_source_removed(f->context);
+}
+
+void prepare_depth_gpu(DepthFilter *f)
+{
+    auto *parent=obs_filter_get_parent(f->context);
+    if(f->shared_pinned||!shared_target_valid(f,parent))return;
+    const auto sw=obs_source_get_base_width(parent),sh=obs_source_get_base_height(parent);
+    const uint64_t policy=0;
+    uint32_t w=0,h=0;uint64_t seq=0,gen=0,captured=0;
+    {
+        std::unique_lock in(f->input_mutex,std::try_to_lock);
+        if(!in||!f->model_ready||f->load_requested||f->stopping)return;
+        std::unique_lock out(f->output_mutex,std::try_to_lock);
+        if(!out||!f->output_sequence||f->output_generation!=f->model_generation||
+           !sw||!sh||sw!=f->output_source_width||sh!=f->output_source_height||
+           !f->output_width||!f->output_height||f->output_width>SIGHT_DEPTH_MAX_EDGE||
+           f->output_height>SIGHT_DEPTH_MAX_EDGE||
+           !lll::depth_result_recent(monotonic_milliseconds(),f->output_capture_ms,5000))return;
+        w=f->output_width;h=f->output_height;seq=f->output_sequence;
+        gen=f->output_generation;captured=f->output_capture_ms;
+        if(f->output_mask.size()!=size_t(w)*h)return;
+        if(!f->shared_texture||f->shared_sequence!=seq)
+            f->shared_upload.assign(f->output_mask.begin(),f->output_mask.end());
+    }
+    if(!f->upload(w,h,seq))return;
+    if(gen!=f->model_generation.load()||!f->model_ready||
+       !shared_target_valid(f,parent)||obs_filter_get_parent(f->context)!=parent||
+       obs_source_get_base_width(parent)!=sw||obs_source_get_base_height(parent)!=sh){
+        f->shared_prepared=0;return;
+    }
+    f->shared_generation=gen;f->shared_capture_ms=captured;f->shared_policy=policy;
+    f->shared_source_width=sw;f->shared_source_height=sh;f->shared_prepared=seq;
+    if(f->shared_candidate.load()!=seq)f->shared_prepared=0;
+}
+
+void depth_gpu_tick(void *data,float)
+{
+    auto *f=static_cast<DepthFilter*>(data);
+    auto wanted=[&](){
+        return f->view_mode==2&&obs_source_enabled(f->context)&&
+            lll::depth_result_recent(monotonic_milliseconds(),f->shared_requested_ms.load(),2000);
+    };
+    f->tick(wanted,[&]{prepare_depth_gpu(f);});
+}
+
+// The renderer only posts demand and borrows an already-prepared texture.
+// No worker mutex, allocations, pixel copying or GPU upload here.
+int acquire_depth_gpu(void *data,uint32_t age,sight_depth_gpu_view_v1 *view)
+{
+    auto *f=static_cast<DepthFilter*>(data);
+    if(!gs_get_context()||!view||view->abi_version!=SIGHT_DEPTH_GPU_ABI_V1||view->struct_size!=sizeof(*view))return 0;
+    view->texture=nullptr;view->sequence=0;
+    auto *parent=obs_filter_get_parent(f->context);
+    if(!shared_target_valid(f,parent)||!age||age>5000||f->shared_pinned)return 0;
+    const auto now=monotonic_milliseconds();
+    f->request(now);
+    return f->acquire(now,age,f->model_generation.load(),0,
+                      obs_source_get_base_width(parent),obs_source_get_base_height(parent),
+                      f->model_ready.load(),*view)?1:0;
+}
+
+int acquire_depth_gpu_v2(void *data,uint32_t age,sight_gpu_map_view_v2 *view)
+{
+    auto *f=static_cast<DepthFilter*>(data);
+    if(!gs_get_context()||!view||view->abi_version!=SIGHT_GPU_MAP_ABI_V2||view->struct_size!=sizeof(*view))return 0;
+    view->texture=nullptr;view->sequence=0;view->token=0;
+    auto *parent=obs_filter_get_parent(f->context);
+    if(!shared_target_valid(f,parent)||!age||age>5000||f->shared_exclusive)return 0;
+    const auto now=monotonic_milliseconds();
+    f->request(now);
+    return f->acquire_shared(now,age,f->model_generation.load(),0,
+                      obs_source_get_base_width(parent),obs_source_get_base_height(parent),
+                      f->model_ready.load(),*view)?1:0;
+}
+
+void release_depth_gpu_v2(void *data,uint64_t token) { if(gs_get_context())static_cast<DepthFilter*>(data)->release_shared(token); }
+
+void release_depth_gpu(void *data)
+{
+    auto *f=static_cast<DepthFilter*>(data);
+    if(gs_get_context())f->release();
+}
+
 void buffer_stats(void*data,calldata_t*d){
     auto*f=static_cast<DepthFilter*>(data);
     calldata_set_int(d,"captures",f->captures.load());calldata_set_int(d,"completed",f->completed.load());
@@ -411,6 +505,26 @@ void *create(obs_data_t *settings, obs_source_t *context)
         ++f->model_generation;
     }
     if(auto* procs=obs_source_get_proc_handler(context)){
+        proc_handler_add(procs,SIGHT_DEPTH_GPU_DECL_V2,[](void *data,calldata_t *args){
+            auto *p=static_cast<sight_gpu_map_provider_v2*>(calldata_ptr(args,"provider"));
+            if(p&&p->abi_version==SIGHT_GPU_MAP_ABI_V2&&p->struct_size==sizeof(*p)){
+                p->context=data;p->acquire=acquire_depth_gpu_v2;p->release=release_depth_gpu_v2;
+            }
+        },f);
+        proc_handler_add(procs,SIGHT_DEPTH_GPU_DECL_V1,[](void *data,calldata_t *args){
+            auto *p=static_cast<sight_depth_gpu_provider_v1*>(calldata_ptr(args,"provider"));
+            if(p&&p->abi_version==SIGHT_DEPTH_GPU_ABI_V1&&p->struct_size==sizeof(*p)){
+                p->context=data;p->acquire=acquire_depth_gpu;p->release=release_depth_gpu;
+            }
+        },f);
+        proc_handler_add(procs,"void sight_depth_gpu_stats_v1(out int uploads, out int leases, out int active, out int bytes)",
+            [](void *data,calldata_t *args){
+                auto *f=static_cast<DepthFilter*>(data);
+                calldata_set_int(args,"uploads",f->shared_uploads.load());
+                calldata_set_int(args,"leases",f->shared_leases.load());
+                calldata_set_int(args,"active",f->shared_active.load());
+                calldata_set_int(args,"bytes",f->shared_bytes.load());
+            },f);
         proc_handler_add(procs,"void sight_depth_read_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out bool available)",read_depth,f);
         proc_handler_add(procs,"void sight_depth_buffer_stats_v1(out int captures, out int completed, out int growths, out int uploads, out int loads)",buffer_stats,f);
     }
@@ -434,6 +548,7 @@ void destroy(void *data)
         f->worker.join();
 
     obs_enter_graphics();
+    release_shared_texture(f);
     f->output_texture.reset();
     if (f->full_resolution)
         gs_texrender_destroy(f->full_resolution);
@@ -489,7 +604,7 @@ void update(void *data, obs_data_t *settings)
         std::lock_guard out_lock(f->output_mutex);
         f->new_output = false;
         f->output_mask.clear();
-        f->output_sequence=0;
+        f->output_sequence=0;f->shared_candidate=0;f->shared_prepared=0;
     }
     f->frame_cv.notify_one();
 }
@@ -806,5 +921,6 @@ struct obs_source_info sight_depth_filter_info = {
     .get_defaults = defaults,
     .get_properties = properties,
     .update = update,
+    .video_tick = depth_gpu_tick,
     .video_render = render,
 };

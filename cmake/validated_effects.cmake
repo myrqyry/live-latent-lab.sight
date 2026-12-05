@@ -1090,6 +1090,13 @@ if(SIGHT_ANIMEGAN_MODEL)
             endif()
 
             if(SIGHT_U2NET_MODEL)
+                add_test(NAME sight_matte_gpu_map_real_obs
+                    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                        "$<TARGET_FILE:sight_obs_effect_render_smoke>"
+                        "$<TARGET_FILE:live-latent-lab-sight>"
+                        "${SIGHT_U2NET_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                set_tests_properties(sight_matte_gpu_map_real_obs PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
+                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_GPU_MAP=1")
                 add_test(NAME sight_u2net_obs_cutout
                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                         "$<TARGET_FILE:sight_obs_effect_render_smoke>"
@@ -1145,6 +1152,13 @@ if(SIGHT_ANIMEGAN_MODEL)
             endif()
 
             if(SIGHT_DEPTH_MODEL)
+                add_test(NAME sight_depth_gpu_map_real_obs
+                    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                        "$<TARGET_FILE:sight_obs_effect_render_smoke>"
+                        "$<TARGET_FILE:live-latent-lab-sight>"
+                        "${SIGHT_DEPTH_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                set_tests_properties(sight_depth_gpu_map_real_obs PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
+                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_GPU_MAP=1;SIGHT_SMOKE_DEPTH_BRIDGE=1")
                 add_test(NAME sight_depth_obs_camera
                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                         "$<TARGET_FILE:sight_obs_effect_render_smoke>"

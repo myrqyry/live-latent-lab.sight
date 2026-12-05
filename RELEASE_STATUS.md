@@ -622,3 +622,26 @@ This is CPU snapshot lifetime protection, not the new GPU lease ABI,
 content-revision sharing or a cross-plugin consumer qualification.
 Those require separate integration. No installation, push or model
 assets added.
+
+### Shared GPU depth and matte maps (2026-12-05)
+
+Ported the development C ABI v1/v2 declarations and bounded
+SharedGpuMap owner into the public producers. Kept the current
+capture pipeline and weak source-identity checks, without importing
+the development content-revision or stage-ticket architecture.
+Eligible direct analysis-mode producers provide demand-driven
+R8 textures; U2Net is the only qualified matte family. CPU ABI
+unchanged. No CUDA model dependencies or runtimes added.
+
+The new real OBS probe failed before the provider implementation
+and passed with both actual models. It checks cold no-upload,
+invalid ABI/age, missing graphics ownership, eight tokenized readers,
+capacity refusal, exclusive-v1/v2 exclusion, duplicate-release
+isolation, disable rejection, exact CPU/texture bytes, unchanged
+pixels under lease, no acquisition upload, release and idle reclaim.
+Both model-backed cases are registered with CTest. Final 70/70
+selected CTests passed, including all 57 required names and both
+lease tests; five CI contracts passed. See docs/shared-gpu-map-v2.md.
+Qualification used CPU ONNX and software OpenGL; external consumer,
+hardware graphics, CUDA execution and hosted platforms still need
+separate evidence. No installation or push.
