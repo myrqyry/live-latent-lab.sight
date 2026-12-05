@@ -13,11 +13,13 @@ class RtmwTracker {
 public:
     bool load(const std::string& model,const std::string& detector,
               const std::string& mediapipe_runtime,
-              RtmwPersonBackend backend=RtmwPersonBackend::EfficientDet,float person_confidence=.35f);
+              RtmwPersonBackend backend=RtmwPersonBackend::EfficientDet,float person_confidence=.35f,
+              const std::filesystem::path& guard_dir={},const std::string& retry_marker={});
     bool detect(const uint8_t* rgba,uint32_t w,uint32_t h,int64_t timestamp,
                 TrackingData& result);
     bool ready() const {return ready_;}
     const std::string& last_error() const {return error_;}
+    const std::string& interrupted_marker()const{return interrupted_marker_;}
     size_t compilation_count() const {return runtime_.compilation_count();}
 private:
     lll::LiteRtRuntime runtime_;
@@ -27,7 +29,7 @@ private:
     RtmwPersonBackend backend_=RtmwPersonBackend::EfficientDet;
     bool detect_people_gpu(const uint8_t* rgba,uint32_t w,uint32_t h,
                            std::vector<ObjectDetection>& detections);
-    std::string model_,error_;
+    std::string model_,error_,interrupted_marker_;
     bool ready_=false;
     float person_confidence_=.35f;
 };

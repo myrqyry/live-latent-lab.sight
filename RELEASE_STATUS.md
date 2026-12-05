@@ -559,3 +559,34 @@ passed. The final required Linux selection passed 57/57 and all five
 CI contract tests passed. Expanded full suite, native hosted matrix,
 CUDA texture runtime and external Aftermarket consumption remain
 unverified in this port. No model assets, installation or publication.
+
+### RTMW GPU initialization admission and recovery (2026-12-05)
+
+Ported the development line's Linux-only initialization guard and
+shared Sight/Sound GPU initialization lease protocol for the optional
+RTMW LiteRT backend. The worker obtains the nonblocking shared lease
+before cold initialization and persists a per-model/detector identity
+marker under OBS's module configuration directory. Interrupted loads
+are blocked until explicitly retried under the same locked inode.
+Ordinary completion clears the marker without unlinking the lock file.
+A busy or unavailable shared lease is reported as a load failure; no
+silent CPU backend substitution is introduced.
+
+Unified Tracking exposes mqr_inference_recovery_v1 for optional control
+clients. A retry must match the current revision, and interrupted
+initialization additionally requires explicit confirmation. Requests
+queue worker-side loading, not GPU work on the calling thread. This is
+not a new recovery UI. Linux smoke tests use an isolated module config
+root by default. The portable baseline, native diffusion and other
+CUDA engines are not changed by this port.
+
+Real RTMW EfficientDet and YOLOX tests passed: busy admission, live
+marker ownership, simulated interrupted process, wrong identity and
+locked retry rejection, exact recovery, and actual subsequent pose
+inference. Unified Tracking OBS smoke verified blocked, stale and
+unconfirmed rejection, accepted retry, resumed 133-landmark output,
+and marker clearance. LiteRT persistent GPU plus four RTMW receiver/
+router OBS tests passed. Required Linux tests 57/57, CI contracts 5/5.
+Actual GPU driver crash, simultaneous Sound initialization, hosted
+native matrix and external recovery-client consumption remain
+unqualified. No installation or public synchronization in this pass.

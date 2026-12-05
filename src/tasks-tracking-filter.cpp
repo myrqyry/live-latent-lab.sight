@@ -246,6 +246,8 @@ struct TrackingFilter {
     bool stopping=false,loading=false,pending=false;
     std::string requested_model,requested_library,requested_detector;
     sight_backend::Status backend_status;
+    std::string interrupted_marker,retry_marker;
+    uint64_t retry_generation=0;
     int requested_detector_backend=0;
     NativeOptions requested_options{};
     uint64_t generation=0;
@@ -371,7 +373,7 @@ void worker_main(TrackingFilter *f) {
     for(;;) {
         uint32_t w=0,h=0,native_w=0,native_h=0;
         uint64_t generation=0;
-        std::string model,lib,detector_path;
+        std::string model,lib,detector_path,retry_marker;
         int detector_backend=0;
         NativeOptions native{};
         bool load=false;
@@ -389,6 +391,8 @@ void worker_main(TrackingFilter *f) {
                 detector_path=f->requested_detector;
                 detector_backend=f->requested_detector_backend;
                 native=f->requested_options;
+                if(f->retry_generation==generation)retry_marker=std::move(f->retry_marker);
+                f->retry_marker.clear();f->retry_generation=0;
                 f->loading=false;
                 f->pending=false;
             } else {
@@ -422,10 +426,20 @@ void worker_main(TrackingFilter *f) {
             const bool use_yolox=detector_backend==1||
                 (detector_backend==0&&std::filesystem::path(detector_path).filename()=="yolox_nano.tflite");
 #endif
+#ifdef SIGHT_HAVE_RTMW
+            auto load_rtmw=[&](){
+                char* path=obs_module_config_path("initialization-guards");
+                std::filesystem::path guard_dir;
+                if(path){guard_dir=path;bfree(path);}
+                return rtmw_tracker->load(model,detector_path,lib,
+                    use_yolox?sight::RtmwPersonBackend::YoloX:sight::RtmwPersonBackend::EfficientDet,
+                    native.person_confidence,guard_dir,retry_marker);
+            };
+#endif
             const bool success=mode!=Mode::None&&!model.empty()&&(
 #ifdef SIGHT_HAVE_RTMW
                 kind==sight::TrackingKind::WholeBody
-                ? rtmw_tracker->load(model,detector_path,lib,use_yolox?sight::RtmwPersonBackend::YoloX:sight::RtmwPersonBackend::EfficientDet,native.person_confidence) :
+                ? load_rtmw() :
 #endif
                 objects
                 ? object_detector.load(lib,model,float(f->object_score.load())/100.f,native.max_objects)
@@ -433,12 +447,12 @@ void worker_main(TrackingFilter *f) {
                     ? holistic_tracker.load(lib,model,f->holistic_person_mask.load(),native.holistic)
                     : tracker.load(lib,model,kind,native.tasks));
             // Capture the actual load error before a failed engine is destroyed.
-            std::string load_error;
+            std::string load_error,interrupted_marker;
             const char* provider="MediaPipe CPU";
 #ifdef SIGHT_HAVE_RTMW
             if(mode==Mode::Rtmw){
                 provider=use_yolox?"LiteRT GPU (RTMW + YOLOX)":"LiteRT GPU (RTMW) + MediaPipe CPU detector";
-                if(!success&&rtmw_tracker)load_error=rtmw_tracker->last_error();
+                if(!success&&rtmw_tracker){load_error=rtmw_tracker->last_error();interrupted_marker=rtmw_tracker->interrupted_marker();}
             } else
 #endif
             if(!success)load_error=objects?object_detector.last_error():holistic?holistic_tracker.last_error():tracker.last_error();
@@ -471,6 +485,7 @@ void worker_main(TrackingFilter *f) {
                 std::lock_guard lock(f->input_mutex);
                 if(generation!=f->generation)continue;
                 f->backend_status.complete(model,success,provider,load_error,mode==Mode::None);
+                f->interrupted_marker=std::move(interrupted_marker);
                 f->model_ready=success;
                 f->wants_frame=success;
                 if(!success)withdraw_channels(f);
@@ -895,6 +910,21 @@ void* create_common(obs_data_t *settings, obs_source_t *source,Mode selected) {
     f->backend_status.request(f->requested_model,f->mode==Mode::None);
     f->loading=!f->requested_model.empty();
     ++f->generation;
+    if(auto* procs=obs_source_get_proc_handler(source))
+        proc_handler_add(procs,"void mqr_inference_recovery_v1(in bool execute, in int revision, in bool confirm, out bool available, out bool clear_required, out int current_revision, out bool accepted)",[](void*data,calldata_t*c){
+            auto*f=static_cast<TrackingFilter*>(data);
+            std::lock_guard lock(f->input_mutex);
+            const bool available=!f->stopping&&f->backend_status.phase==sight_backend::Status::Phase::Failed&&!f->requested_model.empty();
+            const bool clear=available&&!f->interrupted_marker.empty();
+            const auto revision=f->generation;
+            calldata_set_bool(c,"available",available);calldata_set_bool(c,"clear_required",clear);calldata_set_int(c,"current_revision",revision);
+            const bool accepted=available&&calldata_bool(c,"execute")&&calldata_int(c,"revision")==static_cast<long long>(revision)&&(!clear||calldata_bool(c,"confirm"));
+            calldata_set_bool(c,"accepted",accepted);
+            if(!accepted)return;
+            f->retry_marker=std::move(f->interrupted_marker);f->retry_generation=++f->generation;
+            f->backend_status.request(f->requested_model);f->loading=true;f->pending=false;f->model_ready=false;f->wants_frame=false;
+            f->cv.notify_one();
+        },f);
     f->worker=std::thread(worker_main,f);
     {
         if(auto* procs=obs_source_get_proc_handler(source)) {
@@ -1043,6 +1073,7 @@ void update_mode(TrackingFilter* f,obs_data_t *settings,Mode selected) {
         if(needs_load || !f->model_ready) {
             f->requested_model=path;
             f->backend_status.request(path,selected==Mode::None);
+            f->interrupted_marker.clear();
             f->requested_library=lib;
             f->requested_detector=detector_path;
             f->requested_detector_backend=detector_backend;

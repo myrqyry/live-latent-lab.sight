@@ -1,6 +1,8 @@
 #include "rtmw_tracker.hpp"
 #include <algorithm>
 #include <cmath>
+#include "common/initialization-guard.hpp"
+#include "common/gpu-init-admission.hpp"
 namespace sight {
 namespace {
 constexpr unsigned W=192,H=256,Count=133,XBins=384,YBins=512;
@@ -12,8 +14,22 @@ bool valid_output(const std::vector<std::vector<float>>& out) {
 }
 }
 bool RtmwTracker::load(const std::string& model,const std::string& detector,
-                       const std::string& mediapipe_runtime,RtmwPersonBackend backend,float person_confidence) {
-    ready_=false;error_.clear();runtime_.shutdown();detector_.unload();
+                       const std::string& mediapipe_runtime,RtmwPersonBackend backend,float person_confidence,
+                       const std::filesystem::path& guard_dir,const std::string& retry_marker) {
+    ready_=false;error_.clear();interrupted_marker_.clear();runtime_.shutdown();detector_.unload();
+    // The pinned LiteRT 2.3.0 GPU backend has no explicit adapter selector.
+    // Include the actual model/detector identity and selected detector mode;
+    // a new file or pinned runtime version can be qualified independently.
+    std::string identity=backend==RtmwPersonBackend::YoloX?"litert-2.3.0/gpu/yolox/v1;":"litert-2.3.0/gpu/efficientdet/v1;";
+    if(!initialization::append_identity(identity,model)||!initialization::append_identity(identity,detector)||
+       (backend==RtmwPersonBackend::EfficientDet&&!initialization::append_identity(identity,mediapipe_runtime))){
+        error_="RTMW model or detector/runtime file is unavailable";return false;
+    }
+    lll_gpu_init::Lease admission;
+    const auto admitted=admission.try_acquire();
+    if(admitted!=lll_gpu_init::Admission::acquired){error_=lll_gpu_init::error(admitted);return false;}
+    initialization::InitGuard guard;
+    if(!guard.begin(guard_dir,identity,error_,"rtmw-gpu-","RTMW GPU",retry_marker)){interrupted_marker_=guard.interrupted_marker();return false;}
     backend_=backend;detector_model_=detector;person_confidence_=std::clamp(person_confidence,.25f,.95f);
     if(backend_==RtmwPersonBackend::EfficientDet&&!detector_.load(mediapipe_runtime,detector,person_confidence_)){
         error_=detector_.last_error();return false;

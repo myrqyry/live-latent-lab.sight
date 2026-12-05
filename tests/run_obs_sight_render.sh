@@ -2,7 +2,13 @@
 # Run a *real* OBS graphics cycle and reject errors even if the frame changes.
 set -euo pipefail
 log="$(mktemp)"
-trap 'rm -f "$log"' EXIT
+config=""
+if [[ -z "${SIGHT_SMOKE_MODULE_CONFIG_ROOT:-}" ]]; then
+    config="$(mktemp -d)"
+    export SIGHT_SMOKE_MODULE_CONFIG_ROOT="$config"
+fi
+cleanup(){ rm -f "$log"; if [[ -n "$config" ]]; then rm -rf -- "$config"; fi; }
+trap cleanup EXIT
 status=0
 xvfb-run -a -s '-screen 0 1280x720x24' "$@" > "$log" 2>&1 || status=$?
 cat "$log"
