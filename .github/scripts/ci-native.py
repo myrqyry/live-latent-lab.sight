@@ -3,6 +3,7 @@ import plistlib
 import shutil
 import sys
 from pathlib import Path
+import native_ctest
 import native_caller as caller
 import native_sdk as sdk
 
@@ -25,21 +26,17 @@ def configure(root, work, target, version):
             f'-DSIGHT_NATIVE_OBS_VERSION={version}']
 
 
-def require_native_report(path):
-    import xml.etree.ElementTree as E
-    cases = E.parse(path).findall('.//testcase')
-    expected = {'sight_native_ort_utf8', 'sight_tasks_platform_policy', 'sight_native_vrm_asset', 'sight_native_install_guard'}
-    if len(cases) != len(expected) or {c.get('name') for c in cases} != expected or any(
-        c.get('status') not in (None, 'run') or any(c.find(k) is not None for k in ('failure', 'error', 'skipped')) for c in cases):
-        raise ValueError('Native smoke report incomplete or unsuccessful')
-    print('Verified native tests: ONNX inference, MediaPipe host boundary, VRM asset, installation guard')
+REQUIRED_NATIVE_TESTS = ("sight_native_ort_utf8", "sight_tasks_platform_policy", "sight_native_vrm_asset", "sight_native_install_guard", "sight_native_ocr_output")
 
 
 def stage(root, installed, stage_root, target, version):
     work = installed.parent
-    report = work / 'native.xml'
-    sdk.run('ctest', '--test-dir', work / 'build', '-C', 'RelWithDebInfo', '--output-on-failure', '--no-tests=error', '--output-junit', report)
-    require_native_report(report)
+    result = native_ctest.run(work / "build", work / "ctest-evidence", "RelWithDebInfo",
+                              len(REQUIRED_NATIVE_TESTS), required=REQUIRED_NATIVE_TESTS)
+    if not isinstance(result, dict) or not isinstance(result.get("passed"), list):
+        raise ValueError("Unexpected shared CTest result")
+    if set(result["passed"]) != set(REQUIRED_NATIVE_TESTS):
+        raise ValueError("Native smoke inventory changed; review requirements")
     binary, data, notice = caller.layout(stage_root, MODULE, target, version)
     ort = work / 'onnxruntime'
     runtime = {'onnxruntime.dll': 'onnxruntime.dll', 'onnxruntime_providers_shared.dll': 'onnxruntime_providers_shared.dll'} if target == 'windows-x64' else {'libonnxruntime.1.17.1.dylib': 'libonnxruntime.dylib'}

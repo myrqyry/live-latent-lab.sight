@@ -3,13 +3,14 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 pin="$(python "$root/tools/ci-engine-pin.py" "$root/.github/workflows/shared-ci.yml")"
 python -B "$root/tests/test_ci_contract.py"
-engine="$RUNNER_TEMP/obs-ci-engine"
-git init -q "$engine"
-git -C "$engine" fetch --depth=1 https://github.com/myrqyry/obs-plugin-ci.git "$pin"
-git -C "$engine" checkout --detach FETCH_HEAD
-[[ "$(git -C "$engine" rev-parse HEAD)" == "$pin" ]]
-rustup toolchain install 1.93.1 --profile minimal
-cargo +1.93.1 build --release --locked --manifest-path "$engine/Cargo.toml"
+# The pinned reusable workflow restores and exports the verified engine.
+engine="${OBS_CI_ENGINE_ROOT:?Missing verified shared engine}"
+if [[ ! -d "$engine" ]] || ! actual="$(git -C "$engine" rev-parse HEAD 2>/dev/null)"; then
+    echo "Invalid shared engine checkout: $engine" >&2; exit 2
+fi
+if [[ "$actual" != "$pin" ]]; then
+    echo "Shared engine revision mismatch" >&2; exit 2
+fi
 if [[ "${TARGET:?}" == linux-x86_64 ]]; then
     exec bash "$engine/scripts/run-linux-caller.sh" "$root"
 fi

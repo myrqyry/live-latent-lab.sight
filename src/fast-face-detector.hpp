@@ -13,7 +13,12 @@ struct FastFace {
     int landmarks[10];
 };
 
-class __attribute__((visibility("default"))) FastFaceDetector {
+#if defined(_WIN32)
+#define SIGHT_FACE_VISIBILITY
+#else
+#define SIGHT_FACE_VISIBILITY __attribute__((visibility("default")))
+#endif
+class SIGHT_FACE_VISIBILITY FastFaceDetector {
 public:
     FastFaceDetector();
     ~FastFaceDetector();
@@ -37,3 +42,5 @@ private:
     // Must be 0x20000 bytes (128KB)
     std::vector<unsigned char> result_buffer;
 };
+
+#undef SIGHT_FACE_VISIBILITY

@@ -167,7 +167,7 @@ official frontend API; other versions are unqualified.
 
 At checkpoint `a5912fc`, both Linux OBS32 and OBS33 shared jobs passed in the [verified Actions run](https://github.com/myrqyry/live-latent-lab.sight/actions/runs/46131377692). The six Windows and macOS jobs failed. The public workflow deliberately does not upload binary artifacts; build from source using the matching SDK.
 
-Windows x64 and macOS (Apple Silicon/Intel) native baseline builds remain under qualification through the shared CI matrix. They use the same maintained
+Windows x64 and macOS (Apple Silicon/Intel) native baseline builds remain under qualification through the shared CI matrix. The candidate workflow pins shared engine `b3f5169`, consumes its verified runner artifact, and delegates native smoke execution to the shared named CTest gate. The ONNX, MediaPipe boundary, VRM and installation-guard test requirements are unchanged; the new revision still requires hosted qualification. They use the same maintained
 CPU/ONNX and VRM sources with matching native SDKs, not Linux runtime binaries.
 Optional Linux-only backends and private Qt integration are not enabled in
 that baseline. See [shared qualification](.github/scripts/SHARED-CI.md).
