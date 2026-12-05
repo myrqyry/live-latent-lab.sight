@@ -95,3 +95,30 @@ sight_matte_read_v1 and adds capture_ns (monotonic nanoseconds),
 stream_id (nonzero producer instance identity) and generation
 (inference settings/source generation). Inspect only when available
 is true. GPU map lease ABI is unchanged.
+
+## Depth GPU capture evidence
+
+Optional sight_depth_gpu_timing_v1 takes the borrowed map's sequence
+and returns capture_ms, video_frame and available.
+sight_depth_gpu_content_v1 takes the same sequence and returns
+certified, content_generation, content_revision, capture_binding
+and available. sight_depth_gpu_identity_v1 additionally takes a live
+caller-owned expected_source reference and returns source_matches.
+
+The caller must hold graphics ownership, a live producer reference
+and a matching pinned map. Wrong sequence, missing graphics ownership
+or release of the final lease returns unavailable. Timing and content
+are copied with the uploaded pixels, not read from the latest worker
+publication. Multiple readers of the same map see the same evidence.
+Uncertified maps remain usable with zero certificate identifiers.
+Generation/policy invalidation withdraws certification. The original
+v1/v2 texture/provider layouts and release protocols are unchanged.
+
+For CPU readers sight_depth_identity_v1 extends sight_depth_content_v1
+with expected_source and source_matches. Source identity is checked
+against the weak lifetime of the actual certified capture; binding
+and revision numbers are not global source identities. A false
+source_matches does not invalidate the ordinary map. Neither API
+certifies that the present input is still unchanged. No cross-filter
+content gate, motion endpoint evidence or matte GPU revision fields
+are provided by this checkpoint.

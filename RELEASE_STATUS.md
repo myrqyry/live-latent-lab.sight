@@ -777,3 +777,27 @@ real Longpipe XS moving/restored shared matte smoke passed, including
 two flow runs. CPU ONNX and software OpenGL only; actual hardware
 CUDA, MODNet runtime and native hosted matrix remain outstanding.
 No installation, model assets or publication.
+
+### Depth GPU timing, revision and source identity (2026-12-05)
+
+Ported the development depth evidence procedures without changing
+the public GPU v1/v2 lease ABI. Capture tags retain weak source
+lifetime identity; timing and revision metadata are copied with
+the prepared texture sequence. Exposed sight_depth_identity_v1,
+sight_depth_gpu_timing_v1, sight_depth_gpu_content_v1 and
+sight_depth_gpu_identity_v1. Wrong sequence, no graphics context
+and no live pinned lease reject GPU queries. Uncertified maps remain
+usable with zero identifiers; generation/policy changes withdraw
+certification. This is historical capture evidence, not a current
+source equivalence guarantee.
+
+Red test failed against the original module's missing evidence
+procedures. Green real-model depth exact fixture passed certified
+and uncertified lease reads, wrong source, wrong sequence, released
+lease, missing graphics context, two simultaneous readers and
+same-sequence CPU/GPU timing and revision parity. Final 68/68
+selected CTests passed in 42.52 seconds, including all 57 required
+names and both existing GPU map lease cases. Five CI contracts
+passed. CPU ONNX/software OpenGL; hardware CUDA/native graphics,
+Spatial Motion endpoint provenance and cross-filter consumer
+qualification remain outstanding. No installation or publication.

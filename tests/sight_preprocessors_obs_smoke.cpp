@@ -1,6 +1,8 @@
 #include <obs.h>
 #include "../src/common/interop/renderloom_revision_v1.h"
 #include "../src/core/sight_depth_v1.h"
+#include "../src/core/sight_gpu_map_v2.h"
+#include <tuple>
 #include "../src/core/sight_matte_v1.h"
 #include "../src/core/sight_motion_v1.h"
 #include <atomic>
@@ -786,8 +788,9 @@ int main(int argc, char **argv)
             sight_depth_v1 depth{};depth.abi_version=SIGHT_DEPTH_ABI_V1;depth.struct_size=sizeof(depth);
             calldata_t a{};calldata_set_ptr(&a,"snapshot",&depth);
             calldata_set_int(&a,"max_age_ms",1000);calldata_set_int(&a,"known_sequence",0);
-            const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_content_v1",&a)&&calldata_bool(&a,"available");
-            const bool match=ok&&depth.sequence&&calldata_bool(&a,"certified")==known&&
+            calldata_set_ptr(&a,"expected_source",source);
+            const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_identity_v1",&a)&&calldata_bool(&a,"available");
+            const bool match=ok&&depth.sequence&&calldata_bool(&a,"source_matches")==known&&calldata_bool(&a,"certified")==known&&
                 uint64_t(calldata_int(&a,"content_revision"))==expected&&
                 calldata_int(&a,"content_generation")== (known?1:0)&&
                 (calldata_int(&a,"capture_binding")>0)==known;
@@ -834,6 +837,92 @@ int main(int argc, char **argv)
         const bool smoothing_uncertified=wait_cert(0,false);
         obs_data_set_int(cfg,"temporal_blend",0);obs_source_update(filter,cfg);
         const bool unsmoothed=wait_cert(3,true);
+        sight_gpu_map_provider_v2 provider{};
+        provider.abi_version=SIGHT_GPU_MAP_ABI_V2;provider.struct_size=sizeof(provider);
+        calldata_t discover{};calldata_set_ptr(&discover,"provider",&provider);
+        bool found=proc_handler_call(obs_source_get_proc_handler(filter),SIGHT_DEPTH_GPU_PROC_V2,&discover)&&provider.acquire&&provider.release;
+        calldata_free(&discover);
+        auto gpu_content=[&](uint64_t seq,uint64_t expected,bool known,bool available){
+            calldata_t a{};calldata_set_int(&a,"sequence",seq);
+            calldata_set_ptr(&a,"expected_source",source);
+            bool called=proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_gpu_identity_v1",&a);
+            bool match=called&&calldata_bool(&a,"available")==available;
+            if(available)match &= calldata_bool(&a,"source_matches")==known&&calldata_bool(&a,"certified")==known&&
+                uint64_t(calldata_int(&a,"content_revision"))==expected&&
+                calldata_int(&a,"content_generation")== (known?1:0)&&
+                (calldata_int(&a,"capture_binding")>0)==known;
+            calldata_free(&a);return match;
+        };
+        bool gpu_cert=false,gpu_reject=false,gpu_release=false,gpu_unknown=false,gpu_timing=false,gpu_two=false;
+        bool gpu_cpu_match=false,cpu_wrong_source=false;
+        auto timing_query=[&](uint64_t seq,bool available){
+            calldata_t a{};calldata_set_int(&a,"sequence",seq);
+            bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_gpu_timing_v1",&a)&&
+                calldata_bool(&a,"available")==available;
+            if(available)ok &= calldata_int(&a,"capture_ms")>0&&calldata_int(&a,"video_frame")>0;
+            const auto ms=calldata_int(&a,"capture_ms"),frame=calldata_int(&a,"video_frame");
+            calldata_free(&a);return std::tuple{ok,ms,frame};
+        };
+        auto wait_gpu=[&](uint64_t expected,bool known){
+            for(int j=0;found&&j<80;++j){
+                render(source,output);obs_enter_graphics();
+                sight_gpu_map_view_v2 v{};v.abi_version=SIGHT_GPU_MAP_ABI_V2;v.struct_size=sizeof(v);
+                bool match=false;
+                if(provider.acquire(provider.context,1000,&v)==1){
+                    match=gpu_content(v.sequence,expected,known,true);
+                    if(match&&known){
+                        calldata_t other{};calldata_set_int(&other,"sequence",v.sequence);
+                        calldata_set_ptr(&other,"expected_source",filter);
+                        match &= proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_gpu_identity_v1",&other)&&
+                            calldata_bool(&other,"available")&&calldata_bool(&other,"certified")&&!calldata_bool(&other,"source_matches");
+                        calldata_free(&other);
+                    }
+                    auto [time_ok,ms,frame]=timing_query(v.sequence,true);
+                    // Compare only the CPU publication of the same sequence.
+                    // A newer worker publication is allowed while a map is pinned.
+                    sight_depth_v1 cpu{};cpu.abi_version=SIGHT_DEPTH_ABI_V1;cpu.struct_size=sizeof(cpu);
+                    calldata_t evidence{};calldata_set_ptr(&evidence,"snapshot",&cpu);
+                    calldata_set_ptr(&evidence,"expected_source",filter);
+                    calldata_set_int(&evidence,"max_age_ms",1000);calldata_set_int(&evidence,"known_sequence",0);
+                    if(proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_identity_v1",&evidence)&&
+                       calldata_bool(&evidence,"available")){
+                        if(calldata_bool(&evidence,"certified"))cpu_wrong_source |= !calldata_bool(&evidence,"source_matches");
+                        if(cpu.sequence==v.sequence){
+                            gpu_cpu_match |= time_ok&&ms==calldata_int(&evidence,"capture_ms")&&frame==calldata_int(&evidence,"video_frame")&&
+                                gpu_content(v.sequence,uint64_t(calldata_int(&evidence,"content_revision")),calldata_bool(&evidence,"certified"),true);
+                        }
+                    }
+                    calldata_free(&evidence);
+                    gpu_timing |= time_ok&&!std::get<0>(timing_query(v.sequence+1,true))&&std::get<0>(timing_query(v.sequence+1,false));
+                    sight_gpu_map_view_v2 second{};second.abi_version=SIGHT_GPU_MAP_ABI_V2;second.struct_size=sizeof(second);
+                    const bool borrowed=provider.acquire(provider.context,1000,&second)==1;
+                    if(borrowed){
+                        provider.release(provider.context,v.token);
+                        const auto [ok2,ms2,frame2]=timing_query(second.sequence,true);
+                        gpu_two |= second.sequence==v.sequence&&second.texture==v.texture&&ok2&&ms2==ms&&frame2==frame&&gpu_content(second.sequence,expected,known,true);
+                        provider.release(provider.context,second.token);
+                    }
+                    gpu_reject |= gpu_content(v.sequence+1,0,false,false);
+                    provider.release(provider.context,v.token);
+                    gpu_release |= gpu_content(v.sequence,0,false,false);
+                }
+                obs_leave_graphics();
+                if(match&&(!known||gpu_cpu_match))return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            }
+            return false;
+        };
+        gpu_cert=wait_gpu(3,true);
+        provider_valid=false;wait_cert(0,false);
+        gpu_unknown=wait_gpu(0,false);
+        provider_valid=true;wait_cert(3,true);
+        std::cout<<"DEPTH_GPU_CONTENT certified="<<gpu_cert<<" wrong_sequence="<<gpu_reject
+                 <<" released="<<gpu_release<<" unknown="<<gpu_unknown<<"\n";
+        std::cout<<"DEPTH_GPU_TIMING timing="<<gpu_timing<<" two_readers="<<gpu_two<<std::endl;
+        const bool no_graphics=gpu_content(1,0,false,false)&&std::get<0>(timing_query(1,false));
+        std::cout<<"DEPTH_GPU_EVIDENCE cpu_match="<<gpu_cpu_match<<" cpu_wrong_source="<<cpu_wrong_source<<" no_graphics="<<no_graphics<<std::endl;
+        good &= gpu_cert&&gpu_reject&&gpu_release&&gpu_unknown&&gpu_timing&&gpu_two&&gpu_cpu_match&&cpu_wrong_source&&no_graphics;
+
         std::cout<<"DEPTH_ANALYSIS_CONTENT initial="<<certified_initial<<" continuous="<<continuous
                  <<" withdrawn="<<withdrawn<<" regained="<<regained<<" changed="<<changed_revision
                  <<" restored="<<restored_revision<<" smoothing_uncertified="<<smoothing_uncertified

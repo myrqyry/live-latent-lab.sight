@@ -86,8 +86,9 @@ std::pair<uint32_t, uint32_t> capture_dimensions(
 struct DepthRevision {
     uint64_t binding=0;
     sight::interop::ContentRevision content{};
+    sight::interop::CaptureSource source;
     bool matches(const DepthRevision& other)const{
-        return binding&&binding==other.binding&&content.valid()&&content==other.content;
+        return binding&&binding==other.binding&&content.valid()&&content==other.content&&source&&source==other.source;
     }
 };
 struct DepthFilter : lll::SharedGpuMap {
@@ -106,6 +107,9 @@ struct DepthFilter : lll::SharedGpuMap {
     uint32_t frame_source_width=0,frame_source_height=0;
     uint64_t frame_capture_ms=0,frame_video_frame=0;
     DepthRevision frame_revision,output_revision,upload_revision,texture_revision;
+    DepthRevision shared_revision;
+    uint64_t shared_video_frame=0;
+    sight::interop::CaptureSource revision_source;
     std::vector<uint8_t> input_rgba,capture_scratch,upload_scratch;
     std::atomic<int64_t> captures{0},completed{0},growths{0},uploads{0},loads{0};
     uint64_t texture_generation=0;
@@ -369,7 +373,7 @@ void worker_main(DepthFilter *f)
     }
 }
 
-void read_depth_common(void* data,calldata_t* params,bool timed,bool content=false)
+void read_depth_common(void* data,calldata_t* params,bool timed,bool content=false,bool identity=false)
 {
     auto* f=static_cast<DepthFilter*>(data);
     calldata_set_bool(params,"available",false);
@@ -407,6 +411,8 @@ void read_depth_common(void* data,calldata_t* params,bool timed,bool content=fal
         calldata_set_int(params,"content_generation",certified?f->output_revision.content.generation:0);
         calldata_set_int(params,"content_revision",certified?f->output_revision.content.revision:0);
         calldata_set_int(params,"capture_binding",certified?f->output_revision.binding:0);
+        if(identity)calldata_set_bool(params,"source_matches",certified&&
+            sight::interop::matches_source(f->output_revision.source,static_cast<obs_source_t*>(calldata_ptr(params,"expected_source"))));
     }
     calldata_set_bool(params,"available",true);
 }
@@ -414,7 +420,40 @@ void read_depth(void* data,calldata_t* params){read_depth_common(data,params,fal
 void read_depth_timed(void* data,calldata_t* params){read_depth_common(data,params,true);}
 void read_depth_content(void* data,calldata_t* params){read_depth_common(data,params,true,true);}
 
-void release_shared_texture(DepthFilter *f) { f->release_texture(); }
+void read_depth_identity(void* data,calldata_t* params){read_depth_common(data,params,true,true,true);}
+
+bool matching_depth_lease(DepthFilter*f,calldata_t* args){
+    long long seq=0;
+    return gs_get_context()&&calldata_get_int(args,"sequence",&seq)&&seq>0&&
+        f->shared_pinned&&f->shared_texture&&uint64_t(seq)==f->shared_sequence;
+}
+void read_depth_gpu_timing(void*data,calldata_t*args){
+    auto*f=static_cast<DepthFilter*>(data);
+    calldata_set_bool(args,"available",false);
+    if(!matching_depth_lease(f,args)||!f->shared_capture_ms||!f->shared_video_frame)return;
+    calldata_set_int(args,"capture_ms",f->shared_capture_ms);
+    calldata_set_int(args,"video_frame",f->shared_video_frame);
+    calldata_set_bool(args,"available",true);
+}
+void read_depth_gpu_content(void*data,calldata_t*args,bool identity){
+    auto*f=static_cast<DepthFilter*>(data);
+    calldata_set_bool(args,"available",false);
+    if(!matching_depth_lease(f,args))return;
+    const auto &r=f->shared_revision;
+    const bool certified=r.content.valid()&&r.source&&!obs_weak_source_expired(r.source.get())&&
+        f->shared_generation==f->model_generation.load()&&f->model_ready&&f->exact_static&&!f->temporal_blend;
+    calldata_set_bool(args,"certified",certified);
+    calldata_set_int(args,"content_generation",certified?r.content.generation:0);
+    calldata_set_int(args,"content_revision",certified?r.content.revision:0);
+    calldata_set_int(args,"capture_binding",certified?r.binding:0);
+    if(identity)calldata_set_bool(args,"source_matches",certified&&
+        sight::interop::matches_source(r.source,static_cast<obs_source_t*>(calldata_ptr(args,"expected_source"))));
+    calldata_set_bool(args,"available",true);
+}
+void release_shared_texture(DepthFilter *f) {
+    f->release_texture();
+    if(!f->shared_texture){f->shared_revision={};f->shared_video_frame=0;}
+}
 
 // Graphics ownership is required. Capture identity is retained weakly,
 // so same-size reparenting cannot certify another source's analysis.
@@ -431,7 +470,8 @@ void prepare_depth_gpu(DepthFilter *f)
     if(f->shared_pinned||!shared_target_valid(f,parent))return;
     const auto sw=obs_source_get_base_width(parent),sh=obs_source_get_base_height(parent);
     const uint64_t policy=0;
-    uint32_t w=0,h=0;uint64_t seq=0,gen=0,captured=0;
+    uint32_t w=0,h=0;uint64_t seq=0,gen=0,captured=0,video_frame=0;
+    DepthRevision revision;
     {
         std::unique_lock in(f->input_mutex,std::try_to_lock);
         if(!in||!f->model_ready||f->load_requested||f->stopping)return;
@@ -442,7 +482,8 @@ void prepare_depth_gpu(DepthFilter *f)
            f->output_height>SIGHT_DEPTH_MAX_EDGE||
            !lll::depth_result_recent(monotonic_milliseconds(),f->output_capture_ms,5000))return;
         w=f->output_width;h=f->output_height;seq=f->output_sequence;
-        gen=f->output_generation;captured=f->output_capture_ms;
+        gen=f->output_generation;captured=f->output_capture_ms;video_frame=f->output_video_frame;
+        revision=f->output_revision;
         if(f->output_mask.size()!=size_t(w)*h)return;
         if(!f->shared_texture||f->shared_sequence!=seq)
             f->shared_upload.assign(f->output_mask.begin(),f->output_mask.end());
@@ -454,6 +495,7 @@ void prepare_depth_gpu(DepthFilter *f)
         f->shared_prepared=0;return;
     }
     f->shared_generation=gen;f->shared_capture_ms=captured;f->shared_policy=policy;
+    f->shared_video_frame=video_frame;f->shared_revision=std::move(revision);
     f->shared_source_width=sw;f->shared_source_height=sh;f->shared_prepared=seq;
     if(f->shared_candidate.load()!=seq)f->shared_prepared=0;
 }
@@ -561,6 +603,12 @@ void *create(obs_data_t *settings, obs_source_t *context)
         proc_handler_add(procs,"void sight_depth_read_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out bool available)",read_depth,f);
         proc_handler_add(procs,"void sight_depth_timed_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out int capture_ms, out int video_frame, out bool available)",read_depth_timed,f);
         proc_handler_add(procs,"void sight_depth_content_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out int capture_ms, out int video_frame, out bool certified, out int content_generation, out int content_revision, out int capture_binding, out bool available)",read_depth_content,f);
+        proc_handler_add(procs,"void sight_depth_identity_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, in ptr expected_source, out int capture_ms, out int video_frame, out bool certified, out int content_generation, out int content_revision, out int capture_binding, out bool source_matches, out bool available)",read_depth_identity,f);
+        proc_handler_add(procs,"void sight_depth_gpu_timing_v1(in int sequence, out int capture_ms, out int video_frame, out bool available)",read_depth_gpu_timing,f);
+        proc_handler_add(procs,"void sight_depth_gpu_content_v1(in int sequence, out bool certified, out int content_generation, out int content_revision, out int capture_binding, out bool available)",
+            [](void*data,calldata_t*args){read_depth_gpu_content(data,args,false);},f);
+        proc_handler_add(procs,"void sight_depth_gpu_identity_v1(in int sequence, in ptr expected_source, out bool certified, out int content_generation, out int content_revision, out int capture_binding, out bool source_matches, out bool available)",
+            [](void*data,calldata_t*args){read_depth_gpu_content(data,args,true);},f);
         proc_handler_add(procs,"void sight_depth_buffer_stats_v1(out int captures, out int completed, out int growths, out int uploads, out int loads, out int exact_reuses)",buffer_stats,f);
     }
     f->worker = std::thread(worker_main, f);
@@ -824,9 +872,14 @@ void render(void *data, gs_effect_t *)
        gs_get_color_space()==GS_CS_SRGB&&obs_source_get_color_space(target,3,spaces)==GS_CS_SRGB){
         if(f->revision_client.bind(target,changed))content=f->revision_client.read_bound(target,width,height);
     }else{f->revision_client.reset();changed=f->certified;}
-    if(changed||f->certified!=content.valid())++f->revision_binding;
+    if(changed||f->certified!=content.valid()||
+       (content.valid()&&!sight::interop::matches_source(f->revision_source,target))){
+        ++f->revision_binding;
+        f->revision_source=content.valid()?sight::interop::capture_source(target):sight::interop::CaptureSource{};
+    }
+    if(!f->revision_source)content={};
     f->certified=content.valid();
-    const DepthRevision current{f->revision_binding,content};
+    const DepthRevision current{f->revision_binding,content,f->revision_source};
     auto exact_texture=[&](){
         return !analysis_only&&f->exact_static&&!f->temporal_blend&&f->model_ready&&
             f->shared_candidate.load()&&f->output_texture.get()&&
