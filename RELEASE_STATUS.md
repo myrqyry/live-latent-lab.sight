@@ -708,3 +708,39 @@ preprocessor revision cases and all three new Sketch exact/chain
 cases. Five CI contracts passed. CPU ONNX and software OpenGL only;
 native CUDA texture certification, other producers and hosted
 platforms remain outstanding. No installation or publication.
+
+### Certified Depth Camera visual reuse and capture evidence (2026-12-05)
+
+Ported opt-in exact_static_depth to the public synchronous staged
+capture path. Only unsmoothed, directly attached, cooperating SDR
+inputs qualify. Visual modes can reuse a completed matching texture
+beyond ordinary freshness while the certificate remains valid.
+The original-source/share-depth mode continues capturing and
+publishing genuine inference results, with no timestamp extension
+or artificial sequence advancement. Geometry, generation, target
+identity, policy and certificate changes invalidate reuse; smoothing
+retains ordinary repeated inference. Existing GPU map leases and
+CPU snapshot layouts remain unchanged.
+
+The new source-local sight_depth_timed_v1 and sight_depth_content_v1
+procedures extend CPU snapshot reads with real capture time and OBS
+video-frame time; the latter also carries the captured certificate's
+generation, revision and binding, or zero fields for uncertified
+results. This describes the captured input, not a claim that the
+current live input is still unchanged. The opt-in setting is off by
+default. No GPU lease content-revision ABI has been added here.
+
+Real Depth Anything V2 red test measured 66 extra completions and
+65 captures during the stable interval; green measured zero of
+both with identical output. Switching to analysis mode rejected the
+expired visual result, then produced fresh shared maps. Certificate
+withdrawal, regain, content change/restoration, smoothing and
+unsmoothed recovery passed. The final test also verified that actual
+capture time, video-frame time and sequence advance with analysis
+mode even for identical certified content.
+
+Final 67/67 selected CTests passed in 38.46 seconds, including the
+57 required names, existing depth rendering, shared GPU map lease,
+and the new sight_depth_exact_obs test. Five CI contracts passed.
+CPU ONNX/software OpenGL only; hardware CUDA and GPU-lease revision
+metadata remain unqualified. No installation or publication.

@@ -62,3 +62,20 @@ not hardware OpenGL, native CUDA inference, a real downstream
 HyperShader pairing, arbitrary filter chains, or frame-time gains.
 The private development line has separate native evidence; that
 evidence is not a substitute for testing this public integration.
+
+## Depth capture evidence (CPU snapshots)
+
+Depth Camera's optional "Reuse certified unchanged input" setting
+allows visual reuse for cooperating direct SDR sources with temporal
+smoothing disabled. Original-source/share-depth continues real capture
+and inference even for unchanged input. The existing CPU snapshot ABI
+can also be read through sight_depth_timed_v1, which returns capture_ms
+(monotonic milliseconds) and video_frame (OBS video-frame time in
+nanoseconds), or sight_depth_content_v1, which additionally returns
+certified, content_generation, content_revision and capture_binding.
+Both take the same inputs as sight_depth_read_v1 and preserve its
+freshness checks and known-sequence behavior. Inspect outputs only
+when available is true. Content evidence describes the actual captured
+input; it does not certify the present source after that capture.
+Uncertified captures return zero content fields. GPU lease layouts
+and metadata are unchanged by this port.

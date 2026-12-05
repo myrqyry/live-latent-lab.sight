@@ -26,6 +26,7 @@
 #include "core/sight_depth_v1.h"
 #include "core/depth_texture.hpp"
 #include "core/capture-target.hpp"
+#include "common/interop/revision_client.hpp"
 #include "core/shared_gpu_map.hpp"
 #include "core/sight_depth_gpu_v1.h"
 
@@ -82,6 +83,13 @@ std::pair<uint32_t, uint32_t> capture_dimensions(
     return {aligned(width), aligned(height)};
 }
 
+struct DepthRevision {
+    uint64_t binding=0;
+    sight::interop::ContentRevision content{};
+    bool matches(const DepthRevision& other)const{
+        return binding&&binding==other.binding&&content.valid()&&content==other.content;
+    }
+};
 struct DepthFilter : lll::SharedGpuMap {
     obs_source_t *context = nullptr;
     std::mutex input_mutex;
@@ -96,7 +104,8 @@ struct DepthFilter : lll::SharedGpuMap {
     std::atomic<uint64_t> model_generation{0};
     uint32_t frame_width = 0, frame_height = 0;
     uint32_t frame_source_width=0,frame_source_height=0;
-    uint64_t frame_capture_ms=0;
+    uint64_t frame_capture_ms=0,frame_video_frame=0;
+    DepthRevision frame_revision,output_revision,upload_revision,texture_revision;
     std::vector<uint8_t> input_rgba,capture_scratch,upload_scratch;
     std::atomic<int64_t> captures{0},completed{0},growths{0},uploads{0},loads{0};
     uint64_t texture_generation=0;
@@ -104,6 +113,11 @@ struct DepthFilter : lll::SharedGpuMap {
     std::atomic<uint32_t> edge{252};
     std::atomic<unsigned> cadence{4};
     std::atomic<int> temporal_blend{65};
+    std::atomic<bool> exact_static{false};
+    std::atomic<uint64_t> exact_reuses{0};
+    sight::interop::RevisionClient revision_client;
+    uint64_t revision_binding=1;
+    bool certified=false;
     std::atomic<bool> reject_stale_depth{false};
     // A disabled model should not leave a frozen map displayed indefinitely.
     std::atomic<unsigned> max_depth_age_seconds{5};
@@ -125,7 +139,7 @@ struct DepthFilter : lll::SharedGpuMap {
     std::vector<uint8_t> output_mask;
     uint32_t output_width = 0, output_height = 0;
     uint32_t output_source_width=0,output_source_height=0;
-    uint64_t output_capture_ms=0,output_sequence=0,output_generation=0;
+    uint64_t output_capture_ms=0,output_video_frame=0,output_sequence=0,output_generation=0;
     bool new_output = false;
     std::atomic<bool> reset_output_texture{false};
     bool announced_first_frame = false;
@@ -143,13 +157,13 @@ void resize_pixels(DepthFilter*f,std::vector<uint8_t>&v,size_t n){
     if(v.capacity()<n)++f->growths;
     v.resize(n);
 }
-bool try_submit(DepthFilter*f,uint64_t generation,uint32_t w,uint32_t h,uint32_t sw,uint32_t sh,uint64_t capture_ms){
+bool try_submit(DepthFilter*f,uint64_t generation,uint32_t w,uint32_t h,uint32_t sw,uint32_t sh,uint64_t capture_ms,const DepthRevision& revision={},uint64_t video_frame=0){
     std::unique_lock lock(f->input_mutex,std::try_to_lock);
     if(!lock||!f->model_ready||f->load_requested||f->stopping||f->frame_pending||
         generation!=f->model_generation||f->capture_scratch.size()!=size_t(w)*h*4)return false;
     f->capture_scratch.swap(f->input_rgba);
     f->frame_width=w;f->frame_height=h;f->frame_source_width=sw;f->frame_source_height=sh;
-    f->frame_capture_ms=capture_ms;f->frame_pending=true;++f->captures;
+    f->frame_capture_ms=capture_ms;f->frame_video_frame=video_frame;f->frame_revision=revision;f->frame_pending=true;++f->captures;
     f->next_capture=lll::next_depth_capture(f->render_number,f->cadence.load());
     lock.unlock();f->frame_cv.notify_one();return true;
 }
@@ -160,7 +174,7 @@ bool try_copy_depth(DepthFilter*f,uint32_t&w,uint32_t&h,uint64_t&generation){
        f->output_mask.size()!=size_t(f->output_width)*f->output_height||f->output_mask.empty())return false;
     resize_pixels(f,f->upload_scratch,f->output_mask.size());
     std::memcpy(f->upload_scratch.data(),f->output_mask.data(),f->output_mask.size());
-    w=f->output_width;h=f->output_height;generation=f->output_generation;f->new_output=false;
+    w=f->output_width;h=f->output_height;generation=f->output_generation;f->upload_revision=f->output_revision;f->new_output=false;
     return true;
 }
 bool observe_geometry(DepthFilter*f,obs_source_t* target,uint32_t w,uint32_t h){
@@ -201,7 +215,8 @@ void worker_main(DepthFilter *f)
     for (;;) {
         std::string model_path;
         uint32_t w = 0, h = 0,sw=0,sh=0;
-        uint64_t capture_ms=0;
+        uint64_t capture_ms=0,video_frame=0;
+        DepthRevision revision;
         uint64_t generation = 0;
         bool do_load = false;
         {
@@ -222,6 +237,7 @@ void worker_main(DepthFilter *f)
                 w = f->frame_width;
                 h = f->frame_height;
                 sw=f->frame_source_width;sh=f->frame_source_height;capture_ms=f->frame_capture_ms;
+                video_frame=f->frame_video_frame;revision=f->frame_revision;
                 frame.swap(f->input_rgba);
                 f->frame_pending = false;
             }
@@ -330,7 +346,8 @@ void worker_main(DepthFilter *f)
             f->output_width = w;
             f->output_height = h;
             f->output_source_width=sw;f->output_source_height=sh;
-            f->output_capture_ms=capture_ms;f->output_generation=generation;
+            f->output_capture_ms=capture_ms;f->output_video_frame=video_frame;f->output_generation=generation;
+            f->output_revision=f->exact_static&&!f->temporal_blend?revision:DepthRevision{};
             f->output_sequence=++depth_sequence;f->shared_candidate=f->output_sequence;
             f->new_output = true;
             f->last_successful_ms = monotonic_milliseconds();
@@ -352,7 +369,7 @@ void worker_main(DepthFilter *f)
     }
 }
 
-void read_depth(void* data,calldata_t* params)
+void read_depth_common(void* data,calldata_t* params,bool timed,bool content=false)
 {
     auto* f=static_cast<DepthFilter*>(data);
     calldata_set_bool(params,"available",false);
@@ -380,8 +397,22 @@ void read_depth(void* data,calldata_t* params)
     out->width=f->output_width;out->height=f->output_height;
     out->source_width=sw;out->source_height=sh;out->sequence=f->output_sequence;
     if(uint64_t(known)!=out->sequence)std::memcpy(out->pixels,f->output_mask.data(),count);
+    if(timed){
+        calldata_set_int(params,"capture_ms",f->output_capture_ms);
+        calldata_set_int(params,"video_frame",f->output_video_frame);
+    }
+    if(content){
+        const bool certified=f->output_revision.content.valid()&&f->exact_static&&!f->temporal_blend;
+        calldata_set_bool(params,"certified",certified);
+        calldata_set_int(params,"content_generation",certified?f->output_revision.content.generation:0);
+        calldata_set_int(params,"content_revision",certified?f->output_revision.content.revision:0);
+        calldata_set_int(params,"capture_binding",certified?f->output_revision.binding:0);
+    }
     calldata_set_bool(params,"available",true);
 }
+void read_depth(void* data,calldata_t* params){read_depth_common(data,params,false);}
+void read_depth_timed(void* data,calldata_t* params){read_depth_common(data,params,true);}
+void read_depth_content(void* data,calldata_t* params){read_depth_common(data,params,true,true);}
 
 void release_shared_texture(DepthFilter *f) { f->release_texture(); }
 
@@ -480,6 +511,7 @@ void buffer_stats(void*data,calldata_t*d){
     calldata_set_int(d,"captures",f->captures.load());calldata_set_int(d,"completed",f->completed.load());
     calldata_set_int(d,"growths",f->growths.load());calldata_set_int(d,"uploads",f->uploads.load());
     calldata_set_int(d,"loads",f->loads.load());
+    calldata_set_int(d,"exact_reuses",f->exact_reuses.load());
 }
 
 void *create(obs_data_t *settings, obs_source_t *context)
@@ -490,6 +522,7 @@ void *create(obs_data_t *settings, obs_source_t *context)
     f->edge = valid_edge(obs_data_get_int(settings, INFERENCE_EDGE));
     f->cadence = valid_cadence(obs_data_get_int(settings, INFERENCE_CADENCE));
     f->temporal_blend = valid_blend(obs_data_get_int(settings, TEMPORAL_BLEND));
+    f->exact_static=obs_data_get_bool(settings,"exact_static_depth");
     f->reject_stale_depth = obs_data_get_bool(settings, REJECT_STALE_DEPTH);
     f->max_depth_age_seconds = valid_max_age_seconds(
         obs_data_get_int(settings, MAX_DEPTH_AGE_SECONDS));
@@ -526,7 +559,9 @@ void *create(obs_data_t *settings, obs_source_t *context)
                 calldata_set_int(args,"bytes",f->shared_bytes.load());
             },f);
         proc_handler_add(procs,"void sight_depth_read_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out bool available)",read_depth,f);
-        proc_handler_add(procs,"void sight_depth_buffer_stats_v1(out int captures, out int completed, out int growths, out int uploads, out int loads)",buffer_stats,f);
+        proc_handler_add(procs,"void sight_depth_timed_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out int capture_ms, out int video_frame, out bool available)",read_depth_timed,f);
+        proc_handler_add(procs,"void sight_depth_content_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out int capture_ms, out int video_frame, out bool certified, out int content_generation, out int content_revision, out int capture_binding, out bool available)",read_depth_content,f);
+        proc_handler_add(procs,"void sight_depth_buffer_stats_v1(out int captures, out int completed, out int growths, out int uploads, out int loads, out int exact_reuses)",buffer_stats,f);
     }
     f->worker = std::thread(worker_main, f);
     if (f->load_requested)
@@ -569,18 +604,21 @@ void update(void *data, obs_data_t *settings)
     const std::string selected = path ? path : "";
     const uint32_t edge = valid_edge(obs_data_get_int(settings, INFERENCE_EDGE));
     f->cadence = valid_cadence(obs_data_get_int(settings, INFERENCE_CADENCE));
-    f->temporal_blend = valid_blend(obs_data_get_int(settings, TEMPORAL_BLEND));
+    const auto blend=valid_blend(obs_data_get_int(settings,TEMPORAL_BLEND));
+    const bool exact=obs_data_get_bool(settings,"exact_static_depth");
     f->reject_stale_depth = obs_data_get_bool(settings, REJECT_STALE_DEPTH);
     f->max_depth_age_seconds = valid_max_age_seconds(
         obs_data_get_int(settings, MAX_DEPTH_AGE_SECONDS));
-    f->view_mode = static_cast<int>(std::clamp<int64_t>(
-        obs_data_get_int(settings, VIEW_MODE), 0, 2));
+    const int view=static_cast<int>(std::clamp<int64_t>(obs_data_get_int(settings,VIEW_MODE),0,2));
     f->fog_amount = static_cast<int>(std::clamp<int64_t>(
         obs_data_get_int(settings, FOG_AMOUNT), 0, 100));
     {
         std::lock_guard lock(f->input_mutex);
         const bool reload = selected != f->requested_path;
-        if (!reload && edge == f->edge)
+        const bool policy_changed=exact!=f->exact_static||
+            ((exact||f->exact_static)&&((blend!=f->temporal_blend)||(view!=f->view_mode)));
+        f->view_mode=view;f->temporal_blend=blend;f->exact_static=exact;
+        if (!reload && edge == f->edge && !policy_changed)
             return;
         f->edge = edge;
         if (reload || !f->model_ready) {
@@ -615,6 +653,7 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_int(settings, INFERENCE_EDGE, 252);
     obs_data_set_default_int(settings, INFERENCE_CADENCE, 4);
     obs_data_set_default_int(settings, TEMPORAL_BLEND, 65);
+    obs_data_set_default_bool(settings,"exact_static_depth",false);
     obs_data_set_default_bool(settings, REJECT_STALE_DEPTH, false);
     obs_data_set_default_int(settings, MAX_DEPTH_AGE_SECONDS, 5);
     obs_data_set_default_int(settings, VIEW_MODE, 0);
@@ -697,6 +736,8 @@ obs_properties_t *properties(void *data)
         "Slow models already compute less frequently than OBS renders.");
     obs_properties_add_int_slider(p, TEMPORAL_BLEND,
         "Temporal smoothing (reuse previous map, %)", 0, 95, 5);
+    auto* exact=obs_properties_add_bool(p,"exact_static_depth","Reuse certified unchanged input");
+    obs_property_set_long_description(exact,"Only unsmoothed depth from a cooperating direct SDR source. Analysis-only mode continues real capture and publishes content evidence without extending snapshot freshness.");
     auto *reject = obs_properties_add_bool(p, REJECT_STALE_DEPTH,
         "Reject stale depth at changed pixels (experimental)");
     obs_property_set_long_description(reject,
@@ -734,12 +775,14 @@ void render(void *data, gs_effect_t *)
     auto *f = static_cast<DepthFilter *>(data);
     obs_source_t *target = obs_filter_get_target(f->context);
     if (!target || !obs_filter_get_parent(f->context)) {
+        f->revision_client.reset();++f->revision_binding;f->certified=false;
         obs_source_skip_video_filter(f->context);
         return;
     }
     const uint32_t width = obs_source_get_base_width(target);
     const uint32_t height = obs_source_get_base_height(target);
     if (!width || !height) {
+        f->revision_client.reset();++f->revision_binding;f->certified=false;
         obs_source_skip_video_filter(f->context);
         return;
     }
@@ -772,8 +815,31 @@ void render(void *data, gs_effect_t *)
     const auto generation=f->model_generation.load();
     const auto [pw, ph] = capture_dimensions(width, height, f->edge.load());
     ++f->render_number;
-
-    if (f->model_ready && f->wants_frame &&
+    auto* parent=obs_filter_get_parent(f->context);
+    const bool analysis_only=f->view_mode==2;
+    const gs_color_space spaces[]={GS_CS_SRGB,GS_CS_SRGB_16F,GS_CS_709_EXTENDED};
+    sight::interop::ContentRevision content;
+    bool changed=false;
+    if(f->exact_static&&!f->temporal_blend&&target==parent&&!gs_get_effect()&&
+       gs_get_color_space()==GS_CS_SRGB&&obs_source_get_color_space(target,3,spaces)==GS_CS_SRGB){
+        if(f->revision_client.bind(target,changed))content=f->revision_client.read_bound(target,width,height);
+    }else{f->revision_client.reset();changed=f->certified;}
+    if(changed||f->certified!=content.valid())++f->revision_binding;
+    f->certified=content.valid();
+    const DepthRevision current{f->revision_binding,content};
+    auto exact_texture=[&](){
+        return !analysis_only&&f->exact_static&&!f->temporal_blend&&f->model_ready&&
+            f->shared_candidate.load()&&f->output_texture.get()&&
+            f->texture_generation==f->model_generation.load()&&f->texture_revision.matches(current);
+    };
+    bool pending=false;
+    if(!analysis_only&&content.valid()&&!exact_texture()){
+        std::unique_lock out(f->output_mutex,std::try_to_lock);
+        pending=!out||(f->new_output&&f->output_sequence&&f->output_generation==generation&&
+            f->output_revision.matches(current));
+    }
+    if(exact_texture())++f->exact_reuses;
+    if (!exact_texture()&&!pending&&f->model_ready && f->wants_frame &&
         lll::depth_capture_due(f->render_number, f->next_capture) &&
         f->wants_frame.exchange(false)) {
         bool submitted = false;
@@ -794,10 +860,11 @@ void render(void *data, gs_effect_t *)
                 gs_matrix_identity();
                 gs_ortho(0, static_cast<float>(width), 0,
                     static_cast<float>(height), -100, 100);
-                const uint64_t capture_ms=monotonic_milliseconds();
+                const uint64_t capture_ms=monotonic_milliseconds(),video_frame=obs_get_video_frame_time();
                 struct vec4 clear;vec4_zero(&clear);gs_clear(GS_CLEAR_COLOR,&clear,0,0);
                 gs_blend_state_push();gs_blend_function(GS_BLEND_ONE,GS_BLEND_ZERO);
-                sight_draw_analysis_source(target);
+                if(content.valid()&&!analysis_only)obs_source_skip_video_filter(f->context);
+                else sight_draw_analysis_source(target);
                 gs_blend_state_pop();
                 gs_matrix_pop();
                 gs_projection_pop();
@@ -814,7 +881,11 @@ void render(void *data, gs_effect_t *)
                             resize_pixels(f,frame,size_t(pw)*ph*4);
                             for(uint32_t y=0;y<ph;++y)
                                 std::memcpy(frame.data()+size_t(y)*pw*4,pixels+size_t(y)*pitch,pw*4);
-                            submitted=try_submit(f,generation,pw,ph,width,height,capture_ms);
+                            DepthRevision tag{};
+                            if(content.valid()&&obs_filter_get_target(f->context)==target&&
+                               obs_filter_get_parent(f->context)==parent&&
+                               f->revision_client.read_bound(target,width,height)==content)tag=current;
+                            submitted=try_submit(f,generation,pw,ph,width,height,capture_ms,tag,video_frame);
                         }
                         gs_stagesurface_unmap(f->stage);
                     }
@@ -832,7 +903,7 @@ void render(void *data, gs_effect_t *)
     if(try_copy_depth(f,mw,mh,output_gen)&&output_gen==f->model_generation){
         const auto transfer=f->output_texture.update(mw,mh,f->upload_scratch);
         if(transfer!=lll::DepthTransfer::Failed){
-            f->texture_generation=output_gen;
+            f->texture_generation=output_gen;f->texture_revision=f->upload_revision;
             if(transfer==lll::DepthTransfer::Uploaded)++f->uploads;
         }else{
             // Retry the latest result even if new_output was consumed by
@@ -845,7 +916,10 @@ void render(void *data, gs_effect_t *)
     }
     const uint64_t last_success = f->last_successful_ms.load();
     const uint64_t max_age_ms = uint64_t(f->max_depth_age_seconds.load()) * 1000;
-    if (!lll::depth_result_recent(monotonic_milliseconds(), last_success,
+    const bool exact_current=exact_texture()&&obs_filter_get_target(f->context)==target&&
+        obs_filter_get_parent(f->context)==parent&&f->revision_client.read_bound(target,width,height)==content;
+    if(content.valid()&&!exact_current){obs_source_skip_video_filter(f->context);return;}
+    if (!exact_current&&!lll::depth_result_recent(monotonic_milliseconds(), last_success,
                                   max_age_ms)) {
         if (last_success && !f->announced_expired_depth) {
             blog(LOG_WARNING,

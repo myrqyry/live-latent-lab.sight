@@ -298,3 +298,13 @@ if(SIGHT_XVFB_RUN AND SIGHT_ANIMEGAN_MODEL AND TARGET sight_preprocessors_obs_sm
         endif()
     endif()
 endif()
+
+if(SIGHT_XVFB_RUN AND SIGHT_DEPTH_MODEL AND TARGET sight_preprocessors_obs_smoke)
+    add_test(NAME sight_depth_exact_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+            "$<TARGET_FILE:live-latent-lab-sight>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_depth_exact_obs PROPERTIES TIMEOUT 90
+        ENVIRONMENT "SIGHT_DEPTH_EXACT_MODEL=${SIGHT_DEPTH_MODEL}")
+endif()

@@ -1,5 +1,6 @@
 #include <obs.h>
 #include "../src/common/interop/renderloom_revision_v1.h"
+#include "../src/core/sight_depth_v1.h"
 #include <atomic>
 #include <obs-module.h>
 #include <graphics/graphics.h>
@@ -66,7 +67,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
     const uint8_t *bytes = rgba.data();
     obs_enter_graphics();
     p->tex = gs_texture_create(W, H, GS_RGBA, 1, &bytes, 0);
-    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")){
+    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")){
         // A mirrored asymmetric pattern changes the actual spatial content.
         for(uint32_t y=0;y<H;++y)
             for(uint32_t x=0;x<W/2;++x)
@@ -75,7 +76,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
         p->alternate=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);
     }
     obs_leave_graphics();
-    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")){
+    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")){
         proc_handler_add(obs_source_get_proc_handler(source),RENDERLOOM_REVISION_DECL_V1,
             [](void*context,calldata_t*a){
                 auto*p=static_cast<renderloom_revision_provider_v1*>(calldata_ptr(a,"provider"));
@@ -584,6 +585,151 @@ int main(int argc, char **argv)
         good &= refreshed&&fallback&&settings_refresh;
         obs_source_filter_remove(source,filter);obs_source_release(filter);obs_data_release(cfg);
         obs_source_release(source);drain_ui();obs_shutdown();return good?0:1;
+    }
+
+    if(const char*model=std::getenv("SIGHT_DEPTH_EXACT_MODEL")){
+        auto*cfg=obs_data_create();
+        obs_data_set_string(cfg,"model_path",model);
+        obs_data_set_int(cfg,"temporal_blend",0);
+        obs_data_set_bool(cfg,"exact_static_depth",true);
+        obs_data_set_int(cfg,"inference_cadence",1);
+        obs_data_set_int(cfg,"max_depth_age_seconds",2);
+        auto*filter=obs_source_create_private("lll.sight.depth_filter","Depth exact",cfg);
+        if(!filter){obs_data_release(cfg);obs_source_release(source);obs_shutdown();return 1;}
+        obs_source_filter_add(source,filter);
+        auto count=[&](const char*key){
+            calldata_t args{};
+            const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_buffer_stats_v1",&args);
+            const auto n=ok?calldata_int(&args,key):-1;
+            calldata_free(&args);return n;
+        };
+        auto await=[&](const std::vector<uint8_t>&old,int64_t before){
+            for(int i=0;i<300;++i){
+                if(render(source,output)&&count("completed")>before&&changed(output,old)>W*H/100){
+                    unsigned low=255,high=0;bool gray=true;
+                    for(size_t p=0;p<output.size();p+=4){
+                        low=std::min(low,unsigned(output[p]));high=std::max(high,unsigned(output[p]));
+                        gray &= output[p]==output[p+1]&&output[p]==output[p+2];
+                    }
+                    if(gray&&high>low+10)return true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            }
+            return false;
+        };
+        bool good=await(baseline,0);
+        for(int j=0;j<15;++j){render(source,output);std::this_thread::sleep_for(std::chrono::milliseconds(40));}
+        const auto settled=output;
+        const auto start=count("completed"),staged=count("captures");
+        bool same=true;
+        for(int j=0;j<70;++j){
+            same &= render(source,output)&&output==settled;
+            std::this_thread::sleep_for(std::chrono::milliseconds(45));
+        }
+        const auto extra=count("completed")-start,extra_stage=count("captures")-staged;
+        std::cout<<"DEPTH_EXACT extra_submitted="<<extra<<" extra_staged="<<extra_stage<<" pixels_equal="<<same<<"\n";
+        good &= same&&extra==0&&extra_stage==0&&count("exact_reuses")>0;
+        // A cached visualization must never refresh the public capture timestamp.
+        obs_data_set_int(cfg,"view_mode",2);
+        obs_source_update(filter,cfg);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        sight_depth_v1 snap{};
+        auto read_depth=[&](){
+            snap.abi_version=SIGHT_DEPTH_ABI_V1;snap.struct_size=sizeof(snap);
+            calldata_t a{};calldata_set_ptr(&a,"snapshot",&snap);
+            calldata_set_int(&a,"max_age_ms",1000);calldata_set_int(&a,"known_sequence",0);
+            const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_read_v1",&a)&&calldata_bool(&a,"available");
+            calldata_free(&a);return ok;
+        };
+        const bool expired=!read_depth();
+        bool shared_fresh=false;
+        for(int j=0;j<150;++j){
+            if(render(source,output)&&read_depth()&&snap.source_width==W&&snap.source_height==H&&snap.sequence&&output==baseline){
+                shared_fresh=true;break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        std::cout<<"DEPTH_EXACT shared_expired="<<expired<<" shared_fresh="<<shared_fresh<<"\n";
+        good &= expired&&shared_fresh;
+        auto certified=[&](uint64_t expected,bool known){
+            sight_depth_v1 depth{};depth.abi_version=SIGHT_DEPTH_ABI_V1;depth.struct_size=sizeof(depth);
+            calldata_t a{};calldata_set_ptr(&a,"snapshot",&depth);
+            calldata_set_int(&a,"max_age_ms",1000);calldata_set_int(&a,"known_sequence",0);
+            const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_content_v1",&a)&&calldata_bool(&a,"available");
+            const bool match=ok&&depth.sequence&&calldata_bool(&a,"certified")==known&&
+                uint64_t(calldata_int(&a,"content_revision"))==expected&&
+                calldata_int(&a,"content_generation")== (known?1:0)&&
+                (calldata_int(&a,"capture_binding")>0)==known;
+            calldata_free(&a);return match;
+        };
+        auto wait_cert=[&](uint64_t expected,bool known,bool original=true){
+            for(int j=0;j<150;++j){
+                if(render(source,output)&&certified(expected,known)&&((output==baseline)==original))return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            }
+            return false;
+        };
+        const bool certified_initial=wait_cert(1,true);
+        struct Timing{uint64_t sequence=0,capture_ms=0,video_frame=0;};
+        auto timed=[&](){
+            Timing t;
+            sight_depth_v1 depth{};depth.abi_version=SIGHT_DEPTH_ABI_V1;depth.struct_size=sizeof(depth);
+            calldata_t a{};calldata_set_ptr(&a,"snapshot",&depth);
+            calldata_set_int(&a,"max_age_ms",1000);calldata_set_int(&a,"known_sequence",0);
+            if(proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_timed_v1",&a)&&calldata_bool(&a,"available")){
+                t={depth.sequence,uint64_t(calldata_int(&a,"capture_ms")),uint64_t(calldata_int(&a,"video_frame"))};
+            }
+            calldata_free(&a);return t;
+        };
+        Timing first{};
+        for(int j=0;j<30&&!first.sequence;++j){render(source,output);first=timed();std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+        const auto analysis_start=count("completed");
+        for(int j=0;j<30;++j){render(source,output);std::this_thread::sleep_for(std::chrono::milliseconds(40));}
+        Timing last{};
+        for(int j=0;j<30&&!last.sequence;++j){render(source,output);last=timed();std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+        const bool timing=first.sequence&&first.capture_ms&&first.video_frame&&last.sequence>first.sequence&&
+            last.capture_ms>first.capture_ms&&last.video_frame>first.video_frame;
+        std::cout<<"DEPTH_ANALYSIS_TIMING advancing="<<timing<<std::endl;
+        const bool continuous=timing&&count("completed")>analysis_start+1&&certified(1,true);
+        provider_valid=false;
+        const bool withdrawn=wait_cert(0,false);
+        provider_valid=true;
+        const bool regained=wait_cert(1,true);
+        alternate_requested=true;
+        const bool changed_revision=wait_cert(2,true,false);
+        alternate_requested=false;
+        const bool restored_revision=wait_cert(3,true);
+        obs_data_set_int(cfg,"temporal_blend",65);obs_source_update(filter,cfg);
+        const bool smoothing_uncertified=wait_cert(0,false);
+        obs_data_set_int(cfg,"temporal_blend",0);obs_source_update(filter,cfg);
+        const bool unsmoothed=wait_cert(3,true);
+        std::cout<<"DEPTH_ANALYSIS_CONTENT initial="<<certified_initial<<" continuous="<<continuous
+                 <<" withdrawn="<<withdrawn<<" regained="<<regained<<" changed="<<changed_revision
+                 <<" restored="<<restored_revision<<" smoothing_uncertified="<<smoothing_uncertified
+                 <<" unsmoothed="<<unsmoothed<<"\n";
+        good &= certified_initial&&continuous&&withdrawn&&regained&&changed_revision&&restored_revision&&smoothing_uncertified&&unsmoothed;
+        obs_data_set_int(cfg,"view_mode",0);obs_source_update(filter,cfg);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        alternate_requested=true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        bool refreshed=await(settled,start);
+        auto before=count("completed");
+        provider_valid=false;
+        for(int j=0;j<120&&count("completed")<before+2;++j){render(source,output);std::this_thread::sleep_for(std::chrono::milliseconds(35));}
+        bool unknown_resumed=count("completed")>=before+2;
+        // Temporal smoothing must retain its existing repeated inference behavior.
+        provider_valid=true;
+        obs_data_set_int(cfg,"temporal_blend",65);
+        obs_source_update(filter,cfg);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        before=count("completed");
+        for(int j=0;j<120&&count("completed")<before+2;++j){render(source,output);std::this_thread::sleep_for(std::chrono::milliseconds(35));}
+        const bool smoothing_resumed=count("completed")>=before+2;
+        std::cout<<"DEPTH_EXACT refreshed="<<refreshed<<" unknown_resumed="<<unknown_resumed<<" smoothing_resumed="<<smoothing_resumed<<"\n";
+        good &= refreshed&&unknown_resumed&&smoothing_resumed;
+        obs_source_filter_remove(source,filter);obs_source_release(filter);obs_data_release(cfg);
+        obs_source_release(source);drain_ui();obs_shutdown();
+        return good?0:1;
     }
 
     auto *settings = obs_data_create();
