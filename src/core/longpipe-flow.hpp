@@ -46,6 +46,7 @@ class LongpipeFlow {
     MatteWarpScratch warp_scratch_;
 #ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
     CudaWarpClient cuda_warp_;
+    bool small_warp_=false;
 #endif
 #if defined(USE_ONNX_MEDIAPIPE) && defined(SIGHT_ANIMEGAN_ONLY)
     std::unique_ptr<Ort::Env> env_;
@@ -66,11 +67,18 @@ public:
     bool ready()const{return ready_;}
     uint64_t runs()const{return runs_;}
     uint64_t cuda_warp_runs()const{return cuda_warp_runs_;}
+    uint64_t graph_replays()const{
+#ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
+        return cuda_warp_.graph_replays();
+#else
+        return 0;
+#endif
+    }
     const std::string&status()const{return status_;}
     void load(const std::string&path,unsigned cw,unsigned ch,bool prefer_gpu,bool require_cuda){
         reset();ready_=active_=false;runs_=cuda_warp_runs_=0;
 #ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
-        cuda_warp_.configure({});
+        cuda_warp_.configure({});small_warp_=false;
 #endif
         status_.clear();provider_.clear();flow_.clear();
 #if defined(USE_ONNX_MEDIAPIPE) && defined(SIGHT_ANIMEGAN_ONLY)
@@ -105,10 +113,12 @@ public:
                 throw std::runtime_error("Flow graph must match the selected Longpipe tier and orientation");
             ready_=true;provider_=provider?provider:"provider unknown";status_="Flow ready — "+provider_;
 #ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
-            // Explicit opt-in, XL only, and never for a CPU ORT session.
+            // Explicit opt-in; 640 requires its own flag. Never for CPU ORT.
             const char* requested=std::getenv("SIGHT_LONGPIPE_CUDA_WARP");
+            const char* small=std::getenv("SIGHT_LONGPIPE_CUDA_WARP_SMALL");
+            small_warp_=small&&std::string_view(small)=="1"&&std::max(cw_,ch_)==640;
             if(requested&&std::string_view(requested)=="1"&&
-               std::max(cw_,ch_)==1280&&provider_.find("CUDA")!=std::string::npos){
+               (std::max(cw_,ch_)==1280||small_warp_)&&provider_.find("CUDA")!=std::string::npos){
                 // An optional backend setup error must not disable the flow model.
                 try{cuda_warp_.configure(CudaWarpClient::sibling_library());}catch(...){}
             }
@@ -158,7 +168,7 @@ public:
                     throw std::runtime_error("Nonfinite flow");
                 bool used_cuda=false;
 #ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
-                if(n>=750000)used_cuda=cuda_warp_.try_apply(alpha,rgb,previous_alpha_,previous_rgb_,
+                if(n>=750000||(small_warp_&&n>=200000&&n<=256000))used_cuda=cuda_warp_.try_apply(alpha,rgb,previous_alpha_,previous_rgb_,
                     w,h,flow_,fw_,fh_,bw_,bh_,retention,changed);
 #endif
                 if(used_cuda)++cuda_warp_runs_;

@@ -3294,7 +3294,13 @@ int main(int argc, char **argv)
                     const auto runs=pos==std::string::npos?0ull:std::strtoull(desc.c_str()+pos+15,nullptr,10);
                     const bool ok=pos!=std::string::npos&&((std::string(mode)=="1"&&runs>0)||(std::string(mode)=="0"&&runs==0));
                     std::cout<<"SIGHT_CUDA_WARP_SMOKE expected="<<mode<<" runs="<<runs<<" pass="<<ok<<"\n";
-                    return ok;
+                    const char* graph=std::getenv("SIGHT_SMOKE_EXPECT_WARP_GRAPH");
+                    if(!graph)return ok;
+                    const auto gp=desc.find("graph replays=");
+                    const auto replay=gp==std::string::npos?0ull:std::strtoull(desc.c_str()+gp+14,nullptr,10);
+                    const bool good=gp!=std::string::npos&&((std::string(graph)=="1"&&replay>0)||(std::string(graph)=="0"&&replay==0));
+                    std::cout<<"SIGHT_WARP_GRAPH_SMOKE expected="<<graph<<" replays="<<replay<<" pass="<<good<<"\n";
+                    return ok&&good;
                 };
                 const auto initial_runs=flow_runs();
                 const auto first=center();

@@ -290,6 +290,12 @@ if(SIGHT_ENABLE_LONGPIPE_CUDA_WARP)
     add_test(NAME sight_cuda_warp_reference_parity COMMAND sight_cuda_warp_parity_test
         "$<TARGET_FILE:sight-longpipe-cuda-warp>")
     set_tests_properties(sight_cuda_warp_reference_parity PROPERTIES RUN_SERIAL TRUE TIMEOUT 30)
+    add_executable(sight_cuda_warp_graph_test tests/cuda-warp-graph-test.cpp)
+    target_include_directories(sight_cuda_warp_graph_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(sight_cuda_warp_graph_test PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+    add_test(NAME sight_cuda_warp_graph_replay COMMAND sight_cuda_warp_graph_test "$<TARGET_FILE:sight-longpipe-cuda-warp>")
+    set_tests_properties(sight_cuda_warp_graph_replay PROPERTIES RUN_SERIAL TRUE TIMEOUT 40)
+
 endif()
 
 
@@ -1993,6 +1999,42 @@ if(SIGHT_ENABLE_LONGPIPE_CUDA_WARP AND TARGET sight_obs_effect_render_smoke AND
                 "$<TARGET_FILE:sight_obs_effect_render_smoke>" "$<TARGET_FILE:live-latent-lab-sight>"
                 "${SIGHT_LONGPIPE_XL_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
         set_tests_properties(sight_longpipe_cuda_warp_${mode}_obs PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
-            ENVIRONMENT "SIGHT_ONNX_DEVICE=cuda;SIGHT_SMOKE_EXPECT_ONNX_DEVICE=cuda;LIBGL_ALWAYS_SOFTWARE=1;SIGHT_SMOKE_CUTOUT_DEVICE=2;SIGHT_SMOKE_WIDTH=1280;SIGHT_SMOKE_HEIGHT=768;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_CUTOUT_MODEL=2;SIGHT_SMOKE_CUTOUT_FLOW=${SIGHT_LONGPIPE_XL_FLOW};SIGHT_SMOKE_CUTOUT_FLOW_EXPECT=stationary stabilization;SIGHT_SMOKE_CUTOUT_SHARED=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_LONGPIPE_XL_IMAGE};SIGHT_SMOKE_EXPECT_FOREGROUND=1;SIGHT_SMOKE_HOLD_MS=2200;SIGHT_SMOKE_CUTOUT_FLOW_MOVE=${SIGHT_LONGPIPE_XL_MOVED_IMAGE};SIGHT_LONGPIPE_CUDA_WARP=${warp};SIGHT_SMOKE_EXPECT_CUDA_WARP=${expect};SIGHT_LONGPIPE_CUDA_WARP_RESERVE_MIB=${reserve}")
+            ENVIRONMENT "SIGHT_ONNX_DEVICE=cuda;SIGHT_SMOKE_EXPECT_ONNX_DEVICE=cuda;LIBGL_ALWAYS_SOFTWARE=1;SIGHT_SMOKE_CUTOUT_DEVICE=2;SIGHT_SMOKE_WIDTH=1280;SIGHT_SMOKE_HEIGHT=768;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_CUTOUT_MODEL=2;SIGHT_SMOKE_CUTOUT_FLOW=${SIGHT_LONGPIPE_XL_FLOW};SIGHT_SMOKE_CUTOUT_FLOW_EXPECT=stationary stabilization;SIGHT_SMOKE_CUTOUT_SHARED=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_LONGPIPE_XL_IMAGE};SIGHT_SMOKE_EXPECT_FOREGROUND=1;SIGHT_SMOKE_HOLD_MS=2200;SIGHT_SMOKE_CUTOUT_FLOW_MOVE=${SIGHT_LONGPIPE_XL_MOVED_IMAGE};SIGHT_LONGPIPE_CUDA_WARP=${warp};SIGHT_SMOKE_EXPECT_CUDA_WARP=${expect};SIGHT_LONGPIPE_CUDA_WARP_SMALL=0;SIGHT_LONGPIPE_CUDA_WARP_GRAPH=1;SIGHT_SMOKE_EXPECT_WARP_GRAPH=0;SIGHT_LONGPIPE_CUDA_WARP_RESERVE_MIB=${reserve}")
+    endforeach()
+endif()
+
+
+# The packed transfer / CUDA graph path is separately opt-in at 640x400.
+set(SIGHT_LONGPIPE_LARGE_MODEL "" CACHE FILEPATH "Local Longpipe Large landscape model")
+set(SIGHT_LONGPIPE_LARGE_FLOW "" CACHE FILEPATH "Matching Large flow graph")
+set(SIGHT_LONGPIPE_LARGE_IMAGE "" CACHE FILEPATH "640x400 Large fixture")
+set(SIGHT_LONGPIPE_LARGE_MOVED_IMAGE "" CACHE FILEPATH "Translated Large fixture")
+if(SIGHT_ENABLE_LONGPIPE_CUDA_WARP AND TARGET sight_obs_effect_render_smoke AND
+   SIGHT_IMAGE_SOURCE_MODULE AND SIGHT_LONGPIPE_LARGE_MODEL AND SIGHT_LONGPIPE_LARGE_FLOW AND
+   SIGHT_LONGPIPE_LARGE_IMAGE AND SIGHT_LONGPIPE_LARGE_MOVED_IMAGE)
+    foreach(file IN ITEMS SIGHT_LONGPIPE_LARGE_MODEL SIGHT_LONGPIPE_LARGE_FLOW SIGHT_LONGPIPE_LARGE_IMAGE SIGHT_LONGPIPE_LARGE_MOVED_IMAGE)
+        if(NOT EXISTS "${${file}}")
+            message(FATAL_ERROR "Missing Large warp fixture: ${file}")
+        endif()
+    endforeach()
+    foreach(mode IN ITEMS small_off direct graph)
+        set(small 1)
+        set(graph 0)
+        set(expect 1)
+        set(expect_graph 0)
+        if(mode STREQUAL "small_off")
+            set(small 0)
+            set(graph 1)
+            set(expect 0)
+        elseif(mode STREQUAL "graph")
+            set(graph 1)
+            set(expect_graph 1)
+        endif()
+        add_test(NAME sight_longpipe_large_warp_${mode}_obs
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_obs_effect_render_smoke>" "$<TARGET_FILE:live-latent-lab-sight>"
+                "${SIGHT_LONGPIPE_LARGE_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_longpipe_large_warp_${mode}_obs PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
+            ENVIRONMENT "SIGHT_ONNX_DEVICE=cuda;SIGHT_SMOKE_EXPECT_ONNX_DEVICE=cuda;LIBGL_ALWAYS_SOFTWARE=1;SIGHT_SMOKE_CUTOUT_DEVICE=2;SIGHT_SMOKE_WIDTH=640;SIGHT_SMOKE_HEIGHT=400;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_CUTOUT_MODEL=2;SIGHT_SMOKE_CUTOUT_FLOW=${SIGHT_LONGPIPE_LARGE_FLOW};SIGHT_SMOKE_CUTOUT_FLOW_EXPECT=stationary stabilization;SIGHT_SMOKE_CUTOUT_SHARED=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_LONGPIPE_LARGE_IMAGE};SIGHT_SMOKE_EXPECT_FOREGROUND=1;SIGHT_SMOKE_HOLD_MS=2200;SIGHT_SMOKE_CUTOUT_FLOW_MOVE=${SIGHT_LONGPIPE_LARGE_MOVED_IMAGE};SIGHT_LONGPIPE_CUDA_WARP=1;SIGHT_LONGPIPE_CUDA_WARP_SMALL=${small};SIGHT_LONGPIPE_CUDA_WARP_GRAPH=${graph};SIGHT_SMOKE_EXPECT_CUDA_WARP=${expect};SIGHT_SMOKE_EXPECT_WARP_GRAPH=${expect_graph};SIGHT_LONGPIPE_CUDA_WARP_RESERVE_MIB=256")
     endforeach()
 endif()

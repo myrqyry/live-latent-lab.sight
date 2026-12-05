@@ -117,4 +117,9 @@ if [[ -n "${SIGHT_SMOKE_EXPECT_CUDA_WARP:-}" ]] &&
     echo 'FAIL: expected CUDA warp selection was not exercised' >&2
     exit 1
 fi
+if [[ -n "${SIGHT_SMOKE_EXPECT_WARP_GRAPH:-}" ]] &&
+    ! grep -Eq "SIGHT_WARP_GRAPH_SMOKE expected=${SIGHT_SMOKE_EXPECT_WARP_GRAPH} replays=[0-9]+ pass=1" "$log"; then
+    echo 'FAIL: expected CUDA graph selection was not exercised' >&2
+    exit 1
+fi
 exit "$status"

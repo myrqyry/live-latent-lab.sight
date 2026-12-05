@@ -228,3 +228,52 @@ warps when disabled or denied. A separate staged module passed the
 same enabled OBS smoke using its own matched ORT and external
 NVIDIA-only dependency directory. No live OBS install, performance
 gain or general camera/driver qualification is implied.
+
+## Packed transfers and optional CUDA graph replay (2026-12-05)
+
+The sidecar now uses two aligned reusable device arenas. Captures
+at or below 256000 pixels use packed host staging with pinned
+memory when available; larger captures retain separate direct
+transfers into the device arenas. Host allocation failure falls
+back to pageable staging where supported. Native stream creation
+and device allocation growth use the existing nonwaiting LLL GPU
+initialization lease. Ordinary steady-state transfer and compute
+do not hold that lease. Advisory VRAM reserve and two-context
+limit remain in effect. The public v1 apply return codes are
+unchanged (denial returns zero).
+
+The 640x400 Large tier requires SIGHT_LONGPIPE_CUDA_WARP_SMALL=1
+in addition to SIGHT_LONGPIPE_CUDA_WARP=1. Its eligible capture
+area is 200000 through 256000 pixels. Set
+SIGHT_LONGPIPE_CUDA_WARP_GRAPH=1 before creating the warp context
+to opt into graph replay with stable pinned staging addresses.
+Graph creation uses the nonwaiting initialization lease. An
+existing matching graph may replay while another initializer holds
+the lease; a needed graph rebuild can fall back to ordinary CUDA
+stream execution. Geometry, retention and buffer growth invalidate
+captured addresses/parameters. The graph is destroyed before the
+referenced allocations; failed instantiation uses the stream path.
+XL remains direct even when graph replay is requested.
+Backend status reports graph replays for the current model load,
+including retired history contexts. These flags remain off by default.
+
+Configure SIGHT_LONGPIPE_LARGE_MODEL, SIGHT_LONGPIPE_LARGE_FLOW,
+SIGHT_LONGPIPE_LARGE_IMAGE and SIGHT_LONGPIPE_LARGE_MOVED_IMAGE
+for three real OBS tests (small_off, direct, graph). Use the
+NVIDIA-only runtime directory and matched SDK described above.
+For isolated qualification provide an owner-only temporary
+LLL_GPU_INIT_LOCK_DIR; the normal runtime directory is used in
+ordinary operation. The graph-specific unit test creates its own
+lock directory and explicitly exercises contention.
+
+Local Linux tests: all three Large modes passed actual flow
+inference, movement/restoration and selection checks (0/2/2 CUDA
+warps and 0/0/2 graph replays). XL passed all three prior modes
+with graph requested but zero replays. The graph test checks
+changing inputs, growth denial, geometry/retention changes, reuse
+under a competing lease, rebuild fallback, recovery, default off,
+and exact CPU-reference pixels and counts. CUDA 12.9 Compute
+Sanitizer found zero errors in graph and 72-case reference parity
+tests. No controlled speedup measurement, resident model tensor
+handoff, audio scheduling or general hardware graphics qualification
+is claimed.

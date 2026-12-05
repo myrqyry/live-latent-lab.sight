@@ -906,3 +906,31 @@ Sidecar loader check had no unresolved dependencies/symbols.
 Local Linux native CUDA and software OpenGL, not hardware OpenGL,
 multi-plugin sustained contention, end-to-end performance gain or
 general redistribution qualification. No installation or push.
+
+### Longpipe packed CUDA transfer and graph replay (2026-12-05)
+
+Ported size-aware staging and opt-in graph replay while retaining
+the public v1 ABI, CPU fallback, two-slot cap and VRAM growth guard.
+Device growth and graph instantiation use existing shared nonwaiting
+GPU initialization admission; steady-state execution does not hold
+that lease. Large requires a separate opt-in; XL remains direct.
+Graph lifetime follows device/host addresses, geometry and retention.
+Model-local replay status includes retired history contexts.
+
+Red graph test against previous sidecar failed for missing stats
+symbol. Green graph regression passed exact pixels/counts, changing
+inputs, pressure denial/recovery, retention/geometry rebuild,
+competitor-held lease replay and direct-stream fallback, and default
+off. Final 64/64 CPU selection (all 57 required names) and five
+CI contracts passed. Matched SDK GPU selection passed 14/14,
+including RF-DETR, reference parity, graph test and six real
+Longpipe cases. Large 640x400 measured 0/2/2 native warps and
+0/0/2 graph replays for small-disabled/direct/graph, with the
+same measured centroid motion/restoration; XL graph requests
+correctly yield no replay. Both CUDA 12.9 Compute Sanitizer runs
+reported zero errors. The 23-file technical stage passed; external
+CUDA 13 dependencies remain required. This is not a new staged
+runtime execution or general redistribution qualification.
+CPU/ software OpenGL rendering with actual native CUDA inference
+and warping; no new performance claims, resident session handoff,
+Sound priority or cross-platform qualification. No install or push.

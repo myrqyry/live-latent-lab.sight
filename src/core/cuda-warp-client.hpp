@@ -10,10 +10,18 @@ class CudaWarpClient {
     void* lib_=nullptr;
     const sight_cuda_warp_api_v1* api_=nullptr;
     void* context_=nullptr;
+    using GraphStats=void(*)(void*,uint64_t*,uint64_t*);
+    GraphStats graph_stats_=nullptr;
+    uint64_t retired_replays_=0;
+    uint64_t current_replays()const noexcept{
+        uint64_t n=0;
+        if(context_&&graph_stats_)graph_stats_(context_,nullptr,&n);
+        return n;
+    }
     bool disabled_=false;
     void close() noexcept {
         release();
-        api_=nullptr;
+        api_=nullptr;graph_stats_=nullptr;
         if(lib_)dlclose(lib_);
         lib_=nullptr;
     }
@@ -26,6 +34,7 @@ class CudaWarpClient {
         api_=get?get():nullptr;
         if(!api_||api_->version!=1||api_->struct_size!=sizeof(sight_cuda_warp_api_v1)||
            !api_->create||!api_->destroy||!api_->apply){close();return false;}
+        graph_stats_=reinterpret_cast<GraphStats>(dlsym(lib_,"sight_cuda_warp_graph_stats_v1"));
         return true;
     }
 public:
@@ -33,14 +42,15 @@ public:
     ~CudaWarpClient(){close();}
     CudaWarpClient(const CudaWarpClient&)=delete;
     CudaWarpClient& operator=(const CudaWarpClient&)=delete;
+    uint64_t graph_replays()const noexcept{return retired_replays_+current_replays();}
     bool disabled()const noexcept{return disabled_;}
     bool requested()const noexcept{return !path_.empty();}
     void release()noexcept{
-        if(context_)api_->destroy(context_);
+        if(context_){retired_replays_+=current_replays();api_->destroy(context_);}
         context_=nullptr;
     }
     void configure(std::string path){
-        close();path_=std::move(path);disabled_=false;
+        close();path_=std::move(path);disabled_=false;retired_replays_=0;
     }
     // Resolve beside the calling module, never from cwd or a search-path name.
     static std::string sibling_library(){
