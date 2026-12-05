@@ -26,7 +26,7 @@ def configure(root, work, target, version):
             f'-DSIGHT_NATIVE_OBS_VERSION={version}']
 
 
-REQUIRED_NATIVE_TESTS = ("sight_native_ort_utf8", "sight_tasks_platform_policy", "sight_native_vrm_asset", "sight_native_install_guard")
+REQUIRED_NATIVE_TESTS = ("sight_native_ort_utf8", "sight_tasks_platform_policy", "sight_native_vrm_asset", "sight_native_install_guard", "sight_native_ocr_output")
 
 
 def stage(root, installed, stage_root, target, version):
