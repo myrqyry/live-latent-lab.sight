@@ -1878,3 +1878,44 @@ if(SIGHT_ENABLE_CUDA_TEXTURE_INTEROP AND SIGHT_ENABLE_CUDA_DEPTH_IO AND
     target_include_directories(sight_concurrent_cuda_obs_test PRIVATE "${SIGHT_OBS_INCLUDE}")
     target_link_libraries(sight_concurrent_cuda_obs_test PRIVATE "${SIGHT_OBS_LIBRARY}")
 endif()
+# Optional real-model RF-DETR qualification; no weights are bundled.
+set(SIGHT_RFDETR_TEST_MODEL "" CACHE FILEPATH "Qualified RF-DETR Nano ONNX model")
+set(SIGHT_RFDETR_TEST_RGBA "" CACHE FILEPATH "768x576 dog/bicycle RGBA fixture")
+set(SIGHT_RFDETR_TEST_IMAGE "" CACHE FILEPATH "Corresponding dog/bicycle image")
+if(EXISTS "${SIGHT_RFDETR_TEST_MODEL}" AND EXISTS "${SIGHT_RFDETR_TEST_MODEL}.labels.txt")
+    if(EXISTS "${SIGHT_RFDETR_TEST_RGBA}")
+        add_executable(sight_rfdetr_detector_real_test tests/rfdetr_detector_real_test.cpp)
+        target_include_directories(sight_rfdetr_detector_real_test PRIVATE src "${SIGHT_ORT_INCLUDE}")
+        target_link_libraries(sight_rfdetr_detector_real_test PRIVATE "${SIGHT_ORT_LIBRARY}")
+        set_target_properties(sight_rfdetr_detector_real_test PROPERTIES BUILD_RPATH "${_semantic_ort_dir};${SIGHT_ORT_LIB_DIR}")
+        if(EXISTS "${SIGHT_ORT_LIB_DIR}/libonnxruntime_providers_cuda.so")
+            add_test(NAME sight_rfdetr_detector_real COMMAND
+                bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/run-rfdetr-test.sh" "${_semantic_ort_dir}"
+                "$<TARGET_FILE:sight_rfdetr_detector_real_test>" "${SIGHT_RFDETR_TEST_MODEL}"
+                "${SIGHT_RFDETR_TEST_MODEL}.labels.txt" "${SIGHT_RFDETR_TEST_RGBA}" 768 576)
+            set_tests_properties(sight_rfdetr_detector_real PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE ENVIRONMENT "SIGHT_ONNX_DEVICE=cuda")
+        endif()
+        add_test(NAME sight_rfdetr_cpu_refusal COMMAND "$<TARGET_FILE:sight_rfdetr_detector_real_test>"
+            "${SIGHT_RFDETR_TEST_MODEL}" "${SIGHT_RFDETR_TEST_MODEL}.labels.txt" "${SIGHT_RFDETR_TEST_RGBA}" 768 576)
+        set_tests_properties(sight_rfdetr_cpu_refusal PROPERTIES ENVIRONMENT "SIGHT_ONNX_DEVICE=cpu" TIMEOUT 30)
+    endif()
+    if(EXISTS "${SIGHT_RFDETR_TEST_IMAGE}" AND SIGHT_XVFB_RUN AND SIGHT_IMAGE_SOURCE_MODULE)
+        add_executable(sight_rfdetr_obs_test tests/verify-rfdetr-obs.cpp)
+        target_include_directories(sight_rfdetr_obs_test PRIVATE "${SIGHT_OBS_INCLUDE}")
+        target_link_libraries(sight_rfdetr_obs_test PRIVATE "${SIGHT_OBS_LIBRARY}" pthread)
+        add_test(NAME sight_rfdetr_obs_cpu_refusal COMMAND
+            bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/run-rfdetr-test.sh" "${_semantic_ort_dir}"
+            "${SIGHT_XVFB_RUN}" -a -s "-screen 0 1280x720x24" "$<TARGET_FILE:sight_rfdetr_obs_test>"
+            "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data"
+            "${SIGHT_IMAGE_SOURCE_MODULE}" "${SIGHT_RFDETR_TEST_IMAGE}" "${SIGHT_RFDETR_TEST_MODEL}")
+        set_tests_properties(sight_rfdetr_obs_cpu_refusal PROPERTIES TIMEOUT 30 ENVIRONMENT "SIGHT_ONNX_DEVICE=cpu;LIBGL_ALWAYS_SOFTWARE=1")
+        if(EXISTS "${SIGHT_ORT_LIB_DIR}/libonnxruntime_providers_cuda.so")
+            add_test(NAME sight_rfdetr_obs_real COMMAND
+                bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/run-rfdetr-test.sh" "${_semantic_ort_dir}"
+                "${SIGHT_XVFB_RUN}" -a -s "-screen 0 1280x720x24" "$<TARGET_FILE:sight_rfdetr_obs_test>"
+                "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data"
+                "${SIGHT_IMAGE_SOURCE_MODULE}" "${SIGHT_RFDETR_TEST_IMAGE}" "${SIGHT_RFDETR_TEST_MODEL}")
+            set_tests_properties(sight_rfdetr_obs_real PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE ENVIRONMENT "SIGHT_ONNX_DEVICE=cuda")
+        endif()
+    endif()
+endif()

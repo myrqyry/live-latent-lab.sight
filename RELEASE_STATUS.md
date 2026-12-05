@@ -831,3 +831,37 @@ sight_depth_motion_endpoints_obs. Five CI contracts passed.
 CPU ONNX/software OpenGL; hardware graphics, downstream blending
 consumer and hosted native matrix remain outstanding. No install
 or push.
+
+### RF-DETR Nano object tracking (2026-12-05)
+
+Ported the optional RF-DETR Nano ONNX adapter into Unified Tracking's
+Objects mode, reusing object IDs, confidence and maximum-count controls,
+overlay, worker lifecycle and read-only object metadata. Existing
+MediaPipe TFLite and RTMW modes remain on their original paths. The
+qualified 384x384 RGB / 300-query / COCO-91 export requires an adjacent
+.onnx.labels.txt sidecar, a compatible CUDA-enabled ONNX Runtime and
+external NVIDIA libraries. No CPU-only fallback for RF-DETR. Model
+assets and CUDA libraries are not bundled by this change.
+
+Red adapter compile failed before the header existed. Actual CPU build
+and OBS negative tests passed explicit CUDA refusal and empty outputs;
+the 60-case selected regression (all 57 required names, six-mode
+Unified Tracking, two refusal cases) and five CI contracts passed.
+A fresh separate SDK-matched build used the repository's pinned
+Microsoft ORT 1.30.0 publisher acquisition (21 verified files) and
+external local CUDA 13 libraries. The first configure omitted explicit
+LiteRT SDK/runtime paths; corrected from the existing CPU build.
+All four RF-DETR cases passed in the separate build. Real native
+dog/bicycle detection, normalized valid boxes, tracker confirmation,
+confidence/count limits and invalid frame/label rejection passed.
+Actual OBS reported bicycle 0.9478 and dog 0.9065, CUDA provider
+(with possible CPU partitions), and stale results cleared after
+invalid model selection. Final repeat median 14.0012 ms, p95
+15.9151 ms over 20 timed native detector calls, not live OBS FPS.
+Both refusal cases were repeated in the CPU build. Test configuration
+is isolated and GPU cases explicitly set CUDA. See docs/rfdetr.md.
+
+This qualifies actual Linux CUDA inference with software OpenGL,
+not hardware graphics, general RF-DETR variants, sustained multi-model
+performance, a packaged release or other native platforms.
+No installation or push.

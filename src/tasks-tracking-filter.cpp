@@ -32,6 +32,7 @@
 #endif
 #include "core/holistic_tracker.hpp"
 #include "core/object_detector.hpp"
+#include "core/rfdetr_detector.hpp"
 #include "core/object_tracks.hpp"
 #include "core/object_overlay.hpp"
 #include "core/holistic_overlay_stability.hpp"
@@ -346,6 +347,8 @@ void worker_main(TrackingFilter *f) {
 #endif
     sight::HolisticTracker holistic_tracker;
     sight::ObjectDetector object_detector;
+    std::unique_ptr<sight::RfdetrDetector> rfdetr_detector;
+    int rfdetr_max_results=16;
     sight::ObjectTracks object_tracks;
     sight::HolisticOverlayStabilizer holistic_stabilizer;
     uint64_t applied_stability_epoch=0;
@@ -407,6 +410,7 @@ void worker_main(TrackingFilter *f) {
         const bool holistic=mode==Mode::Holistic,objects=mode==Mode::Object;
         const bool deduplicate=!objects;
         if(load) {
+            rfdetr_detector.reset();
             if(mode!=loaded_mode || mode==Mode::None||model.empty()){
                 tracker.unload();holistic_tracker.unload();object_detector.unload();
 #ifdef SIGHT_HAVE_RTMW
@@ -436,26 +440,40 @@ void worker_main(TrackingFilter *f) {
                     native.person_confidence,guard_dir,retry_marker);
             };
 #endif
+            auto extension=std::filesystem::path(model).extension().string();
+            std::transform(extension.begin(),extension.end(),extension.begin(),
+                [](unsigned char c){return static_cast<char>(std::tolower(c));});
+            const bool use_rfdetr=objects&&extension==".onnx";
+            std::string load_error,interrupted_marker;
+            auto load_rfdetr=[&](){
+                object_detector.unload();
+                try{
+                    rfdetr_detector=std::make_unique<sight::RfdetrDetector>();
+                    rfdetr_max_results=native.max_objects;
+                    if(rfdetr_detector->load(model,model+".labels.txt",true))return true;
+                    load_error=rfdetr_detector->error();
+                }catch(const std::exception& e){load_error=e.what();}
+                rfdetr_detector.reset();return false;
+            };
             const bool success=mode!=Mode::None&&!model.empty()&&(
 #ifdef SIGHT_HAVE_RTMW
                 kind==sight::TrackingKind::WholeBody
                 ? load_rtmw() :
 #endif
                 objects
-                ? object_detector.load(lib,model,float(f->object_score.load())/100.f,native.max_objects)
+                ? (use_rfdetr?load_rfdetr():object_detector.load(lib,model,float(f->object_score.load())/100.f,native.max_objects))
                 : holistic
                     ? holistic_tracker.load(lib,model,f->holistic_person_mask.load(),native.holistic)
                     : tracker.load(lib,model,kind,native.tasks));
             // Capture the actual load error before a failed engine is destroyed.
-            std::string load_error,interrupted_marker;
-            const char* provider="MediaPipe CPU";
+            const char* provider=rfdetr_detector?rfdetr_detector->provider().c_str():"MediaPipe CPU";
 #ifdef SIGHT_HAVE_RTMW
             if(mode==Mode::Rtmw){
                 provider=use_yolox?"LiteRT GPU (RTMW + YOLOX)":"LiteRT GPU (RTMW) + MediaPipe CPU detector";
                 if(!success&&rtmw_tracker){load_error=rtmw_tracker->last_error();interrupted_marker=rtmw_tracker->interrupted_marker();}
             } else
 #endif
-            if(!success)load_error=objects?object_detector.last_error():holistic?holistic_tracker.last_error():tracker.last_error();
+            if(!success&&!use_rfdetr)load_error=objects?object_detector.last_error():holistic?holistic_tracker.last_error():tracker.last_error();
             if(!success){
                 tracker.unload();holistic_tracker.unload();object_detector.unload();
 #ifdef SIGHT_HAVE_RTMW
@@ -510,8 +528,10 @@ void worker_main(TrackingFilter *f) {
                 continue;
             }
 #endif
-            if(success && objects)
-                blog(LOG_INFO,"[Sight/Object] SIGHT_OBJECT_NATIVE_20261113_W742 MediaPipe 1.2.3 detector ready");
+            if(success && objects){
+                if(use_rfdetr)blog(LOG_INFO,"[Sight/Object] SIGHT_RFDETR_CUDA_20261203 native RF-DETR detector ready");
+                else blog(LOG_INFO,"[Sight/Object] SIGHT_OBJECT_NATIVE_20261113_W742 MediaPipe 1.2.3 detector ready");
+            }
             else if(success && holistic)
                 blog(LOG_INFO,"[Sight/Holistic] SIGHT_HOLISTIC_NATIVE_V1_20261112_H153 single-graph video tracker loaded");
             else if(success)
@@ -520,8 +540,7 @@ void worker_main(TrackingFilter *f) {
                     kind==sight::TrackingKind::Body?"body":"hand",model.c_str());
             else if(!model.empty())
                 blog(LOG_ERROR,"[Sight/Tasks] Tracker load failed: %s",
-                    objects?object_detector.last_error().c_str():
-                    holistic?holistic_tracker.last_error().c_str():tracker.last_error().c_str());
+                    load_error.c_str());
             continue;
         }
         if(!f->model_ready||w==0||h==0||frame.size()!=size_t(w)*h*4) {
@@ -609,15 +628,16 @@ void worker_main(TrackingFilter *f) {
 #endif
         if(objects) {
             std::vector<sight::ObjectDetection> detected;
-            const bool success=object_detector.detect(
-                frame.data(),w,h,next_timestamp,detected);
+            const bool success=rfdetr_detector
+                ?rfdetr_detector->detect(frame.data(),w,h,float(f->object_score.load())/100.f,detected,rfdetr_max_results)
+                :object_detector.detect(frame.data(),w,h,next_timestamp,detected);
             const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-before).count();
             std::lock_guard input_lock(f->input_mutex);
             if(generation!=f->generation || !f->model_ready)continue;
             f->backend_status.health.record(success,elapsed,Clock::now());
             if(!success) {
                 blog(LOG_ERROR,"[Sight/Object] Native detection failed: %s",
-                     object_detector.last_error().c_str());
+                     rfdetr_detector?rfdetr_detector->error().c_str():object_detector.last_error().c_str());
                 std::lock_guard output_lock(f->output_mutex);
                 f->object_visible.clear();f->object_observed_at={};
                 f->overlay.clear();f->new_overlay=false;
@@ -1215,15 +1235,13 @@ void add_properties(obs_properties_t* p,obs_data_t* settings,Mode mode,const std
             default_dir=model_path.parent_path().string();
     }
     auto *model=obs_properties_add_path(p,key(MODEL_PATH).c_str(),
-        objects?"MediaPipe Object Detector model":"MediaPipe Tasks .task model",
-        OBS_PATH_FILE,objects?"TFLite model (*.tflite)":"MediaPipe task (*.task)",
+        objects?"Object detector model":"MediaPipe Tasks .task model",
+        OBS_PATH_FILE,objects?"Object models (*.tflite *.onnx)":"MediaPipe task (*.task)",
         default_dir.c_str());
-    if(objects) sight_diagnostics::add<sight_diagnostics::Format::Tflite>(p,model);
+    if(objects) sight_diagnostics::add<sight_diagnostics::Format::ObjectModel>(p,model);
     else sight_diagnostics::add<sight_diagnostics::Format::Task>(p,model);
     obs_property_set_long_description(model,objects
-        ? "Choose a MediaPipe-compatible object detector with TFLite metadata, "
-          "such as EfficientDet-Lite0. No model is bundled. Missing or invalid "
-          "models leave the source unchanged and never fabricate detections."
+        ? "Choose a MediaPipe-compatible TFLite detector, or the qualified RF-DETR Nano ONNX export with matching .onnx.labels.txt. RF-DETR requires CUDA; no CPU fallback. No model is bundled."
         : "Face, Pose or Gesture Recognizer model as appropriate. "
           "A missing or invalid model produces unmodified video, never simulated landmarks.");
     const auto runtime_dir=std::filesystem::path(own_library_path())
@@ -1232,12 +1250,13 @@ void add_properties(obs_properties_t* p,obs_data_t* settings,Mode mode,const std
         (holistic||objects) ? "MediaPipe 1.2.3 runtime (auto-detected)"
                          : "MediaPipe Tasks C runtime",
         OBS_PATH_FILE,"Shared library (*.so)",sight_preferences::browse(runtime_dir,true).c_str());
-    if(holistic||objects) sight_diagnostics::add<sight_diagnostics::Format::MediaPipe123>(p,runtime);
+    if(objects) sight_diagnostics::add<sight_diagnostics::Format::OptionalMediaPipe>(p,runtime);
+    else if(holistic) sight_diagnostics::add<sight_diagnostics::Format::MediaPipe123>(p,runtime);
     else sight_diagnostics::add<sight_diagnostics::Format::MediaPipe>(p,runtime);
     obs_property_set_long_description(runtime, (holistic||objects)
         ? "Sight automatically selects the verified 1.2.3 runtime installed "
           "beside this plugin. Browse only to override it or if no compatible "
-          "runtime was found. The older MediaPipe ABI is not Holistic-compatible."
+          "runtime was found. The older MediaPipe ABI is not Holistic-compatible. RF-DETR ONNX does not use this runtime."
         : "Face, Body and Gesture trackers support the verified legacy and "
           "official 1.2.3 runtimes.");
     auto *edge=obs_properties_add_list(p,key(EDGE).c_str(),"Tracking input resolution",
