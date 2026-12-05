@@ -15,7 +15,7 @@ the global OBS procedure handler. They are read-only cumulative counters.
 
 | Procedure | Output fields (all out int) | Meaning |
 | --- | --- | --- |
-| sight_preprocessor_stats_v1 | captures, completed, skipped, failed, depth_completed | Captured/processed/skipped/failed frames, successful Depth Anything V2 processing |
+| sight_preprocessor_stats_v1 | captures, completed, skipped, failed, depth_completed, exact_reuses | Captured/processed/skipped/failed frames, successful Depth Anything V2 processing, certified unchanged-output reuses |
 | sight_preprocessor_buffer_stats_v1 | growths, uploads | Cumulative capacity growth of instrumented capture/output pixel vectors and completed texture uploads; not a global allocation counter |
 | sight_preprocessor_teed_stats_v1 | teed_completed | Successful local TEED processing |
 | sight_preprocessor_pidinet_stats_v1 | pidinet_completed | Successful local PiDiNet processing (including Scribble) |
@@ -73,3 +73,35 @@ inspection, lifetime/aliasing verifier, real-model parity test,
 interactive OBS UI test or binary compatibility tool. Continue running
 native Rust/C++ builds and real libobs rendering tests when changing
 behavior. The original ControlNet Aux preprocessor family remains open.
+
+## Certified unchanged-input reuse
+
+Native Preprocessors optionally consumes the Renderloom source revision
+contract (src/common/interop/renderloom_revision_v1.h). Direct opaque SDR
+sources and immediately upstream cooperating settled filters can certify
+unchanged content. Discovery retains weak source identity; callbacks are
+called with graphics ownership and a live source reference. No link-time
+dependency or requirement to install Renderloom.
+
+The capture binds a nonzero generation/revision pair to its input and
+revalidates it after rendering. The worker, completed output and uploaded
+texture preserve the same tag. Settings generation, geometry, binding and
+certificate availability must match before reuse. A changed or missing
+certificate cannot extend the ordinary output freshness limit. Unknown
+inputs retain normal live processing. Expired pending results cannot
+suppress new captures. The exact_reuses counter counts render decisions,
+not inference jobs saved or a measured frame-rate improvement.
+
+Linux tests: sight_preprocessors_exact_obs uses a cooperating asymmetric
+pattern with real tick-latched changes; sight_preprocessors_hed_exact_obs
+also requires the optional SIGHT_HED_MODEL. Set
+SIGHT_RENDERLOOM_REVISION_MODULE to the path of a compatible locally built
+Renderloom module to enable sight_preprocessors_renderloom_exact_obs and,
+when HED is configured, sight_preprocessors_hed_renderloom_exact_obs.
+These tests load actual OBS modules, compare output pixels, and verify
+stable counts beyond the ordinary 2.5-second output freshness window.
+They also test changed content, unavailable certificates and recovery.
+
+This port qualifies Preprocessors as a consumer, not Sketch as a settled
+producer, shared map content-revision propagation, arbitrary filter
+chains, HDR, or CUDA-specific capture paths.

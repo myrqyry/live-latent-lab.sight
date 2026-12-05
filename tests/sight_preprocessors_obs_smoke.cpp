@@ -1,4 +1,6 @@
 #include <obs.h>
+#include "../src/common/interop/renderloom_revision_v1.h"
+#include <atomic>
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <callback/proc.h>
@@ -41,12 +43,14 @@ void drain_ui()
         item.first(item.second);
 }
 
-struct Pattern { gs_texture_t *tex = nullptr; };
+struct Pattern { gs_texture_t *tex = nullptr, *alternate=nullptr; bool changed=false; uint64_t revision=1; };
+std::atomic<bool> provider_valid{true};
+std::atomic<bool> alternate_requested{false};
 const char *pattern_name(void *) { return "Preprocessors test pattern"; }
 uint32_t pattern_width(void *) { return W; }
 uint32_t pattern_height(void *) { return H; }
 
-void *pattern_create(obs_data_t *, obs_source_t *)
+void *pattern_create(obs_data_t *, obs_source_t *source)
 {
     auto *p = new Pattern;
     std::vector<uint8_t> rgba(W * H * 4);
@@ -62,7 +66,28 @@ void *pattern_create(obs_data_t *, obs_source_t *)
     const uint8_t *bytes = rgba.data();
     obs_enter_graphics();
     p->tex = gs_texture_create(W, H, GS_RGBA, 1, &bytes, 0);
+    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")){
+        // A mirrored asymmetric pattern changes the actual spatial content.
+        for(uint32_t y=0;y<H;++y)
+            for(uint32_t x=0;x<W/2;++x)
+                for(unsigned c=0;c<4;++c)
+                    std::swap(rgba[(y*W+x)*4+c],rgba[(y*W+W-1-x)*4+c]);
+        p->alternate=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);
+    }
     obs_leave_graphics();
+    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")){
+        proc_handler_add(obs_source_get_proc_handler(source),RENDERLOOM_REVISION_DECL_V1,
+            [](void*context,calldata_t*a){
+                auto*p=static_cast<renderloom_revision_provider_v1*>(calldata_ptr(a,"provider"));
+                if(p&&p->size==sizeof(*p)&&p->abi==RENDERLOOM_REVISION_ABI_V1){
+                    p->context=context;
+                    p->read=[](void*opaque,uint64_t*g,uint64_t*r)->int{
+                        if(!provider_valid)return 0;
+                        *g=1;*r=static_cast<Pattern*>(opaque)->revision;return 1;
+                    };
+                }
+            },p);
+    }
     return p;
 }
 void pattern_destroy(void *data)
@@ -70,13 +95,23 @@ void pattern_destroy(void *data)
     auto *p = static_cast<Pattern *>(data);
     obs_enter_graphics();
     if (p->tex) gs_texture_destroy(p->tex);
+    if(p->alternate)gs_texture_destroy(p->alternate);
     obs_leave_graphics();
     delete p;
+}
+void pattern_tick(void*data,float){
+    auto*p=static_cast<Pattern*>(data);
+    if(!p->alternate)return;
+    const bool requested=alternate_requested.load();
+    if(requested==p->changed)return;
+    obs_enter_graphics();
+    p->changed=requested;++p->revision;
+    obs_leave_graphics();
 }
 void pattern_render(void *data, gs_effect_t *)
 {
     auto *p = static_cast<Pattern *>(data);
-    if (p->tex) obs_source_draw(p->tex, 0, 0, W, H, false);
+    if (auto*t=p->changed?p->alternate:p->tex) obs_source_draw(t, 0, 0, W, H, false);
 }
 
 obs_source_info pattern_info = {
@@ -88,6 +123,7 @@ obs_source_info pattern_info = {
     .destroy = pattern_destroy,
     .get_width = pattern_width,
     .get_height = pattern_height,
+    .video_tick = pattern_tick,
     .video_render = pattern_render,
 };
 
@@ -261,6 +297,7 @@ int main(int argc, char **argv)
         obs_source_release(source);obs_shutdown(); return 1;
     }
     obs_source_filter_add(source, filter);
+    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")){obs_source_inc_showing(source);obs_set_output_source(0,source);}
     auto reuse=[&](const char* label){
         if(!std::getenv("SIGHT_PREPROCESSORS_REUSE"))return true;
         int64_t growths=0,uploads=0;
@@ -652,6 +689,109 @@ int main(int argc, char **argv)
         }
     }
 
+    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")){
+        if(const char*model=std::getenv("SIGHT_PREPROCESSORS_HED_MODEL")){
+            auto*cfg=obs_data_create();
+            obs_data_set_string(cfg,"mode_id","hed");
+            obs_data_set_string(cfg,"hed_model_path",model);
+            obs_data_set_int(cfg,"hed_resolution",256);
+            obs_source_update(filter,cfg);obs_data_release(cfg);
+            const auto old=stat(filter,"hed_completed");
+            bool ready=false;
+            for(int i=0;i<200;++i){
+                if(render(source,output)&&stat(filter,"hed_completed")>old&&changed(output,baseline)>W*H/10){ready=true;break;}
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            }
+            if(!ready)return 1;
+        }
+        // Complete the selected native/ONNX mode first, then prove that the
+        // unchanged output survives the ordinary 2.5-second expiry.
+        auto settled=output;
+        for(int i=0;i<12;++i){render(source,settled);std::this_thread::sleep_for(std::chrono::milliseconds(40));}
+        const auto start=stat(filter,"completed");
+        const auto captures=stat(filter,"captures");
+        bool same=true;
+        for(int i=0;i<70;++i){
+            same &= render(source,output)&&output==settled;
+            std::this_thread::sleep_for(std::chrono::milliseconds(45));
+        }
+        const auto extra=stat(filter,"completed")-start;
+        const auto extra_captures=stat(filter,"captures")-captures;
+        std::cout<<"PREPROCESS_EXACT extra_completed="<<extra<<" extra_captures="<<extra_captures<<" pixels_equal="<<same<<"\n";
+        if(!same||extra||extra_captures)return 1;
+        alternate_requested=true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(70));
+        const auto reuse_before=stat(filter,"exact_reuses");
+        bool refreshed=false;
+        for(int i=0;i<100;++i){
+            render(source,output);
+            if(stat(filter,"completed")>start&&stat(filter,"exact_reuses")>reuse_before&&changed(output,settled)>W*H/100){refreshed=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        const auto refreshed_pixels=output;
+        provider_valid=false;
+        const auto before=stat(filter,"completed");
+        bool resumed=false;
+        for(int i=0;i<100;++i){
+            render(source,output);
+            if(stat(filter,"completed")>before+1&&output==refreshed_pixels){resumed=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        std::cout<<"PREPROCESS_EXACT refreshed="<<refreshed<<" unknown_resumed="<<resumed<<"\n";
+        if(!refreshed||!resumed)return 1;
+        if(const char* module_path=std::getenv("SIGHT_PREPROCESSORS_RENDERLOOM")){
+            obs_module_t* module=nullptr;
+            if(obs_open_module(&module,module_path,".")!=MODULE_SUCCESS||!obs_init_module(module))return 1;
+            auto* cfg=obs_data_create();
+            obs_data_set_bool(cfg,"opaque_opt_in",true);obs_data_set_bool(cfg,"exact_revision",true);
+            auto* cache=obs_source_create_private("renderloom_frame_reuse","Revision cache",cfg);obs_data_release(cfg);
+            if(!cache)return 1;
+            obs_source_filter_remove(source,filter);
+            obs_source_filter_add(source,cache);obs_source_filter_add(source,filter);
+            provider_valid=true;
+            const auto before_exact=stat(filter,"exact_reuses");
+            bool chain=false;
+            for(int i=0;i<200&&!chain;++i){
+                if(!render(source,output))break;
+                chain=stat(filter,"exact_reuses")>before_exact;
+                if(!chain)std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            const auto count=stat(filter,"completed"),cap=stat(filter,"captures");
+            auto rl_draws=[&](){
+                calldata_t args{};const bool ok=proc_handler_call(obs_source_get_proc_handler(cache),"renderloom_cache_status_v2",&args)&&calldata_bool(&args,"available");
+                auto n=ok?calldata_int(&args,"hits")+calldata_int(&args,"captures")+calldata_int(&args,"bypasses"):-1;
+                calldata_free(&args);return n;
+            };
+            const auto initial_draws=rl_draws();const auto reference=output;
+            bool same_chain=chain&&output.size()==refreshed_pixels.size();
+            if(same_chain)for(size_t i=0;i<output.size();++i)same_chain &= std::abs(int(output[i])-int(refreshed_pixels[i]))<=1;
+            if(chain)for(int i=0;i<70;++i){
+                same_chain &= render(source,output)&&output==reference;
+                std::this_thread::sleep_for(std::chrono::milliseconds(45));
+            }
+            const auto extra_draws=rl_draws()-initial_draws;
+            const bool reused=chain&&same_chain&&initial_draws>=0&&extra_draws==0&&stat(filter,"completed")==count&&stat(filter,"captures")==cap;
+            provider_valid=false;
+            bool lost=false;
+            for(int i=0;i<100&&!lost;++i){
+                render(source,output);lost=stat(filter,"completed")>count+1;
+                if(!lost)std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            provider_valid=true;
+            const auto recover_exact=stat(filter,"exact_reuses");
+            bool recovered=false;
+            for(int i=0;i<160&&!recovered;++i){
+                render(source,output);recovered=stat(filter,"exact_reuses")>recover_exact;
+                if(!recovered)std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            obs_source_filter_remove(source,cache);obs_source_release(cache);
+            std::cout<<"PREPROCESS_RENDERLOOM settled="<<chain<<" pixels="<<same_chain<<" extra_draws="<<extra_draws
+                     <<" reused="<<reused<<" lost="<<lost<<" recovered="<<recovered<<std::endl;
+            if(!reused||!lost||!recovered)return 1;
+        }
+        alternate_requested=false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
     auto *off = obs_data_create();
     obs_data_set_string(off, "mode_id", "off");
     obs_source_update(filter, off);
@@ -665,6 +805,7 @@ int main(int argc, char **argv)
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
     std::cout << "off_passthrough=" << passthrough << "\n";
+    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")){obs_set_output_source(0,nullptr);obs_source_dec_showing(source);}
     obs_source_filter_remove(source, filter);
     obs_source_release(filter);
     obs_source_release(source);

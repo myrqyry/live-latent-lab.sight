@@ -645,3 +645,35 @@ lease tests; five CI contracts passed. See docs/shared-gpu-map-v2.md.
 Qualification used CPU ONNX and software OpenGL; external consumer,
 hardware graphics, CUDA execution and hosted platforms still need
 separate evidence. No installation or push.
+
+### Renderloom revisions for Preprocessors (2026-12-05)
+
+Ported the optional revision client and certified input reuse to the
+current public Preprocessors worker without replacing its recycled
+synchronous capture or Rust/ONNX backend paths. Direct source and settled
+filter certificates carry weak identity, settings generation, dimensions
+and revision through capture, worker result and upload. Unknown or
+changed content resumes live processing. Revalidate before and after
+capture and before reuse; expired pending results cannot prevent fresh
+capture. Existing native stats gained exact_reuses, and the manifest,
+procedure declaration and callback order are synchronized.
+
+Red test on unchanged fixture: 166 extra captures and completed jobs
+over the measured interval. Green: zero extra captures or completions,
+identical pixels, changed input refresh, unavailable-certificate
+fallback. Actual locally built Renderloom module (SHA-256
+49b24fdee95d25a2a6cef168ff2683d7474e868e3d3b9a8c2b93285a26f1ed67)
+loaded upstream of native luminance and real HED preprocessing.
+Both pipelines settled, matched direct output (within one channel
+value), then had zero additional Renderloom draws, captures or
+processing jobs during the stable interval; fallback and recovery passed.
+
+Four exact-revision CTests are registered, two optional Renderloom
+pairings and two direct-source cases (HED requires local weights).
+Final 63/63 selected CTests include all 57 required names and the
+four revision cases. Five CI contracts and the native ABI check pass.
+The initial expanded regression caught callback output ordering drift;
+corrected it and reran the selection. CPU ONNX/software OpenGL only.
+Sketch producer certificates, depth/matte revision metadata, CUDA,
+hardware graphics and hosted platforms need separate qualification.
+No installation, model assets, or publication.
