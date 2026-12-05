@@ -404,7 +404,10 @@ void worker_main(U2NetFilter *f)
             f->output_motion = motion_sample;
             f->new_output = true;
             f->backend_status.detail=flow.status();
-            if(flow.ready())f->backend_status.detail+="; flow runs="+std::to_string(flow.runs());
+            if(flow.ready()){
+                f->backend_status.detail+="; flow runs="+std::to_string(flow.runs());
+                f->backend_status.detail+="; cuda warp runs="+std::to_string(flow.cuda_warp_runs());
+            }
             f->backend_status.health.record(true,inference_ms,Clock::now());
             accumulated_inference_ms += inference_ms;
             ++measured_frames;

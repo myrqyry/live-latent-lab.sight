@@ -3283,6 +3283,19 @@ int main(int argc, char **argv)
                     auto pos=desc.find("flow runs=");
                     return pos==std::string::npos?0ull:std::strtoull(desc.c_str()+pos+10,nullptr,10);
                 };
+                auto warp_expected=[&](){
+                    const char* mode=std::getenv("SIGHT_SMOKE_EXPECT_CUDA_WARP");
+                    if(!mode)return true;
+                    auto*props=obs_source_properties(filter);
+                    auto*label=props?obs_properties_get(props,"sight_backend_status"):nullptr;
+                    std::string desc=label?obs_property_description(label):"";
+                    if(props)obs_properties_destroy(props);
+                    const auto pos=desc.find("cuda warp runs=");
+                    const auto runs=pos==std::string::npos?0ull:std::strtoull(desc.c_str()+pos+15,nullptr,10);
+                    const bool ok=pos!=std::string::npos&&((std::string(mode)=="1"&&runs>0)||(std::string(mode)=="0"&&runs==0));
+                    std::cout<<"SIGHT_CUDA_WARP_SMOKE expected="<<mode<<" runs="<<runs<<" pass="<<ok<<"\n";
+                    return ok;
+                };
                 const auto initial_runs=flow_runs();
                 const auto first=center();
                 const auto seq=snap->sequence;
@@ -3318,7 +3331,7 @@ int main(int argc, char **argv)
                 const bool restored=pump(20)&&read(0)&&std::abs(center()-first)<.015&&flow_runs()>before_off;
                 std::cout<<"SIGHT_FLOW_MOTION="<<motion_ok<<" OFF="<<off<<" ON="<<on<<" RESTORED="<<restored
                     <<" center_before="<<first<<" center_moved="<<moved_center<<" center_restored="<<center()<<" flow_runs="<<flow_runs()<<"\n";
-                if(!(motion_ok&&off&&on&&restored)){obs_source_filter_remove(source,filter);obs_source_release(filter);obs_source_release(source);obs_shutdown();return 1;}
+                if(!(motion_ok&&off&&on&&restored&&warp_expected())){obs_source_filter_remove(source,filter);obs_source_release(filter);obs_source_release(source);obs_shutdown();return 1;}
             }
         }
         uint8_t lo = 255, hi = 0;

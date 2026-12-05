@@ -250,6 +250,49 @@ install(FILES
     DESTINATION data)
 
 enable_testing()
+
+# Optional independently loaded CUDA warp; the OBS module never links it.
+option(SIGHT_ENABLE_LONGPIPE_CUDA_WARP "Build opt-in Linux CUDA Longpipe warp sidecar" OFF)
+if(SIGHT_ENABLE_LONGPIPE_CUDA_WARP)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "Longpipe CUDA warp is only qualified on Linux")
+    endif()
+    if(NOT EXISTS "${SIGHT_ORT_LIB_DIR}/libonnxruntime_providers_cuda.so")
+        message(FATAL_ERROR "Longpipe CUDA warp requires a matching CUDA ONNX Runtime SDK")
+    endif()
+    if(CMAKE_VERSION VERSION_LESS 3.18)
+        message(FATAL_ERROR "Optional CUDA warp requires CMake 3.18 or newer")
+    endif()
+    enable_language(CUDA)
+    add_library(sight-longpipe-cuda-warp SHARED src/core/cuda-warp-backend.cu)
+    set_target_properties(sight-longpipe-cuda-warp PROPERTIES
+        CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_RUNTIME_LIBRARY Shared
+        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+        INSTALL_RPATH "$ORIGIN")
+    target_compile_options(sight-longpipe-cuda-warp PRIVATE
+        "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false;-Xcompiler=-fvisibility=hidden>")
+    set_property(SOURCE src/u2net-filter.cpp APPEND PROPERTY COMPILE_DEFINITIONS SIGHT_HAVE_LONGPIPE_CUDA_WARP)
+    add_dependencies(live-latent-lab-sight sight-longpipe-cuda-warp)
+    install(TARGETS sight-longpipe-cuda-warp LIBRARY DESTINATION bin/64bit)
+endif()
+find_package(Threads REQUIRED)
+add_executable(sight_cuda_warp_client_test tests/cuda-warp-client-test.cpp)
+target_include_directories(sight_cuda_warp_client_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(sight_cuda_warp_client_test PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+add_test(NAME sight_cuda_warp_missing_backend COMMAND sight_cuda_warp_client_test)
+if(SIGHT_ENABLE_LONGPIPE_CUDA_WARP)
+    add_test(NAME sight_cuda_warp_real_backend COMMAND sight_cuda_warp_client_test
+        "$<TARGET_FILE:sight-longpipe-cuda-warp>")
+    set_tests_properties(sight_cuda_warp_real_backend PROPERTIES RUN_SERIAL TRUE TIMEOUT 30)
+    add_executable(sight_cuda_warp_parity_test tests/cuda-warp-parity-test.cpp)
+    target_include_directories(sight_cuda_warp_parity_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(sight_cuda_warp_parity_test PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+    add_test(NAME sight_cuda_warp_reference_parity COMMAND sight_cuda_warp_parity_test
+        "$<TARGET_FILE:sight-longpipe-cuda-warp>")
+    set_tests_properties(sight_cuda_warp_reference_parity PROPERTIES RUN_SERIAL TRUE TIMEOUT 30)
+endif()
+
+
 add_executable(sight_native_ort_smoke tests/native_ort_smoke.cpp)
 target_include_directories(sight_native_ort_smoke PRIVATE src "${SIGHT_ORT_INCLUDE}")
 target_link_libraries(sight_native_ort_smoke PRIVATE "${SIGHT_ORT_LIBRARY}")
@@ -1918,4 +1961,38 @@ if(EXISTS "${SIGHT_RFDETR_TEST_MODEL}" AND EXISTS "${SIGHT_RFDETR_TEST_MODEL}.la
             set_tests_properties(sight_rfdetr_obs_real PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE ENVIRONMENT "SIGHT_ONNX_DEVICE=cuda")
         endif()
     endif()
+endif()
+
+
+# Explicit XL model/flow/image fixtures for the optional native warp path.
+set(SIGHT_LONGPIPE_XL_MODEL "" CACHE FILEPATH "Local Longpipe XL landscape model")
+set(SIGHT_LONGPIPE_XL_FLOW "" CACHE FILEPATH "Local matching XL optical flow graph")
+set(SIGHT_LONGPIPE_XL_IMAGE "" CACHE FILEPATH "1280x768 Longpipe XL fixture")
+set(SIGHT_LONGPIPE_XL_MOVED_IMAGE "" CACHE FILEPATH "Matching translated XL fixture")
+if(SIGHT_ENABLE_LONGPIPE_CUDA_WARP AND TARGET sight_obs_effect_render_smoke AND
+   SIGHT_IMAGE_SOURCE_MODULE AND SIGHT_LONGPIPE_XL_MODEL AND SIGHT_LONGPIPE_XL_FLOW AND
+   SIGHT_LONGPIPE_XL_IMAGE AND SIGHT_LONGPIPE_XL_MOVED_IMAGE)
+    foreach(file IN ITEMS SIGHT_LONGPIPE_XL_MODEL SIGHT_LONGPIPE_XL_FLOW SIGHT_LONGPIPE_XL_IMAGE SIGHT_LONGPIPE_XL_MOVED_IMAGE)
+        if(NOT EXISTS "${${file}}")
+            message(FATAL_ERROR "Missing XL warp fixture: ${file}")
+        endif()
+    endforeach()
+    foreach(mode IN ITEMS disabled enabled denied)
+        set(warp 1)
+        set(expect 0)
+        set(reserve 256)
+        if(mode STREQUAL "disabled")
+            set(warp 0)
+        elseif(mode STREQUAL "enabled")
+            set(expect 1)
+        else()
+            set(reserve 1048576)
+        endif()
+        add_test(NAME sight_longpipe_cuda_warp_${mode}_obs
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_obs_effect_render_smoke>" "$<TARGET_FILE:live-latent-lab-sight>"
+                "${SIGHT_LONGPIPE_XL_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_longpipe_cuda_warp_${mode}_obs PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
+            ENVIRONMENT "SIGHT_ONNX_DEVICE=cuda;SIGHT_SMOKE_EXPECT_ONNX_DEVICE=cuda;LIBGL_ALWAYS_SOFTWARE=1;SIGHT_SMOKE_CUTOUT_DEVICE=2;SIGHT_SMOKE_WIDTH=1280;SIGHT_SMOKE_HEIGHT=768;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_CUTOUT_MODEL=2;SIGHT_SMOKE_CUTOUT_FLOW=${SIGHT_LONGPIPE_XL_FLOW};SIGHT_SMOKE_CUTOUT_FLOW_EXPECT=stationary stabilization;SIGHT_SMOKE_CUTOUT_SHARED=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_LONGPIPE_XL_IMAGE};SIGHT_SMOKE_EXPECT_FOREGROUND=1;SIGHT_SMOKE_HOLD_MS=2200;SIGHT_SMOKE_CUTOUT_FLOW_MOVE=${SIGHT_LONGPIPE_XL_MOVED_IMAGE};SIGHT_LONGPIPE_CUDA_WARP=${warp};SIGHT_SMOKE_EXPECT_CUDA_WARP=${expect};SIGHT_LONGPIPE_CUDA_WARP_RESERVE_MIB=${reserve}")
+    endforeach()
 endif()

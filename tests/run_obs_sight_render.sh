@@ -112,4 +112,9 @@ if [[ -v SIGHT_SMOKE_HYPERSHADER_MODULE ]]; then
         exit 1
     fi
 fi
+if [[ -n "${SIGHT_SMOKE_EXPECT_CUDA_WARP:-}" ]] &&
+    ! grep -Eq "SIGHT_CUDA_WARP_SMOKE expected=${SIGHT_SMOKE_EXPECT_CUDA_WARP} runs=[0-9]+ pass=1" "$log"; then
+    echo 'FAIL: expected CUDA warp selection was not exercised' >&2
+    exit 1
+fi
 exit "$status"

@@ -865,3 +865,44 @@ This qualifies actual Linux CUDA inference with software OpenGL,
 not hardware graphics, general RF-DETR variants, sustained multi-model
 performance, a packaged release or other native platforms.
 No installation or push.
+
+### Optional Longpipe XL native CUDA warp (2026-12-05)
+
+Ported the independent worker-confined CUDA sidecar, CPU fallback,
+two-slot allocation cap and later advisory VRAM growth guard.
+Kept existing staged and CUDA tensor I/O code, build/runtime opt-in,
+stationary path and model selection. The main module has no sidecar
+DT_NEEDED dependency; stage checks require the sidecar only for
+explicit builds and check its relative RUNPATH. The private warp
+ABI is synchronous and output remains unchanged on refusal/fault.
+No graph replay, resident session integration, audio scheduling or
+cross-plugin GPU admission yet.
+
+The missing-header red test failed before implementation. The final
+CPU selection passed 66/66, including the 57 required names and
+ordinary Cutout, RF-DETR refusal and missing-sidecar checks. Five
+CI contracts passed. Real native warp tests passed all 72 exact
+reference cases, VRAM denial and growth/reuse, two slots and
+third-client recovery. The first system compute-sanitizer command
+could not find its injection library; the explicit CUDA 12.9
+compute-sanitizer passed with zero errors.
+
+Initial CUDA OBS runs passed, but the staged loader check exposed
+an external MLVC directory with a different ORT binary shadowing
+the matched SDK. Created an NVIDIA-only dependency directory
+without ORT, verified build and stage ORT resolution, then reran
+all ten RF-DETR/warp cases successfully (including all six warp
+cases). Native XL smoke in disabled/enabled/forced-denial modes
+reported 0/2/0 CUDA warps, identical measured matte centroid
+motion/restoration (0.481549, 0.544066, 0.48155) and passing shared
+ABI/stabilization. The 23-file stage passed contents checking;
+without external dependencies its ORT provider correctly reports
+unresolved CUDA 13 libraries. Standalone ldd -r of that provider
+reports Provider_GetHost, resolved during actual ORT loading;
+the staged module successfully ran real XL inference and two
+native warps with its own ORT and external NVIDIA-only paths.
+Sidecar loader check had no unresolved dependencies/symbols.
+
+Local Linux native CUDA and software OpenGL, not hardware OpenGL,
+multi-plugin sustained contention, end-to-end performance gain or
+general redistribution qualification. No installation or push.

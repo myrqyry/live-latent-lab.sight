@@ -1,6 +1,10 @@
 #pragma once
 #include "flow-matte.hpp"
 #include "subject_matte_history.hpp"
+#ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
+#include "cuda-warp-client.hpp"
+#include <cstdlib>
+#endif
 #include <chrono>
 #include <string>
 #include <memory>
@@ -40,24 +44,35 @@ class LongpipeFlow {
     std::vector<float> flow_;
     std::vector<uint8_t> previous_rgb_,previous_alpha_;
     MatteWarpScratch warp_scratch_;
+#ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
+    CudaWarpClient cuda_warp_;
+#endif
 #if defined(USE_ONNX_MEDIAPIPE) && defined(SIGHT_ANIMEGAN_ONLY)
     std::unique_ptr<Ort::Env> env_;
     std::unique_ptr<Ort::Session> session_;
 #endif
     std::string status_,provider_;
     bool ready_=false,active_=false;
-    uint64_t runs_=0;
+    uint64_t runs_=0,cuda_warp_runs_=0;
 public:
     void reset(){
+#ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
+        cuda_warp_.release();
+#endif
         canvas_pair_.reset();previous_rgb_.clear();previous_alpha_.clear();
         w_=h_=sw_=sh_=0;previous_time_={};
         if(ready_){active_=false;status_="Flow ready — "+provider_;}
     }
     bool ready()const{return ready_;}
     uint64_t runs()const{return runs_;}
+    uint64_t cuda_warp_runs()const{return cuda_warp_runs_;}
     const std::string&status()const{return status_;}
     void load(const std::string&path,unsigned cw,unsigned ch,bool prefer_gpu,bool require_cuda){
-        reset();ready_=active_=false;runs_=0;status_.clear();provider_.clear();flow_.clear();
+        reset();ready_=active_=false;runs_=cuda_warp_runs_=0;
+#ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
+        cuda_warp_.configure({});
+#endif
+        status_.clear();provider_.clear();flow_.clear();
 #if defined(USE_ONNX_MEDIAPIPE) && defined(SIGHT_ANIMEGAN_ONLY)
         session_.reset();env_.reset();
         if(path.empty())return;
@@ -89,6 +104,15 @@ public:
                 std::string(session_->GetOutputNameAllocated(0,a).get())!="flow")
                 throw std::runtime_error("Flow graph must match the selected Longpipe tier and orientation");
             ready_=true;provider_=provider?provider:"provider unknown";status_="Flow ready — "+provider_;
+#ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
+            // Explicit opt-in, XL only, and never for a CPU ORT session.
+            const char* requested=std::getenv("SIGHT_LONGPIPE_CUDA_WARP");
+            if(requested&&std::string_view(requested)=="1"&&
+               std::max(cw_,ch_)==1280&&provider_.find("CUDA")!=std::string::npos){
+                // An optional backend setup error must not disable the flow model.
+                try{cuda_warp_.configure(CudaWarpClient::sibling_library());}catch(...){}
+            }
+#endif
         }catch(const std::exception&e){
             session_.reset();env_.reset();status_="Flow unavailable; using ordinary stabilization. "+std::string(e.what()).substr(0,384);
         }
@@ -132,7 +156,13 @@ public:
                 flow_.assign(p,p+size_t(fw_)*fh_*2);
                 if(!std::all_of(flow_.begin(),flow_.end(),[](float v){return std::isfinite(v);}))
                     throw std::runtime_error("Nonfinite flow");
-                changed=warp_matte(alpha,rgb,previous_alpha_,previous_rgb_,w,h,flow_,fw_,fh_,bw_,bh_,retention,warp_scratch_);
+                bool used_cuda=false;
+#ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
+                if(n>=750000)used_cuda=cuda_warp_.try_apply(alpha,rgb,previous_alpha_,previous_rgb_,
+                    w,h,flow_,fw_,fh_,bw_,bh_,retention,changed);
+#endif
+                if(used_cuda)++cuda_warp_runs_;
+                else changed=warp_matte(alpha,rgb,previous_alpha_,previous_rgb_,w,h,flow_,fw_,fh_,bw_,bh_,retention,warp_scratch_);
                 ++runs_;
                 if(!active_){active_=true;status_="Flow active — "+provider_;}
             }catch(const std::exception&e){

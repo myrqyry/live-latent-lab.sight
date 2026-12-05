@@ -175,3 +175,56 @@ The local qualification includes exact scalar parity, concurrent warp
 calls and actual moving/restored Longpipe XS output with CPU inference.
 See [release status](../RELEASE_STATUS.md#vision-foundations-convergence-2026-12-05).
 No new throughput or live OBS FPS claim is made for this public port.
+
+## Optional native CUDA XL warp (2026-12-05)
+
+On Linux, configure a matching CUDA ONNX Runtime SDK as in
+[onnx-cuda.md](onnx-cuda.md), and opt in to building the separate
+warp library:
+
+    cmake -S . -B build-sight-cuda -DSIGHT_ENABLE_LONGPIPE_CUDA_WARP=ON
+    cmake --build build-sight-cuda --parallel 2
+
+A compatible CUDA compiler and runtime are required to build and run
+the sidecar. The default build and runtime paths remain off.
+Set SIGHT_LONGPIPE_CUDA_WARP=1 in the OBS process environment before
+loading the Longpipe model. Only moving XL inputs with a CUDA flow
+session and at least 750000 captured pixels are eligible in this port.
+Stationary stabilization, other tiers and CPU sessions retain their
+existing paths. Backend status reports cuda warp runs.
+
+The worker dynamically opens libsight-longpipe-cuda-warp.so beside
+the module. The main module never links the sidecar. The synchronous
+private C ABI publishes alpha and changed-count only on success.
+Missing backend, invalid inputs or denied allocation fall back to
+ordinary CPU warp. A native backend fault retires that context and
+disables the sidecar until model reload. Two contexts may retain
+device buffers. Growth admission reserves at least 256 MiB of
+reported free VRAM, adjustable upward using
+SIGHT_LONGPIPE_CUDA_WARP_RESERVE_MIB. Admission is advisory, not a
+reservation or a cross-plugin scheduler. No CUDA graph replay,
+resident inference tensor handoff, or Sound priority in this batch.
+
+For repeatable XL OBS qualification configure SIGHT_LONGPIPE_XL_MODEL,
+SIGHT_LONGPIPE_XL_FLOW, SIGHT_LONGPIPE_XL_IMAGE (1280x768), and
+SIGHT_LONGPIPE_XL_MOVED_IMAGE. The three sight_longpipe_cuda_warp_*_obs
+cases exercise disabled/enabled/forced-denial paths. The
+sight_cuda_warp_* tests cover missing backend, actual backend
+admission and reference parity. Supply matching NVIDIA dependencies
+without introducing another ONNX Runtime in LD_LIBRARY_PATH.
+In particular, do not put a full MLVC runtime directory containing
+its own ORT ahead of the matched Sight SDK or staged module; use a
+separate directory of NVIDIA dependencies only. Verify loader
+resolution and the actual model execution before claiming a
+matched-SDK result.
+
+The local public qualification used CUDA 12.9 to compile the warp
+library and the pinned ORT 1.30.0 CUDA 13 SDK for inference. All 72
+reference parity cases matched exact bytes and changed counts;
+Compute Sanitizer reported zero memory errors. Two live native
+contexts and third-client denial/recovery passed. All three real
+XL filter modes passed, including a two-warp enabled run and zero
+warps when disabled or denied. A separate staged module passed the
+same enabled OBS smoke using its own matched ORT and external
+NVIDIA-only dependency directory. No live OBS install, performance
+gain or general camera/driver qualification is implied.
