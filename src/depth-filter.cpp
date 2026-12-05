@@ -131,6 +131,7 @@ struct DepthFilter : lll::SharedGpuMap {
     sight::CaptureTarget capture_target;
     bool announced_expired_depth = false;
     std::atomic<int> view_mode{0};
+    uint64_t analysis_policy=1; // input_mutex owned
     std::atomic<int> fog_amount{40};
     // Graphics thread owns capture cadence; a worker can only request work.
     uint64_t render_number = 0;
@@ -604,6 +605,17 @@ void *create(obs_data_t *settings, obs_source_t *context)
         proc_handler_add(procs,"void sight_depth_timed_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out int capture_ms, out int video_frame, out bool available)",read_depth_timed,f);
         proc_handler_add(procs,"void sight_depth_content_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, out int capture_ms, out int video_frame, out bool certified, out int content_generation, out int content_revision, out int capture_binding, out bool available)",read_depth_content,f);
         proc_handler_add(procs,"void sight_depth_identity_v1(in int max_age_ms, in int known_sequence, in ptr snapshot, in ptr expected_source, out int capture_ms, out int video_frame, out bool certified, out int content_generation, out int content_revision, out int capture_binding, out bool source_matches, out bool available)",read_depth_identity,f);
+        proc_handler_add(procs,"void sight_depth_analysis_path_v1(out int policy, out bool passthrough)",
+            [](void*data,calldata_t*args){
+                auto*f=static_cast<DepthFilter*>(data);
+                std::unique_lock lock(f->input_mutex,std::try_to_lock);
+                auto* parent=obs_filter_get_parent(f->context);
+                const auto policy=lock?f->analysis_policy:0;
+                const bool pass=lock&&parent&&obs_filter_get_target(f->context)==parent&&
+                    f->view_mode==2&&obs_source_enabled(f->context)&&!obs_source_removed(f->context);
+                calldata_set_bool(args,"passthrough",pass);
+                calldata_set_int(args,"policy",pass?policy:0);
+            },f);
         proc_handler_add(procs,"void sight_depth_gpu_timing_v1(in int sequence, out int capture_ms, out int video_frame, out bool available)",read_depth_gpu_timing,f);
         proc_handler_add(procs,"void sight_depth_gpu_content_v1(in int sequence, out bool certified, out int content_generation, out int content_revision, out int capture_binding, out bool available)",
             [](void*data,calldata_t*args){read_depth_gpu_content(data,args,false);},f);
@@ -665,6 +677,7 @@ void update(void *data, obs_data_t *settings)
         const bool reload = selected != f->requested_path;
         const bool policy_changed=exact!=f->exact_static||
             ((exact||f->exact_static)&&((blend!=f->temporal_blend)||(view!=f->view_mode)));
+        if(view!=f->view_mode)++f->analysis_policy;
         f->view_mode=view;f->temporal_blend=blend;f->exact_static=exact;
         if (!reload && edge == f->edge && !policy_changed)
             return;

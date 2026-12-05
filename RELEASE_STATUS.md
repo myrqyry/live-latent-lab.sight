@@ -801,3 +801,33 @@ names and both existing GPU map lease cases. Five CI contracts
 passed. CPU ONNX/software OpenGL; hardware CUDA/native graphics,
 Spatial Motion endpoint provenance and cross-filter consumer
 qualification remain outstanding. No installation or publication.
+
+### Spatial Motion endpoint provenance (2026-12-05)
+
+Ported the development timed/content/identity flow procedures.
+Carry actual capture timestamps, OBS video-frame times, revision
+and weak source lifetimes across staged capture, worker pairing
+and publication. Preserve estimator and snapshot ABI. A direct
+cooperating SDR source or one directly attached analysis-only depth
+filter may certify endpoints. Depth's analysis-path policy changes
+with its view; the probe uses a nonwaiting input lock. Unknown links
+remain uncertified. Target and parent lifetime changes discard
+staged/history data and reject stale published flow even at equal
+dimensions. The metadata describes capture endpoints, not live
+source equivalence.
+
+The missing-procedure red test failed before implementation. Green
+real Depth Anything V2 + DIS chain verified unchanged endpoints,
+revision transition on a five-pixel translation, certificate
+withdrawal/recovery, source identity and real ordered capture times
+consistent with interval_seconds. Equal-size reparenting with the
+same upstream depth filter rejects the old result and recovers
+fresh endpoints. Wolfram independently checked the normalized
+backward-displacement convention on an illustrative translation;
+this is not estimator performance evidence. Final 68/68 selected
+CTest cases passed in 50.27 seconds, including all 57 required
+names, ordinary Spatial Motion, Depth GPU lease and new
+sight_depth_motion_endpoints_obs. Five CI contracts passed.
+CPU ONNX/software OpenGL; hardware graphics, downstream blending
+consumer and hosted native matrix remain outstanding. No install
+or push.

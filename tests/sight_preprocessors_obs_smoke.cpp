@@ -1,6 +1,7 @@
 #include <obs.h>
 #include "../src/common/interop/renderloom_revision_v1.h"
 #include "../src/core/sight_depth_v1.h"
+#include "../src/core/sight_flow_v1.h"
 #include "../src/core/sight_gpu_map_v2.h"
 #include <tuple>
 #include "../src/core/sight_matte_v1.h"
@@ -51,6 +52,7 @@ void drain_ui()
 struct Pattern { gs_texture_t *tex = nullptr, *alternate=nullptr; bool changed=false; uint64_t revision=1; };
 std::atomic<bool> provider_valid{true};
 std::atomic<bool> alternate_requested{false};
+bool flow_fixture=false;
 const char *pattern_name(void *) { return "Preprocessors test pattern"; }
 uint32_t pattern_width(void *) { return W; }
 uint32_t pattern_height(void *) { return H; }
@@ -66,6 +68,10 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
             rgba[i] = block ? 245 : static_cast<uint8_t>(20 + x / 6);
             rgba[i + 1] = block ? 30 : static_cast<uint8_t>(90 + y / 3);
             rgba[i + 2] = block ? 60 : static_cast<uint8_t>(30 + y / 7);
+            if(flow_fixture){
+                const auto value=uint8_t(50+(((x*73856093u)^(y*19349663u))%156));
+                rgba[i]=rgba[i+1]=rgba[i+2]=value;
+            }
             rgba[i + 3] = 255;
         }
     const uint8_t *bytes = rgba.data();
@@ -73,6 +79,12 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
     p->tex = gs_texture_create(W, H, GS_RGBA, 1, &bytes, 0);
     if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
         // A mirrored asymmetric pattern changes the actual spatial content.
+        if(flow_fixture){
+            const auto original=rgba;
+            for(uint32_t y=0;y<H;++y)for(uint32_t x=0;x<W;++x)
+                for(unsigned c=0;c<4;++c)
+                    rgba[(y*W+x)*4+c]=original[(y*W+(x+W-5)%W)*4+c];
+        }else
         for(uint32_t y=0;y<H;++y)
             for(uint32_t x=0;x<W/2;++x)
                 for(unsigned c=0;c<4;++c)
@@ -947,7 +959,110 @@ int main(int argc, char **argv)
         const bool smoothing_resumed=count("completed")>=before+2;
         std::cout<<"DEPTH_EXACT refreshed="<<refreshed<<" unknown_resumed="<<unknown_resumed<<" smoothing_resumed="<<smoothing_resumed<<"\n";
         good &= refreshed&&unknown_resumed&&smoothing_resumed;
-        obs_source_filter_remove(source,filter);obs_source_release(filter);obs_data_release(cfg);
+        obs_source_filter_remove(source,filter);
+        if(std::getenv("SIGHT_FLOW_ENDPOINTS")){
+        obs_data_set_int(cfg,"view_mode",2);
+        obs_data_set_int(cfg,"temporal_blend",0);
+        obs_source_update(filter,cfg);obs_data_release(cfg);
+        provider_valid=true;alternate_requested=false;
+        flow_fixture=true;
+        auto *flow_source=obs_source_create("preprocessors_smoke_pattern","Certified textured input",nullptr,nullptr);
+        flow_fixture=false;
+        auto *flow_cfg=obs_data_create();obs_data_set_int(flow_cfg,"flow_view",0);
+        obs_data_set_int(flow_cfg,"flow_interval",100);
+        auto *flow=obs_source_create_private("lll.sight.spatial_motion_filter","Certified motion",flow_cfg);
+        obs_data_release(flow_cfg);
+        bool flow_stable=false,flow_changed=false,flow_unknown=false,flow_regained=false;
+        if(flow&&flow_source){
+            obs_source_filter_add(flow_source,filter);
+            obs_source_filter_add(flow_source,flow);
+            auto read_pair=[&](uint64_t previous,uint64_t current){
+                sight_flow_v1 snap{};snap.abi_version=SIGHT_FLOW_ABI_V1;snap.struct_size=sizeof(snap);
+                calldata_t a{};calldata_set_ptr(&a,"snapshot",&snap);calldata_set_int(&a,"max_age_ms",500);
+                calldata_set_ptr(&a,"expected_source",flow_source);
+                bool ok=proc_handler_call(obs_source_get_proc_handler(flow),"sight_flow_identity_v1",&a)&&calldata_bool(&a,"available")&&snap.sequence;
+                const auto ms=calldata_int(&a,"capture_ms"),old_ms=calldata_int(&a,"previous_capture_ms");
+                const auto vf=calldata_int(&a,"video_frame"),old_vf=calldata_int(&a,"previous_video_frame");
+                ok &= old_ms>0&&ms>old_ms&&old_vf>0&&vf>=old_vf&&std::abs(snap.interval_seconds-float(ms-old_ms)/1000.f)<0.002f;
+                ok &= uint64_t(calldata_int(&a,"content_revision"))==current&&uint64_t(calldata_int(&a,"previous_content_revision"))==previous;
+                ok &= calldata_int(&a,"content_generation")== (current?1:0)&&calldata_int(&a,"previous_content_generation")== (previous?1:0);
+                ok &= (calldata_int(&a,"capture_binding")>0)==bool(current)&&(calldata_int(&a,"previous_capture_binding")>0)==bool(previous);
+                if(previous&&current)ok &= calldata_int(&a,"capture_binding")==calldata_int(&a,"previous_capture_binding");
+                ok &= calldata_bool(&a,"source_matches")==bool(current)&&calldata_bool(&a,"previous_source_matches")==bool(previous);
+                calldata_free(&a);
+                if(current&&previous){
+                    calldata_t wrong{};calldata_set_ptr(&wrong,"snapshot",&snap);calldata_set_int(&wrong,"max_age_ms",500);
+                    calldata_set_ptr(&wrong,"expected_source",source);
+                    ok &= proc_handler_call(obs_source_get_proc_handler(flow),"sight_flow_identity_v1",&wrong)&&
+                        calldata_bool(&wrong,"available")&&!calldata_bool(&wrong,"source_matches")&&!calldata_bool(&wrong,"previous_source_matches");
+                    calldata_free(&wrong);
+                }
+                return ok;
+            };
+            auto wait_pair=[&](uint64_t prev,uint64_t curr){
+                for(int j=0;j<80;++j){
+                    if(render(flow_source,output)&&read_pair(prev,curr))return true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+                return false;
+            };
+            bool reattached=false;
+            for(int j=0;j<100&&!reattached;++j){
+                render(flow_source,output);
+                sight_depth_v1 snap{};snap.abi_version=SIGHT_DEPTH_ABI_V1;snap.struct_size=sizeof(snap);
+                calldata_t a{};calldata_set_ptr(&a,"snapshot",&snap);calldata_set_int(&a,"max_age_ms",1000);
+                calldata_set_int(&a,"known_sequence",0);calldata_set_ptr(&a,"expected_source",flow_source);
+                reattached=proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_identity_v1",&a)&&
+                    calldata_bool(&a,"available")&&calldata_bool(&a,"certified")&&calldata_bool(&a,"source_matches")&&
+                    calldata_int(&a,"content_revision")==1;
+                calldata_free(&a);
+                if(!reattached)std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            }
+            std::cout<<"DEPTH_CONTENT_REATTACHED match="<<reattached<<"\n";
+            good &= reattached;
+            flow_stable=wait_pair(1,1);
+            alternate_requested=true;
+            flow_changed=wait_pair(1,2);
+            provider_valid=false;
+            flow_unknown=wait_pair(0,0);
+            provider_valid=true;
+            flow_regained=wait_pair(2,2);
+            obs_source_filter_remove(flow_source,flow);
+            obs_source_filter_remove(flow_source,filter);
+            flow_fixture=true;
+            auto* replacement=obs_source_create("preprocessors_smoke_pattern","Equal-size replacement",nullptr,nullptr);
+            flow_fixture=false;
+            bool rebind=false;
+            if(replacement){
+                obs_source_filter_add(replacement,filter);obs_source_filter_add(replacement,flow);
+                sight_flow_v1 snap{};snap.abi_version=SIGHT_FLOW_ABI_V1;snap.struct_size=sizeof(snap);
+                auto query=[&](obs_source_t* expected,bool available){
+                    calldata_t a{};calldata_set_ptr(&a,"snapshot",&snap);calldata_set_int(&a,"max_age_ms",500);
+                    calldata_set_ptr(&a,"expected_source",expected);
+                    bool ok=proc_handler_call(obs_source_get_proc_handler(flow),"sight_flow_identity_v1",&a)&&calldata_bool(&a,"available")==available;
+                    if(available)ok &= calldata_bool(&a,"source_matches")&&calldata_bool(&a,"previous_source_matches");
+                    calldata_free(&a);return ok;
+                };
+                const bool rejected=query(replacement,false);
+                bool fresh=false;
+                for(int i=0;i<120&&!fresh;++i){
+                    render(replacement,output);fresh=query(replacement,true);
+                    if(!fresh)std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                }
+                rebind=rejected&&fresh;
+                obs_source_filter_remove(replacement,flow);obs_source_filter_remove(replacement,filter);obs_source_release(replacement);
+            }
+            std::cout<<"FLOW_REBIND pass="<<rebind<<std::endl;
+            good &= rebind;
+        }
+        obs_source_release(filter);
+        if(flow)obs_source_release(flow);
+        if(flow_source)obs_source_release(flow_source);
+        std::cout<<"FLOW_CONTENT stable="<<flow_stable<<" changed="<<flow_changed
+                 <<" unknown="<<flow_unknown<<" regained="<<flow_regained<<"\n";
+        good &= flow_stable&&flow_changed&&flow_unknown&&flow_regained;
+        }else{obs_source_release(filter);obs_data_release(cfg);}
+
         obs_source_release(source);drain_ui();obs_shutdown();
         return good?0:1;
     }

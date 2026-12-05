@@ -122,3 +122,29 @@ source_matches does not invalidate the ordinary map. Neither API
 certifies that the present input is still unchanged. No cross-filter
 content gate, motion endpoint evidence or matte GPU revision fields
 are provided by this checkpoint.
+
+## Spatial Motion capture endpoints
+
+The optional sight_flow_timed_v1 extends sight_flow_linked_v1 with
+capture_ms, previous_capture_ms, video_frame and previous_video_frame
+for the actual two processed captures. The sight_flow_content_v1
+procedure adds content_generation, content_revision, capture_binding
+and corresponding previous_* fields. All three identifiers must be
+nonzero for a certified endpoint. sight_flow_identity_v1 additionally
+takes expected_source (a live caller-owned source reference) and
+returns source_matches and previous_source_matches using the retained
+weak source lifetimes. Uncertified endpoints have zero identifiers.
+Read only on available=true. The existing snapshot layout, freshness
+limit and backward normalized displacement convention are unchanged.
+Displacement is not velocity: interval_seconds describes the actual
+capture interval.
+
+Original-source Spatial Motion can certify a direct cooperating opaque
+SDR input, or one immediately upstream Depth Camera in original-source
+analysis mode. The optional sight_depth_analysis_path_v1 returns
+passthrough and a policy identifier checked before and after capture.
+It is not permission to skip rendering. Unknown intermediate filters
+remain uncertified. Equal-size source/parent changes invalidate flow
+history, including when the same depth filter moves between parents.
+No arbitrary chain certification or consumer-side blending gate is
+provided.

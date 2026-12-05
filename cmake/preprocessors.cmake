@@ -307,6 +307,15 @@ if(SIGHT_XVFB_RUN AND SIGHT_DEPTH_MODEL AND TARGET sight_preprocessors_obs_smoke
             "${CMAKE_CURRENT_SOURCE_DIR}/data")
     set_tests_properties(sight_depth_exact_obs PROPERTIES TIMEOUT 90
         ENVIRONMENT "SIGHT_DEPTH_EXACT_MODEL=${SIGHT_DEPTH_MODEL}")
+    if(SIGHT_HAVE_DENSE_FLOW)
+        add_test(NAME sight_depth_motion_endpoints_obs
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+                "$<TARGET_FILE:live-latent-lab-sight>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_depth_motion_endpoints_obs PROPERTIES TIMEOUT 120
+            ENVIRONMENT "SIGHT_DEPTH_EXACT_MODEL=${SIGHT_DEPTH_MODEL};SIGHT_FLOW_ENDPOINTS=1")
+    endif()
 endif()
 
 if(SIGHT_XVFB_RUN AND SIGHT_U2NET_MODEL AND TARGET sight_preprocessors_obs_smoke)

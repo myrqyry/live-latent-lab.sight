@@ -13,11 +13,18 @@
 #include "core/dense_motion.hpp"
 #include "core/camera_stabilizer.hpp"
 #include "core/flow_capture_buffer.hpp"
+#include "common/interop/revision_client.hpp"
 #include <utility>
 namespace {
 using Clock=std::chrono::steady_clock;
 std::atomic<uint64_t> next_sequence{0};
 using Frame=sight::FlowCaptureFrame;
+struct FlowTiming {
+    Clock::time_point previous{},current{};
+    uint64_t previous_video_frame=0,video_frame=0;
+    sight::FlowContent previous_content{},content{};
+    sight::interop::CaptureSource target,parent;
+};
 struct Filter {
     obs_source_t* context=nullptr;
     std::mutex mutex;
@@ -30,6 +37,7 @@ struct Filter {
     uint64_t render_correction_revision=0;
     unsigned correction_w=0,correction_h=0;
     Clock::time_point published_time{};
+    FlowTiming published_timing{};
     uint64_t published_revision=0,published_predecessor=0;
     bool pending=false,stopping=false;
     std::atomic<uint64_t> revision{1};
@@ -40,9 +48,14 @@ struct Filter {
     gs_texture_t* texture=nullptr;
     gs_effect_t* effect=nullptr;
     unsigned cw=0,ch=0,sw=0,sh=0;
-    uint64_t stage_revision=0,uploaded_sequence=0;
+    uint64_t stage_revision=0,stage_video_frame=0,uploaded_sequence=0;
     Clock::time_point captured{},next_capture{};
     bool staged=false,announced=false,stabilization_announced=false;
+    sight::interop::RevisionClient content_client;
+    uint64_t content_binding=0;
+    bool previously_certified=false;
+    sight::FlowContent stage_content{};
+    sight::interop::CaptureSource capture_target,capture_parent;
 };
 void worker(Filter* f) {
     sight::DenseMotion engine;
@@ -65,7 +78,7 @@ void worker(Filter* f) {
             gray.data[i]=uint8_t((77u*p[0]+150u*p[1]+29u*p[2]+128u)>>8);
         }
         const auto dt=frame.captured-metadata.captured;
-        if(metadata.revision==frame.revision&&metadata.sw==frame.sw&&metadata.sh==frame.sh&&
+        if(metadata.revision==frame.revision&&metadata.target&&metadata.target==frame.target&&metadata.parent==frame.parent&&metadata.sw==frame.sw&&metadata.sh==frame.sh&&
            dt>Clock::duration::zero()&&dt<=std::chrono::milliseconds(750)&&
            engine.estimate(previous,gray,result)) {
             result.abi_version=SIGHT_FLOW_ABI_V1;result.struct_size=sizeof(result);
@@ -76,9 +89,10 @@ void worker(Filter* f) {
         if(result.sequence&&mode==3)
             correction=stabilizer.step(result,frame.w,frame.h,smooth/1000.f,crop/100.f);
         else stabilizer.reset();
+        const FlowTiming timing{metadata.captured,frame.captured,metadata.video_frame,frame.video_frame,metadata.content,frame.content,frame.target,frame.parent};
         std::swap(previous,gray);
         metadata.w=frame.w;metadata.h=frame.h;metadata.sw=frame.sw;metadata.sh=frame.sh;
-        metadata.revision=frame.revision;metadata.captured=frame.captured;
+        metadata.revision=frame.revision;metadata.captured=frame.captured;metadata.video_frame=frame.video_frame;metadata.content=frame.content;metadata.target=frame.target;metadata.parent=frame.parent;
         {
             std::lock_guard lock(f->mutex);
             if(f->revision==frame.revision) {
@@ -87,6 +101,7 @@ void worker(Filter* f) {
                 f->published_predecessor=result.sequence&&f->published_revision==frame.revision
                     ? f->published.sequence : 0;
                 f->published=result;f->published_correction=correction;
+                f->published_timing=result.sequence?timing:FlowTiming{};
                 f->published_time=frame.captured;f->published_revision=frame.revision;
             }
             // Return the finished allocation before requesting another
@@ -118,18 +133,21 @@ void update(void* data,obs_data_t* s) {
        (mode==3&&(old_smooth!=smooth||old_crop!=crop)))++f->revision;
 }
 bool snapshot(Filter* f,sight_flow_v1& out,int age,sight::CameraCorrection* correction=nullptr,
-              Clock::time_point* captured=nullptr,bool* busy=nullptr,uint64_t* predecessor=nullptr) {
+              Clock::time_point* captured=nullptr,bool* busy=nullptr,uint64_t* predecessor=nullptr,FlowTiming* timing=nullptr) {
     std::unique_lock lock(f->mutex,std::try_to_lock);
     if(busy)*busy=!lock.owns_lock();
     if(!lock||!obs_source_enabled(f->context)||!f->published.sequence||
+       !sight::interop::matches_source(f->published_timing.target,obs_filter_get_target(f->context))||
+       !sight::interop::matches_source(f->published_timing.parent,obs_filter_get_parent(f->context))||
        f->published_revision!=f->revision.load()||Clock::now()-f->published_time>std::chrono::milliseconds(age))return false;
     out=f->published;
     if(predecessor)*predecessor=f->published_predecessor;
+    if(timing)*timing=f->published_timing;
     if(correction)*correction=f->published_correction;
     if(captured)*captured=f->published_time;
     return true;
 }
-void read_flow_common(void* data,calldata_t* args,bool linked) {
+void read_flow_common(void* data,calldata_t* args,bool linked,bool timed=false,bool content=false,bool identity=false) {
     auto* f=static_cast<Filter*>(data);
     calldata_set_bool(args,"available",false);
     long long age=0;void* ptr=nullptr;
@@ -138,14 +156,38 @@ void read_flow_common(void* data,calldata_t* args,bool linked) {
     if(out->abi_version!=SIGHT_FLOW_ABI_V1||out->struct_size!=sizeof(*out))return;
     out->sequence=0;
     auto* target=obs_filter_get_target(f->context);
-    uint64_t predecessor=0;
-    if(!target||!snapshot(f,*out,int(age),nullptr,nullptr,nullptr,&predecessor)||out->source_width!=obs_source_get_base_width(target)||
+    uint64_t predecessor=0;FlowTiming timing{};
+    if(!target||!snapshot(f,*out,int(age),nullptr,nullptr,nullptr,&predecessor,timed?&timing:nullptr)||out->source_width!=obs_source_get_base_width(target)||
        out->source_height!=obs_source_get_base_height(target)) {out->sequence=0;return;}
     if(linked)calldata_set_int(args,"previous_sequence",(long long)predecessor);
+    if(timed){
+        auto ms=[](Clock::time_point t){return std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count();};
+        calldata_set_int(args,"capture_ms",ms(timing.current));
+        calldata_set_int(args,"previous_capture_ms",ms(timing.previous));
+        calldata_set_int(args,"video_frame",static_cast<long long>(timing.video_frame));
+        calldata_set_int(args,"previous_video_frame",static_cast<long long>(timing.previous_video_frame));
+    }
+    if(content){
+        const auto &c=timing.content,&p=timing.previous_content;
+        calldata_set_int(args,"content_generation",static_cast<long long>(c.generation));
+        calldata_set_int(args,"content_revision",static_cast<long long>(c.revision));
+        calldata_set_int(args,"capture_binding",static_cast<long long>(c.binding));
+        calldata_set_int(args,"previous_content_generation",static_cast<long long>(p.generation));
+        calldata_set_int(args,"previous_content_revision",static_cast<long long>(p.revision));
+        calldata_set_int(args,"previous_capture_binding",static_cast<long long>(p.binding));
+        if(identity){
+            auto *expected=static_cast<obs_source_t*>(calldata_ptr(args,"expected_source"));
+            calldata_set_bool(args,"source_matches",sight::interop::matches_source(c.source,expected));
+            calldata_set_bool(args,"previous_source_matches",sight::interop::matches_source(p.source,expected));
+        }
+    }
     calldata_set_bool(args,"available",true);
 }
 void read_flow(void* data,calldata_t* args){read_flow_common(data,args,false);}
 void read_flow_linked(void* data,calldata_t* args){read_flow_common(data,args,true);}
+void read_flow_timed(void* data,calldata_t* args){read_flow_common(data,args,true,true);}
+void read_flow_content(void* data,calldata_t* args){read_flow_common(data,args,true,true,true);}
+void read_flow_identity(void* data,calldata_t* args){read_flow_common(data,args,true,true,true,true);}
 void* create(obs_data_t* s,obs_source_t* context) {
     auto* f=new Filter;f->context=context;update(f,s);
     obs_enter_graphics();
@@ -155,6 +197,9 @@ void* create(obs_data_t* s,obs_source_t* context) {
     obs_leave_graphics();
     proc_handler_add(obs_source_get_proc_handler(context),"void sight_flow_read_v1(in int max_age_ms, in ptr snapshot, out bool available)",read_flow,f);
     proc_handler_add(obs_source_get_proc_handler(context),"void sight_flow_linked_v1(in int max_age_ms, in ptr snapshot, out int previous_sequence, out bool available)",read_flow_linked,f);
+    proc_handler_add(obs_source_get_proc_handler(context),"void sight_flow_timed_v1(in int max_age_ms, in ptr snapshot, out int previous_sequence, out int capture_ms, out int previous_capture_ms, out int video_frame, out int previous_video_frame, out bool available)",read_flow_timed,f);
+    proc_handler_add(obs_source_get_proc_handler(context),"void sight_flow_content_v1(in int max_age_ms, in ptr snapshot, out int previous_sequence, out int capture_ms, out int previous_capture_ms, out int video_frame, out int previous_video_frame, out int content_generation, out int content_revision, out int capture_binding, out int previous_content_generation, out int previous_content_revision, out int previous_capture_binding, out bool available)",read_flow_content,f);
+    proc_handler_add(obs_source_get_proc_handler(context),"void sight_flow_identity_v1(in int max_age_ms, in ptr snapshot, in ptr expected_source, out int previous_sequence, out int capture_ms, out int previous_capture_ms, out int video_frame, out int previous_video_frame, out int content_generation, out int content_revision, out int capture_binding, out int previous_content_generation, out int previous_content_revision, out int previous_capture_binding, out bool source_matches, out bool previous_source_matches, out bool available)",read_flow_identity,f);
     f->worker=std::thread(worker,f);
     return f;
 }
@@ -188,7 +233,18 @@ void render(void* data,gs_effect_t*) {
     auto* f=static_cast<Filter*>(data);
     auto* target=obs_filter_get_target(f->context);
     unsigned w=target?obs_source_get_base_width(target):0,h=target?obs_source_get_base_height(target):0;
-    if(!w||!h){obs_source_skip_video_filter(f->context);return;}
+    if(!w||!h||!obs_filter_get_parent(f->context)){
+        if(f->capture_target){f->capture_target.reset();f->capture_parent.reset();++f->revision;f->staged=false;f->wants=true;}
+        obs_source_skip_video_filter(f->context);return;
+    }
+    if(!sight::interop::matches_source(f->capture_target,target)||
+       !sight::interop::matches_source(f->capture_parent,obs_filter_get_parent(f->context))){
+        f->capture_target=sight::interop::capture_source(target);
+        f->capture_parent=sight::interop::capture_source(obs_filter_get_parent(f->context));
+        ++f->revision;f->staged=false;f->wants=true;f->next_capture={};
+        f->content_client.reset();++f->content_binding;f->previously_certified=false;
+        f->render_correction={};
+    }
     const auto now=Clock::now();
     const auto rev=f->revision.load();
     if(f->staged) {
@@ -198,7 +254,7 @@ void render(void* data,gs_effect_t*) {
             if(gs_stagesurface_map(f->stage,&bytes,&pitch)) {
                 auto& frame=f->render_scratch;
                 if(frame.copy_rgba(bytes,pitch,f->cw,f->ch)) {
-                    frame.sw=w;frame.sh=h;frame.revision=rev;frame.captured=f->captured;
+                    frame.sw=w;frame.sh=h;frame.revision=rev;frame.captured=f->captured;frame.video_frame=f->stage_video_frame;frame.content=f->stage_content;frame.target=f->capture_target;frame.parent=f->capture_parent;
                     std::unique_lock lock(f->mutex,std::try_to_lock);
                     if(lock&&f->revision==rev&&!f->pending) {
                         std::swap(f->frame,frame);f->pending=true;submitted=true;f->cv.notify_one();
@@ -219,6 +275,30 @@ void render(void* data,gs_effect_t*) {
             if(f->stage)gs_stagesurface_destroy(f->stage);
             f->stage=gs_stagesurface_create(cw,ch,GS_RGBA);f->cw=cw;f->ch=ch;
         }
+        auto *parent=obs_filter_get_parent(f->context);
+        // One explicitly cooperating analysis-only depth filter is supported.
+        // Never traverse a generic coordinate-preserving effect as identity.
+        auto depth_path=[&]()->uint64_t {
+            if(!target||!parent||target==parent||obs_source_get_type(target)!=OBS_SOURCE_TYPE_FILTER||
+               std::strcmp(obs_source_get_id(target),"lll.sight.depth_filter")||
+               obs_filter_get_parent(target)!=parent||obs_filter_get_target(target)!=parent)return 0;
+            uint8_t storage[128];calldata_t args;calldata_init_fixed(&args,storage,sizeof(storage));
+            if(!proc_handler_call(obs_source_get_proc_handler(target),"sight_depth_analysis_path_v1",&args)||
+               !calldata_bool(&args,"passthrough"))return 0;
+            const auto policy=calldata_int(&args,"policy");
+            return policy>0?uint64_t(policy):0;
+        };
+        const uint64_t path=depth_path();
+        sight::interop::ContentRevision content;
+        bool changed=false;
+        const gs_color_space spaces[]={GS_CS_SRGB,GS_CS_SRGB_16F,GS_CS_709_EXTENDED};
+        if(f->view.load()==0&&parent&&(target==parent||path)&&
+           !gs_get_effect()&&gs_get_color_space()==GS_CS_SRGB&&
+           obs_source_get_color_space(parent,3,spaces)==GS_CS_SRGB){
+            if(f->content_client.bind(parent,changed))content=f->content_client.read_bound(parent,w,h);
+        }else{f->content_client.reset();changed=true;}
+        if(changed||f->previously_certified!=content.valid())++f->content_binding;
+        f->previously_certified=content.valid();
         auto* base=obs_get_base_effect(OBS_EFFECT_DEFAULT);
         if(cw>=32&&ch>=32&&f->capture&&f->stage&&base) {
             gs_texrender_reset(f->capture);
@@ -227,12 +307,20 @@ void render(void* data,gs_effect_t*) {
                 gs_ortho(0,float(w),0,float(h),-100,100);
                 struct vec4 clear;vec4_zero(&clear);gs_clear(GS_CLEAR_COLOR,&clear,0,0);
                 gs_blend_state_push();gs_blend_function(GS_BLEND_ONE,GS_BLEND_ZERO);
+                const auto capture_time=Clock::now();
+                const auto video_frame=obs_get_video_frame_time();
                 sight_draw_analysis_source(target);
                 gs_blend_state_pop();
                 gs_matrix_pop();gs_projection_pop();gs_texrender_end(f->capture);
                 if(auto* tex=gs_texrender_get_texture(f->capture)) {
                     gs_stage_texture(f->stage,tex);
-                    f->sw=w;f->sh=h;f->staged=true;f->stage_revision=rev;f->captured=now;
+                    f->sw=w;f->sh=h;f->staged=true;f->stage_revision=rev;f->captured=capture_time;f->stage_video_frame=video_frame;
+                    f->stage_content={};
+                    if(content.valid()&&f->view.load()==0&&f->revision.load()==rev&&
+                       obs_filter_get_target(f->context)==target&&obs_filter_get_parent(f->context)==parent&&
+                       (target==parent|| (path&&depth_path()==path))&&
+                       f->content_client.read_bound(parent,w,h)==content)
+                        f->stage_content={f->content_binding,content.generation,content.revision,sight::interop::capture_source(parent)};
                 }
             }
         }
