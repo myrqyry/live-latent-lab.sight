@@ -488,3 +488,42 @@ suite. Native Windows/macOS reruns are still required to establish that
 the original CI jobs now pass and reveal any later blockers. No public
 binary publication, dependency redistribution clearance or installation
 is implied.
+
+## Vision foundations convergence (2026-12-05)
+
+Ported three self-contained changes from the historical development line
+onto the curated public source tree, based on main 53adec7. No old
+registration types, private commit history, model assets, CUDA runtimes,
+or development-only packaging were imported.
+
+- Subject motion: exact native-grid identity sampling and row-wise
+  source coordinates for bounded sampling. The independent reference
+  verifies odd dimensions, one-pixel axes and nonuniform RGB.
+- LiteRT: evict cached sessions before native allocations, with a
+  256 MiB aggregate model-file-size proxy and the existing session-count
+  cap. A single oversized model can still execute alone; this is not a
+  hard GPU memory cap. The real GPU test exercises cache eviction,
+  recompilation, output equality and single oversized model admission.
+- Longpipe CPU matte warp: worker-owned sampling scratch, bounded
+  previous/current canvas storage and a single module-wide helper-team
+  lease. Competing workers remain serial; small frames and aliased
+  history remain serial. At most three helper threads per team.
+  No change to public CUDA tensor I/O or ONNX session loading.
+
+The four focused motion/LiteRT/RTMW/Unified Tracking CTests passed.
+The flow regression failed to compile against the old implementation
+and passed after importing the new APIs. It verifies 72 scalar-reference
+parity cases, canvas order and reset, 96 concurrent calls, contention,
+retirement, alias and small-job behavior. The same flow test passed
+ASan+UBSan on Linux. Actual isolated OBS CPU Longpipe XS inference
+verified stationary stabilization, two motion flow runs, retention
+off/on/restored and shared matte output. The mismatched graph correctly
+fell back to ordinary stabilization.
+
+Final required Linux CTest selection 57/57, verified by the repository
+JUnit gate; five CI contract tests passed. This is not a full expanded
+126-case suite, new GPU tensor-I/O qualification, hosted cross-platform
+acceptance or redistribution approval. Public CUDA device paths remain
+unchanged. The newer CUDA warp sidecar and shared resident input,
+RF-DETR, diagnostics and shared GPU resource-lifetime work require
+separate integration. No installation, model downloads or binary release.

@@ -10,14 +10,36 @@
 #endif
 
 namespace sight {
+// Worker-owned previous/current NCHW planes in graph input order.
+// Keep the previous frame in place; only the current half needs packing.
+class LongpipeCanvasPair {
+    std::vector<float> frames_;
+    size_t previous_size_=0;
+public:
+    bool has_previous(size_t count)const{return count&&previous_size_==count;}
+    void reset(){previous_size_=0;}
+    void remember(const std::vector<float>&canvas){
+        frames_.resize(2*canvas.size());
+        std::copy(canvas.begin(),canvas.end(),frames_.begin());
+        previous_size_=canvas.size();
+    }
+    std::vector<float>& prepare(const std::vector<float>&canvas){
+        if(!has_previous(canvas.size()))throw std::logic_error("Flow canvas history mismatch");
+        std::copy(canvas.begin(),canvas.end(),frames_.begin()+previous_size_);
+        return frames_;
+    }
+};
+
 // One optional auxiliary session on the existing matte worker. No render
 // callback, extra capture, timer or independent queue.
 class LongpipeFlow {
     using Clock=std::chrono::steady_clock;
     unsigned w_=0,h_=0,sw_=0,sh_=0,cw_=0,ch_=0,bw_=0,bh_=0,fw_=0,fh_=0;
     Clock::time_point previous_time_{};
-    std::vector<float> previous_canvas_,frames_,flow_;
+    LongpipeCanvasPair canvas_pair_;
+    std::vector<float> flow_;
     std::vector<uint8_t> previous_rgb_,previous_alpha_;
+    MatteWarpScratch warp_scratch_;
 #if defined(USE_ONNX_MEDIAPIPE) && defined(SIGHT_ANIMEGAN_ONLY)
     std::unique_ptr<Ort::Env> env_;
     std::unique_ptr<Ort::Session> session_;
@@ -27,7 +49,7 @@ class LongpipeFlow {
     uint64_t runs_=0;
 public:
     void reset(){
-        previous_canvas_.clear();previous_rgb_.clear();previous_alpha_.clear();
+        canvas_pair_.reset();previous_rgb_.clear();previous_alpha_.clear();
         w_=h_=sw_=sh_=0;previous_time_={};
         if(ready_){active_=false;status_="Flow ready — "+provider_;}
     }
@@ -35,7 +57,7 @@ public:
     uint64_t runs()const{return runs_;}
     const std::string&status()const{return status_;}
     void load(const std::string&path,unsigned cw,unsigned ch,bool prefer_gpu,bool require_cuda){
-        reset();ready_=active_=false;runs_=0;status_.clear();provider_.clear();frames_.clear();flow_.clear();
+        reset();ready_=active_=false;runs_=0;status_.clear();provider_.clear();flow_.clear();
 #if defined(USE_ONNX_MEDIAPIPE) && defined(SIGHT_ANIMEGAN_ONLY)
         session_.reset();env_.reset();
         if(path.empty())return;
@@ -87,7 +109,7 @@ public:
         }
         size_t changed=0;
 #if defined(USE_ONNX_MEDIAPIPE) && defined(SIGHT_ANIMEGAN_ONLY)
-        const bool comparable=w==w_&&h==h_&&sw==sw_&&sh==sh_&&previous_canvas_.size()==cn&&
+        const bool comparable=w==w_&&h==h_&&sw==sw_&&sh==sh_&&canvas_pair_.has_previous(cn)&&
            captured>previous_time_&&captured-previous_time_<=std::chrono::milliseconds(500);
         if(!comparable)reset();
         if(comparable&&flow_stationary(previous_rgb_,rgb,w,h)){
@@ -96,12 +118,10 @@ public:
             status_="Flow ready — "+provider_+"; stationary stabilization";
         }else if(comparable){
             try{
-                frames_.resize(2*cn);
-                std::copy(previous_canvas_.begin(),previous_canvas_.end(),frames_.begin());
-                std::copy(canvas.begin(),canvas.end(),frames_.begin()+cn);
+                auto& frames=canvas_pair_.prepare(canvas);
                 const int64_t shape[]={1,6,ch_,cw_};
                 auto mem=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
-                auto input=Ort::Value::CreateTensor<float>(mem,frames_.data(),frames_.size(),shape,4);
+                auto input=Ort::Value::CreateTensor<float>(mem,frames.data(),frames.size(),shape,4);
                 const char*ins[]={"frames"};const char*outs[]={"flow"};
                 auto result=session_->Run(Ort::RunOptions{nullptr},ins,&input,1,outs,1);
                 if(result.size()!=1||!result[0].IsTensor())throw std::runtime_error("Missing flow tensor");
@@ -112,17 +132,17 @@ public:
                 flow_.assign(p,p+size_t(fw_)*fh_*2);
                 if(!std::all_of(flow_.begin(),flow_.end(),[](float v){return std::isfinite(v);}))
                     throw std::runtime_error("Nonfinite flow");
-                changed=warp_matte(alpha,rgb,previous_alpha_,previous_rgb_,w,h,flow_,fw_,fh_,bw_,bh_,retention);
+                changed=warp_matte(alpha,rgb,previous_alpha_,previous_rgb_,w,h,flow_,fw_,fh_,bw_,bh_,retention,warp_scratch_);
                 ++runs_;
                 if(!active_){active_=true;status_="Flow active — "+provider_;}
             }catch(const std::exception&e){
-                ready_=false;session_.reset();env_.reset();reset();frames_.clear();flow_.clear();
+                ready_=false;session_.reset();env_.reset();reset();flow_.clear();
                 status_="Flow failed; using ordinary stabilization. "+std::string(e.what()).substr(0,384);
                 return 0;
             }
         }
 #endif
-        previous_canvas_=canvas;previous_rgb_=rgb;previous_alpha_=alpha;
+        canvas_pair_.remember(canvas);previous_rgb_=rgb;previous_alpha_=alpha;
         w_=w;h_=h;sw_=sw;sh_=sh;previous_time_=captured;
         return changed;
     }

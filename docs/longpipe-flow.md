@@ -161,3 +161,17 @@ flow on stationary input. XL preserved 1280×768 local rendering and
 320×192 shared matte. CPU XS valid/mismatched graph cases and deterministic
 motion-gate regressions passed. No other tiers/precision variants or
 sustained camera performance qualified in this pass.
+
+## CPU worker resource reuse
+
+The maintained CPU warp now reuses sampling coordinates and gate storage
+per worker, stores previous and current RGB canvas planes in the same
+flow input buffer, and bounds parallelism to one helper team across
+filters. Small jobs, aliased alpha/history and competing workers use
+serial execution. This does not change the ONNX graph, retention policy,
+or the public CUDA tensor-I/O path.
+
+The local qualification includes exact scalar parity, concurrent warp
+calls and actual moving/restored Longpipe XS output with CPU inference.
+See [release status](../RELEASE_STATUS.md#vision-foundations-convergence-2026-12-05).
+No new throughput or live OBS FPS claim is made for this public port.
