@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "core/segmentation_processor.hpp"
+#include "core/compact-matte.hpp"
 #include "core/subject_matte_history.hpp"
 #include "core/sight_matte_v1.h"
 #include "core/sight_motion_v1.h"
@@ -68,27 +69,6 @@ std::pair<uint32_t, uint32_t> capture_dimensions(uint32_t width, uint32_t height
         std::max(1u, static_cast<uint32_t>(
             static_cast<uint64_t>(height) * edge / longest))
     };
-}
-
-// Keep the public v1 matte bounded independently of render quality.
-void shared_matte(const std::vector<uint8_t>&mask,
-                  uint32_t w,uint32_t h,uint32_t sw,uint32_t sh,std::vector<uint8_t>&result)
-{
-    if(w==sw&&h==sh){result.clear();return;}
-    result.resize(size_t(sw)*sh);
-    for(uint32_t y=0;y<sh;++y){
-        const float fy=sh>1?float(y)*float(h-1)/float(sh-1):float(h-1)*.5f;
-        const auto y0=std::min(uint32_t(fy),h-1),y1=std::min(y0+1,h-1);
-        const float dy=fy-y0;
-        for(uint32_t x=0;x<sw;++x){
-            const float fx=sw>1?float(x)*float(w-1)/float(sw-1):float(w-1)*.5f;
-            const auto x0=std::min(uint32_t(fx),w-1),x1=std::min(x0+1,w-1);
-            const float dx=fx-x0;
-            const float top=mask[size_t(y0)*w+x0]*(1-dx)+mask[size_t(y0)*w+x1]*dx;
-            const float bot=mask[size_t(y1)*w+x0]*(1-dx)+mask[size_t(y1)*w+x1]*dx;
-            result[size_t(y)*sw+x]=uint8_t(std::clamp(std::lround(top*(1-dy)+bot*dy),0L,255L));
-        }
-    }
 }
 
 std::atomic<uint64_t> matte_sequence{0};
@@ -201,6 +181,7 @@ void worker_main(U2NetFilter *f)
     bool announced_history = false;
     Clock::time_point previous_result{};
     std::vector<uint8_t> frame,rgb,mask,raw,compact;
+    sight::CompactMatteSampler compact_sampler;
     for (;;) {
         std::string model_path,flow_path;
         auto family=lll::SegModelType::U2Net;
@@ -327,7 +308,7 @@ void worker_main(U2NetFilter *f)
         const auto motion_sample = motion.update(rgb,w,h,source_w,source_h,captured);
         const auto [sw,sh]=capture_dimensions(w,h,SIGHT_MATTE_MAX_EDGE);
         if(w!=sw||h!=sh)resize_pixels(f,compact,size_t(sw)*sh);
-        shared_matte(mask,w,h,sw,sh,compact);
+        compact_sampler.prepare(mask,w,h,sw,sh,compact);
 
         // Inference only returns a small matte. Rendering later applies it to
         // the live original-resolution source entirely on the GPU, so no

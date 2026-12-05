@@ -1,4 +1,5 @@
 #include "core/flow-matte.hpp"
+#include "core/compact-matte.hpp"
 #include "core/longpipe-flow.hpp"
 #include <cstdio>
 #include <limits>
@@ -179,7 +180,47 @@ static int parallel_warp_test(){
     std::printf("PARALLEL_WARP_PASS contention=1 retirement=1 alias=1 small_serial=1\n");
     return 0;
 }
+static void compact_reference(const std::vector<uint8_t>& mask,unsigned w,unsigned h,
+                      unsigned sw,unsigned sh,std::vector<uint8_t>& dst){
+    if(w==sw&&h==sh){dst.clear();return;}
+    dst.resize(size_t(sw)*sh);
+    for(unsigned y=0;y<sh;++y)for(unsigned x=0;x<sw;++x){
+        const float fy=sh>1?float(y)*float(h-1)/float(sh-1):float(h-1)*.5f;
+        const float fx=sw>1?float(x)*float(w-1)/float(sw-1):float(w-1)*.5f;
+        const auto y0=std::min(unsigned(fy),h-1),y1=std::min(y0+1,h-1);
+        const auto x0=std::min(unsigned(fx),w-1),x1=std::min(x0+1,w-1);
+        const float dy=fy-y0,dx=fx-x0;
+        const float top=mask[size_t(y0)*w+x0]*(1-dx)+mask[size_t(y0)*w+x1]*dx;
+        const float bot=mask[size_t(y1)*w+x0]*(1-dx)+mask[size_t(y1)*w+x1]*dx;
+        dst[size_t(y)*sw+x]=uint8_t(std::clamp(std::lround(top*(1-dy)+bot*dy),0L,255L));
+    }
+}
+static int compact_parity(){
+    sight::CompactMatteSampler sampler;
+    std::vector<uint8_t> mask,actual,expected;
+    std::mt19937 rng(72);
+    unsigned cases=0;
+    for(auto dims:{std::array<unsigned,4>{1280,768,320,192},{640,400,320,200},
+        {512,288,320,180},{1279,767,320,191},{320,320,320,320},{5,7,1,3},
+        {7,5,3,1},{7,5,1,1},{1,1023,1,320},{1023,1,320,1},{1280,768,320,192}}){
+        const auto [w,h,sw,sh]=dims;
+        mask.resize(size_t(w)*h);
+        for(unsigned pattern=0;pattern<3;++pattern){
+            for(size_t i=0;i<mask.size();++i)mask[i]=pattern==0?uint8_t(rng()):pattern==1?uint8_t(i%256):uint8_t(255*(i%2));
+            compact_reference(mask,w,h,sw,sh,expected);
+            sampler.prepare(mask,w,h,sw,sh,actual);
+            CHECK(actual==expected);
+            ++cases;
+        }
+        const auto builds=sampler.axis_rebuilds();
+        for(int i=0;i<5;++i)sampler.prepare(mask,w,h,sw,sh,actual);
+        CHECK(sampler.axis_rebuilds()==builds);
+    }
+    puts("COMPACT_PARITY cases=33 axis_reuse=1");
+    return 0;
+}
 int main(int argc,char**){
+    CHECK(compact_parity()==0);
     CHECK(parallel_warp_test()==0);
     // Flow graph expects previous RGB planes followed by current planes.
     // A stationary frame must advance history too; a reset must invalidate it.
