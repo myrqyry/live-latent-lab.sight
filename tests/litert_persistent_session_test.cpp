@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <vector>
@@ -43,4 +45,31 @@ int main(int argc,char** argv) {
     if(rt.cached_session_count()!=0||rt.ready())return 11;
     if(!rt.initialize()||!run()||rt.compilation_count()!=1)return 12;
     rt.shutdown();
+    // Real GPU sessions: two distinct paths to the same model must obey a
+    // one-model file-byte budget, with the evicted model recompiled on reuse.
+    char tmp[] = "/tmp/sight-litert-cache-XXXXXX";
+    if (!mkdtemp(tmp)) return 13;
+    struct TempDir {
+        std::filesystem::path path;
+        ~TempDir() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+    } temp{tmp};
+    const auto alias = temp.path / "second.tflite";
+    std::error_code ec;
+    std::filesystem::copy_file(argv[1], alias, ec);
+    if (ec) return 14;
+    lll::LiteRtRuntime bounded(std::filesystem::file_size(argv[1]));
+    if (!bounded.initialize()) return 15;
+    std::vector<std::vector<float>> a,b;
+    if (!bounded.run_multi(argv[1],lll::LiteRtDevice::Gpu,input,a,strict)) return 16;
+    if (!bounded.run_multi(alias,lll::LiteRtDevice::Gpu,input,b,strict)) return 17;
+    if (a!=b || bounded.cached_session_count()!=1 || bounded.compilation_count()!=2) return 18;
+    if (!bounded.run_multi(argv[1],lll::LiteRtDevice::Gpu,input,b,strict)) return 19;
+    if (a!=b || bounded.cached_session_count()!=1 || bounded.compilation_count()!=3) return 20;
+    // A single model larger than the proxy budget can still run alone.
+    lll::LiteRtRuntime oversized(1);
+    bounded.shutdown();
+    if (!oversized.initialize() || !oversized.run_multi(argv[1],lll::LiteRtDevice::Gpu,input,b,strict)) return 21;
+    if (a!=b || oversized.cached_session_count()!=1) return 22;
+    oversized.shutdown();
+    std::cout<<"SIGHT_LITERT_CACHE_BUDGET_GPU eviction_recompile=ok oversized_single=ok\n";
 }

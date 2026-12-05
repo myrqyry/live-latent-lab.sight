@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -17,7 +18,9 @@ struct LiteRtRunOptions {
 
 class LiteRtRuntime {
 public:
-    LiteRtRuntime();
+    // Soft residency budget measured in model-file bytes, not GPU allocations.
+    // A single larger model may run alone. Evict before native allocation.
+    explicit LiteRtRuntime(uintmax_t max_cached_model_bytes = 256ull * 1024 * 1024);
     ~LiteRtRuntime();
     static LiteRtRuntime &instance();
 
@@ -48,6 +51,7 @@ private:
                         std::vector<std::vector<float>> &output_values);
     void set_error(std::string error);
 
+    const uintmax_t max_cached_model_bytes_;
     mutable std::mutex mutex_;
     std::unique_ptr<class RuntimeState> state_;
     std::string last_error_;

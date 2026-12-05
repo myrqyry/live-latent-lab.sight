@@ -101,7 +101,8 @@ struct RuntimeState {
     }
 };
 
-LiteRtRuntime::LiteRtRuntime() = default;
+LiteRtRuntime::LiteRtRuntime(uintmax_t max_cached_model_bytes)
+    : max_cached_model_bytes_(max_cached_model_bytes) {}
 LiteRtRuntime::~LiteRtRuntime() = default;
 LiteRtRuntime& LiteRtRuntime::instance() {
     static LiteRtRuntime runtime;
@@ -201,6 +202,19 @@ bool LiteRtRuntime::run_once_multi(const std::filesystem::path& path,LiteRtDevic
         ++it;
     }
     if(!session) {
+        // Reserve the incoming model before constructing native objects. The
+        // file-size proxy bounds cache retention, not actual device memory.
+        // Subtraction avoids overflow, including a single oversized model.
+        const auto fits = [&] {
+            auto remaining = max_cached_model_bytes_ - std::min(bytes, max_cached_model_bytes_);
+            for(const auto& resident : sessions) {
+                if(resident->bytes > remaining) return false;
+                remaining -= resident->bytes;
+            }
+            return true;
+        };
+        while(!sessions.empty() && (sessions.size() >= MaxSessions || !fits()))
+            sessions.pop_back();
         auto next=std::make_unique<Session>();
         next->path=path;next->stamp=stamp;next->bytes=bytes;next->device=device;
         Options opts;
@@ -218,7 +232,6 @@ bool LiteRtRuntime::run_once_multi(const std::filesystem::path& path,LiteRtDevic
             if(!full){last_error_="GPU model is not fully accelerated";return false;}
         }
         if(!create_buffers(state_->environment,*next,last_error_))return false;
-        while(sessions.size()>=MaxSessions)sessions.pop_back();
         sessions.push_front(std::move(next));
         session=sessions.front().get();
     }
