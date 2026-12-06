@@ -174,7 +174,7 @@ bool RtmwTracker::detect(const uint8_t* rgba,uint32_t w,uint32_t h,
         const float px=(left+float(x-xb)*.5f*width/W)/w;
         const float py=(top+float(y-yb)*.5f*height/H)/h;
         // Raw minimum SimCC maximum: do not sigmoid negative scores into
-        // fake confidence. Out-of-frame points are unavailable.
+        // positive confidence. Out-of-frame points are unavailable.
         float score=std::clamp(std::min(*x,*y),0.f,1.f);
         if(px<0||px>1||py<0||py>1)score=0;
         points.push_back({std::clamp(px,0.f,1.f),std::clamp(py,0.f,1.f),0.f,score});
