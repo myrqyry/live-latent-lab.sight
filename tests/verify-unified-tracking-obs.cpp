@@ -7,6 +7,8 @@
 #include <iostream>
 #include <string>
 #include <filesystem>
+#include <fstream>
+#include <cstdlib>
 #include <vector>
 #include "core/sight_snapshot_v1.h"
 using namespace std::chrono_literals;
@@ -36,7 +38,19 @@ static bool backend(obs_source_t*source,const char*expected){
         ok=ok&&health_text.find("unavailable")!=std::string::npos;
     std::cout<<"SIGHT_TRACKING_HEALTH "<<health_text<<"\n";
     if(!ok)fprintf(stderr,"backend expected %s, got %s\n",expected,desc?desc:"missing");
-    obs_properties_destroy(props);return ok;
+    calldata_t snapshot;calldata_init(&snapshot);
+    bool published=proc_handler_call(obs_source_get_proc_handler(source),"sight_inference_status_v1",&snapshot);
+    const char*phase=nullptr,*provider=nullptr,*health_state=nullptr;
+    long long successes=-1,failures=-1;double ms=-1;
+    published=published&&calldata_get_string(&snapshot,"phase",&phase)&&phase&&
+        calldata_get_string(&snapshot,"backend",&provider)&&provider&&calldata_get_string(&snapshot,"health",&health_state)&&health_state&&
+        calldata_get_int(&snapshot,"successes",&successes)&&successes>=0&&calldata_get_int(&snapshot,"failures",&failures)&&failures>=0&&calldata_get_float(&snapshot,"last_ms",&ms)&&ms>=0;
+    if(published&&std::string(expected).find("Loaded")!=std::string::npos)
+        published=std::string(phase)=="loaded"&&std::string("Loaded — "+std::string(provider)).find(expected)!=std::string::npos&&successes>0;
+    else if(published&&std::string(expected)=="Tracking off")published=std::string(phase)=="off"&&successes==0;
+    std::cout<<"SIGHT_INFERENCE_SNAPSHOT_PASS="<<published<<"\n";
+    calldata_free(&snapshot);
+    obs_properties_destroy(props);return ok&&published;
 }
 static bool inventory(obs_source_t* receiver,const std::string& channel,unsigned kind){
     auto* out=obs_data_create();calldata_t d{};calldata_set_ptr(&d,"inventory",out);
@@ -76,7 +90,7 @@ static void set_mode(obs_source_t* f,const char* mode){
     auto* d=obs_data_create();obs_data_set_string(d,"tracking_mode",mode);obs_source_update(f,d);obs_data_release(d);
 }
 int main(int argc,char** argv){
-    if(argc!=14||!obs_startup("en-US",nullptr,nullptr))return 2;
+    if(argc!=14||!obs_startup("en-US",std::getenv("SIGHT_SMOKE_MODULE_CONFIG_ROOT"),nullptr))return 2;
     obs_video_info v{};v.graphics_module="libobs-opengl";v.fps_num=30;v.fps_den=1;
     v.base_width=v.output_width=512;v.base_height=v.output_height=512;v.output_format=VIDEO_FORMAT_RGBA;
     v.colorspace=VIDEO_CS_DEFAULT;v.range=VIDEO_RANGE_DEFAULT;v.scale_type=OBS_SCALE_DISABLE;
@@ -177,6 +191,34 @@ int main(int argc,char** argv){
     bool reaccept=wait(source,[&]{return read(receiver,"unified/rtmw",SIGHT_SNAPSHOT_WHOLEBODY,133);});
     set_mode(f,"face");
     bool restore=wait(source,[&]{return read(receiver,"unified/face",SIGHT_SNAPSHOT_FACE,478)&&read(receiver,"unified/rtmw",0);});
+    if(true){
+        const char* root_env=std::getenv("SIGHT_SMOKE_MODULE_CONFIG_ROOT");
+        if(!root_env||!*root_env)return 9;
+        const auto root=std::filesystem::path(root_env);
+        std::filesystem::path marker;
+        for(const auto& entry:std::filesystem::recursive_directory_iterator(root))
+            if(entry.is_regular_file()&&entry.path().filename().string().find("rtmw-gpu-")==0)marker=entry.path();
+        if(marker.empty()||std::filesystem::file_size(marker)!=0)return 9;
+        std::ofstream(marker)<<"1";
+        set_mode(f,"rtmw");
+        auto action=[&](bool execute,long long rev,bool confirm,long long* current=nullptr){
+            calldata_t c;calldata_init(&c);calldata_set_bool(&c,"execute",execute);calldata_set_int(&c,"revision",rev);calldata_set_bool(&c,"confirm",confirm);
+            const bool called=proc_handler_call(obs_source_get_proc_handler(f),"mqr_inference_recovery_v1",&c);
+            if(current)*current=calldata_int(&c,"current_revision");
+            const bool ok=called&&(execute?calldata_bool(&c,"accepted"):calldata_bool(&c,"available")&&calldata_bool(&c,"clear_required"));calldata_free(&c);return ok;
+        };
+        long long revision=0;
+        const bool blocked=wait(source,[&]{return action(false,0,false,&revision);});
+        const bool staleRejected=!action(true,revision-1,true);
+        const bool unconfirmedRejected=!action(true,revision,false)&&std::filesystem::file_size(marker)==1;
+        const bool accepted=action(true,revision,true);
+        const bool resumed=wait(source,[&]{return read(receiver,"unified/rtmw",SIGHT_SNAPSHOT_WHOLEBODY,133);});
+        const bool ok=blocked&&staleRejected&&unconfirmedRejected&&accepted&&resumed&&std::filesystem::file_size(marker)==0;
+        std::cout<<"SIGHT_RTMW_RECOVERY blocked="<<blocked<<" stale="<<staleRejected<<" confirm="<<unconfirmedRejected<<" accepted="<<accepted<<" resumed="<<resumed<<" PASS="<<ok<<"\n";
+        if(!ok)return 10;
+        set_mode(f,"face");restore=restore&&wait(source,[&]{return read(receiver,"unified/face",SIGHT_SNAPSHOT_FACE,478)&&read(receiver,"unified/rtmw",0);});
+    }
+
     d=obs_source_get_settings(f);restore=restore&&obs_data_get_int(d,"face_temporal_blend")==17&&obs_data_get_int(d,"body_temporal_blend")==61;obs_data_release(d);
     d=obs_data_create();obs_data_set_string(d,"tracking_mode","body");
     obs_data_set_string(d,"body_model_path",argv[7]);

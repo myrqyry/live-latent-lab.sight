@@ -161,3 +161,119 @@ flow on stationary input. XL preserved 1280×768 local rendering and
 320×192 shared matte. CPU XS valid/mismatched graph cases and deterministic
 motion-gate regressions passed. No other tiers/precision variants or
 sustained camera performance qualified in this pass.
+
+## CPU worker resource reuse
+
+The maintained CPU warp now reuses sampling coordinates and gate storage
+per worker, stores previous and current RGB canvas planes in the same
+flow input buffer, and bounds parallelism to one helper team across
+filters. Small jobs, aliased alpha/history and competing workers use
+serial execution. This does not change the ONNX graph, retention policy,
+or the public CUDA tensor-I/O path.
+
+The local qualification includes exact scalar parity, concurrent warp
+calls and actual moving/restored Longpipe XS output with CPU inference.
+See [release status](../RELEASE_STATUS.md#vision-foundations-convergence-2026-12-05).
+No new throughput or live OBS FPS claim is made for this public port.
+
+## Optional native CUDA XL warp (2026-12-05)
+
+On Linux, configure a matching CUDA ONNX Runtime SDK as in
+[onnx-cuda.md](onnx-cuda.md), and opt in to building the separate
+warp library:
+
+    cmake -S . -B build-sight-cuda -DSIGHT_ENABLE_LONGPIPE_CUDA_WARP=ON
+    cmake --build build-sight-cuda --parallel 2
+
+A compatible CUDA compiler and runtime are required to build and run
+the sidecar. The default build and runtime paths remain off.
+Set SIGHT_LONGPIPE_CUDA_WARP=1 in the OBS process environment before
+loading the Longpipe model. Only moving XL inputs with a CUDA flow
+session and at least 750000 captured pixels are eligible in this port.
+Stationary stabilization, other tiers and CPU sessions retain their
+existing paths. Backend status reports cuda warp runs.
+
+The worker dynamically opens libsight-longpipe-cuda-warp.so beside
+the module. The main module never links the sidecar. The synchronous
+private C ABI publishes alpha and changed-count only on success.
+Missing backend, invalid inputs or denied allocation fall back to
+ordinary CPU warp. A native backend fault retires that context and
+disables the sidecar until model reload. Two contexts may retain
+device buffers. Growth admission reserves at least 256 MiB of
+reported free VRAM, adjustable upward using
+SIGHT_LONGPIPE_CUDA_WARP_RESERVE_MIB. Admission is advisory, not a
+reservation or a cross-plugin scheduler. No CUDA graph replay,
+resident inference tensor handoff, or Sound priority in this batch.
+
+For repeatable XL OBS qualification configure SIGHT_LONGPIPE_XL_MODEL,
+SIGHT_LONGPIPE_XL_FLOW, SIGHT_LONGPIPE_XL_IMAGE (1280x768), and
+SIGHT_LONGPIPE_XL_MOVED_IMAGE. The three sight_longpipe_cuda_warp_*_obs
+cases exercise disabled/enabled/forced-denial paths. The
+sight_cuda_warp_* tests cover missing backend, actual backend
+admission and reference parity. Supply matching NVIDIA dependencies
+without introducing another ONNX Runtime in LD_LIBRARY_PATH.
+In particular, do not put a full MLVC runtime directory containing
+its own ORT ahead of the matched Sight SDK or staged module; use a
+separate directory of NVIDIA dependencies only. Verify loader
+resolution and the actual model execution before claiming a
+matched-SDK result.
+
+The local public qualification used CUDA 12.9 to compile the warp
+library and the pinned ORT 1.30.0 CUDA 13 SDK for inference. All 72
+reference parity cases matched exact bytes and changed counts;
+Compute Sanitizer reported zero memory errors. Two live native
+contexts and third-client denial/recovery passed. All three real
+XL filter modes passed, including a two-warp enabled run and zero
+warps when disabled or denied. A separate staged module passed the
+same enabled OBS smoke using its own matched ORT and external
+NVIDIA-only dependency directory. No live OBS install, performance
+gain or general camera/driver qualification is implied.
+
+## Packed transfers and optional CUDA graph replay (2026-12-05)
+
+The sidecar now uses two aligned reusable device arenas. Captures
+at or below 256000 pixels use packed host staging with pinned
+memory when available; larger captures retain separate direct
+transfers into the device arenas. Host allocation failure falls
+back to pageable staging where supported. Native stream creation
+and device allocation growth use the existing nonwaiting LLL GPU
+initialization lease. Ordinary steady-state transfer and compute
+do not hold that lease. Advisory VRAM reserve and two-context
+limit remain in effect. The public v1 apply return codes are
+unchanged (denial returns zero).
+
+The 640x400 Large tier requires SIGHT_LONGPIPE_CUDA_WARP_SMALL=1
+in addition to SIGHT_LONGPIPE_CUDA_WARP=1. Its eligible capture
+area is 200000 through 256000 pixels. Set
+SIGHT_LONGPIPE_CUDA_WARP_GRAPH=1 before creating the warp context
+to opt into graph replay with stable pinned staging addresses.
+Graph creation uses the nonwaiting initialization lease. An
+existing matching graph may replay while another initializer holds
+the lease; a needed graph rebuild can fall back to ordinary CUDA
+stream execution. Geometry, retention and buffer growth invalidate
+captured addresses/parameters. The graph is destroyed before the
+referenced allocations; failed instantiation uses the stream path.
+XL remains direct even when graph replay is requested.
+Backend status reports graph replays for the current model load,
+including retired history contexts. These flags remain off by default.
+
+Configure SIGHT_LONGPIPE_LARGE_MODEL, SIGHT_LONGPIPE_LARGE_FLOW,
+SIGHT_LONGPIPE_LARGE_IMAGE and SIGHT_LONGPIPE_LARGE_MOVED_IMAGE
+for three real OBS tests (small_off, direct, graph). Use the
+NVIDIA-only runtime directory and matched SDK described above.
+For isolated qualification provide an owner-only temporary
+LLL_GPU_INIT_LOCK_DIR; the normal runtime directory is used in
+ordinary operation. The graph-specific unit test creates its own
+lock directory and explicitly exercises contention.
+
+Local Linux tests: all three Large modes passed actual flow
+inference, movement/restoration and selection checks (0/2/2 CUDA
+warps and 0/0/2 graph replays). XL passed all three prior modes
+with graph requested but zero replays. The graph test checks
+changing inputs, growth denial, geometry/retention changes, reuse
+under a competing lease, rebuild fallback, recovery, default off,
+and exact CPU-reference pixels and counts. CUDA 12.9 Compute
+Sanitizer found zero errors in graph and 72-case reference parity
+tests. No controlled speedup measurement, resident model tensor
+handoff, audio scheduling or general hardware graphics qualification
+is claimed.

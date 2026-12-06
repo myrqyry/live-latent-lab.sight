@@ -52,6 +52,16 @@ if grep -Fxq 'SIGHT_ENABLE_CUDA_TEXTURE_INTEROP:BOOL=ON' "$build/CMakeCache.txt"
   require_file "data/sketch-cuda.ptx"
   require_file "bin/64bit/libonnxruntime_providers_cuda.so"
 fi
+if grep -Fxq 'SIGHT_ENABLE_LONGPIPE_CUDA_WARP:BOOL=ON' "$build/CMakeCache.txt"; then
+  require_file "bin/64bit/libsight-longpipe-cuda-warp.so"
+  if grep -q 'libsight-longpipe-cuda-warp' <<< "$dynamic"; then
+    echo "RELEASE_STAGE_WARP_NOT_OPTIONAL=YES" >&2; exit 1
+  fi
+  if ! readelf -d "$prefix/bin/64bit/libsight-longpipe-cuda-warp.so" |
+      grep -E 'RPATH|RUNPATH' | grep -Fq "\$ORIGIN"; then
+    echo "RELEASE_STAGE_WARP_NON_RELOCATABLE_RPATH=YES" >&2; exit 1
+  fi
+fi
 require_file "data/sight-tracking-overlay.effect"
 require_file "data/sight-depth-camera.effect"
 require_file "data/locale/en-US.ini"

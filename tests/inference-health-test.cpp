@@ -23,5 +23,20 @@ int main(){
  CHECK(h.rate(t+12000ms)==0);
  h={};
  CHECK(h.state(t)==H::State::Waiting&&h.successes==0&&h.failures==0);
+ // An idle source and an outstanding inference are different observations.
+ CHECK(h.work_state(t)==H::WorkState::Idle);
+ h.begin(t);
+ CHECK(h.work_state(t)==H::WorkState::Running&&h.work_age(t+200ms)==200);
+ CHECK(h.work_state(t+4999ms)==H::WorkState::Running);
+ CHECK(h.work_state(t+5s)==H::WorkState::Slow&&h.successes==0);
+ h.record(true,5100,t+5100ms);
+ CHECK(h.work_state(t+5100ms)==H::WorkState::Idle&&h.successes==1);
+ h.begin(t+6s);
+ CHECK(h.work_state(t+11s)==H::WorkState::Slow&&h.state(t+11s)==H::State::Quiet);
+ h.record(false,5100,t+11100ms);
+ CHECK(h.work_state(t+11100ms)==H::WorkState::Idle&&h.state(t+11100ms)==H::State::Error);
+ h.begin(t+12s);
+ h={};
+ CHECK(h.work_state(t+20s)==H::WorkState::Idle&&h.work_age(t+20s)==0);
  puts("SIGHT_INFERENCE_HEALTH_UNIT_PASS");
 }

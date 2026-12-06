@@ -3,6 +3,8 @@
 #include <cmath>
 #include <algorithm>
 #include <cstring>
+#include <vector>
+#include <array>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -291,17 +293,17 @@ inline void stack_blur_rgba(uint8_t* pix, int w, int h, int radius) {
     int hm = h - 1;
     int wh = w * h;
     int div = radius + radius + 1;
-    int r[wh], g[wh], b[wh];
+    std::vector<int> r(wh), g(wh), b(wh);
     int rsum, gsum, bsum, x, y, i, p, yp, yi, yw;
-    int vmin[std::max(w, h)];
+    std::vector<int> vmin(std::max(w, h));
     int divsum = (div + 1) >> 1;
     divsum *= divsum;
-    int dv[256 * divsum];
+    std::vector<int> dv(256 * divsum);
     for (i = 0; i < 256 * divsum; i++) {
         dv[i] = (i / divsum);
     }
     yw = yi = 0;
-    int stack[div][3];
+    std::vector<std::array<int, 3>> stack(div);
     int stackpointer;
     int stackstart;
     int *sir;
@@ -314,7 +316,7 @@ inline void stack_blur_rgba(uint8_t* pix, int w, int h, int radius) {
         rinsum = ginsum = binsum = routsum = goutsum = boutsum = rsum = gsum = bsum = 0;
         for (i = -radius; i <= radius; i++) {
             p = pix[std::min(wm, std::max(i, 0)) * 4 + y * w * 4];
-            sir = stack[i + radius];
+            sir = stack[i + radius].data();
             sir[0] = (p >> 0) & 0xff;
             sir[1] = (p >> 8) & 0xff; // Wrong shift for uint8 array, fixing below
             sir[2] = (p >> 16) & 0xff; // Logic assumes int32 pixel? 
@@ -351,7 +353,7 @@ inline void stack_blur_rgba(uint8_t* pix, int w, int h, int radius) {
             bsum -= boutsum;
 
             stackstart = stackpointer - radius + div;
-            sir = stack[stackstart % div];
+            sir = stack[stackstart % div].data();
 
             routsum -= sir[0];
             goutsum -= sir[1];
@@ -375,7 +377,7 @@ inline void stack_blur_rgba(uint8_t* pix, int w, int h, int radius) {
             bsum += binsum;
 
             stackpointer = (stackpointer + 1) % div;
-            sir = stack[(stackpointer) % div];
+            sir = stack[(stackpointer) % div].data();
 
             routsum += sir[0];
             goutsum += sir[1];
@@ -397,7 +399,7 @@ inline void stack_blur_rgba(uint8_t* pix, int w, int h, int radius) {
         for (i = -radius; i <= radius; i++) {
             yi = std::max(0, yp) + x;
 
-            sir = stack[i + radius];
+            sir = stack[i + radius].data();
             
             // Read pre-blurred intermediate result
             sir[0] = r[yi];
@@ -439,7 +441,7 @@ inline void stack_blur_rgba(uint8_t* pix, int w, int h, int radius) {
             bsum -= boutsum;
 
             stackstart = stackpointer - radius + div;
-            sir = stack[stackstart % div];
+            sir = stack[stackstart % div].data();
 
             routsum -= sir[0];
             goutsum -= sir[1];
@@ -463,7 +465,7 @@ inline void stack_blur_rgba(uint8_t* pix, int w, int h, int radius) {
             bsum += binsum;
 
             stackpointer = (stackpointer + 1) % div;
-            sir = stack[stackpointer];
+            sir = stack[stackpointer].data();
 
             routsum += sir[0];
             goutsum += sir[1];

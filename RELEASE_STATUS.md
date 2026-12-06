@@ -488,3 +488,486 @@ suite. Native Windows/macOS reruns are still required to establish that
 the original CI jobs now pass and reveal any later blockers. No public
 binary publication, dependency redistribution clearance or installation
 is implied.
+
+## Vision foundations convergence (2026-12-05)
+
+Ported three self-contained changes from the historical development line
+onto the curated public source tree, based on main 53adec7. No old
+registration types, private commit history, model assets, CUDA runtimes,
+or development-only packaging were imported.
+
+- Subject motion: exact native-grid identity sampling and row-wise
+  source coordinates for bounded sampling. The independent reference
+  verifies odd dimensions, one-pixel axes and nonuniform RGB.
+- LiteRT: evict cached sessions before native allocations, with a
+  256 MiB aggregate model-file-size proxy and the existing session-count
+  cap. A single oversized model can still execute alone; this is not a
+  hard GPU memory cap. The real GPU test exercises cache eviction,
+  recompilation, output equality and single oversized model admission.
+- Longpipe CPU matte warp: worker-owned sampling scratch, bounded
+  previous/current canvas storage and a single module-wide helper-team
+  lease. Competing workers remain serial; small frames and aliased
+  history remain serial. At most three helper threads per team.
+  No change to public CUDA tensor I/O or ONNX session loading.
+
+The four focused motion/LiteRT/RTMW/Unified Tracking CTests passed.
+The flow regression failed to compile against the old implementation
+and passed after importing the new APIs. It verifies 72 scalar-reference
+parity cases, canvas order and reset, 96 concurrent calls, contention,
+retirement, alias and small-job behavior. The same flow test passed
+ASan+UBSan on Linux. Actual isolated OBS CPU Longpipe XS inference
+verified stationary stabilization, two motion flow runs, retention
+off/on/restored and shared matte output. The mismatched graph correctly
+fell back to ordinary stabilization.
+
+Final required Linux CTest selection 57/57, verified by the repository
+JUnit gate; five CI contract tests passed. This is not a full expanded
+126-case suite, new GPU tensor-I/O qualification, hosted cross-platform
+acceptance or redistribution approval. Public CUDA device paths remain
+unchanged. The newer CUDA warp sidecar and shared resident input,
+RF-DETR, diagnostics and shared GPU resource-lifetime work require
+separate integration. No installation, model downloads or binary release.
+
+### Compact matte and inference diagnostics (2026-12-05)
+
+The public Cutout worker already recycled frame, mask, raw and compact
+vectors with allocation counters. Kept that architecture and ported
+only worker-owned compact matte coordinate caching. The red/green
+flow test adds 33 exact reference cases and axis reuse; real isolated
+Longpipe XS rendering retained shared matte and motion restoration
+(flow runs=2). No change to CUDA-bound tensor paths.
+
+Portrait Sketch, Depth, Cutout and Unified Tracking now provide
+sight_inference_status_v1, a read-only OBS procedure with phase,
+backend, health, error, successes, failures and last_ms. It copies
+the existing mutex-protected worker status, without querying device
+resources or launching inference. The health observation distinguishes
+waiting, recent, quiet, error, running and slow; slow denotes work
+outstanding for at least five seconds, not proven failure. Generation
+changes reset counters and reject stale work; depth geometry changes
+also reset health. GPU Sketch preparation is not counted as inference.
+CUDA texture execution is instrumented but not qualified in this build.
+
+Verification: new health unit cases failed to compile before the
+implementation and passed afterward. Actual Unified Tracking inference
+and off transition exercised the procedure. Separate backend status
+smoke verified unselected, failed, loaded/waiting, and off states,
+including procedure availability on Sketch and Cutout. Sketch, Cutout
+and depth resize smoke passed. The first six-case selection lacked a
+built backend-status executable; rebuilding and extending that test
+passed. The final required Linux selection passed 57/57 and all five
+CI contract tests passed. Expanded full suite, native hosted matrix,
+CUDA texture runtime and external Aftermarket consumption remain
+unverified in this port. No model assets, installation or publication.
+
+### RTMW GPU initialization admission and recovery (2026-12-05)
+
+Ported the development line's Linux-only initialization guard and
+shared Sight/Sound GPU initialization lease protocol for the optional
+RTMW LiteRT backend. The worker obtains the nonblocking shared lease
+before cold initialization and persists a per-model/detector identity
+marker under OBS's module configuration directory. Interrupted loads
+are blocked until explicitly retried under the same locked inode.
+Ordinary completion clears the marker without unlinking the lock file.
+A busy or unavailable shared lease is reported as a load failure; no
+silent CPU backend substitution is introduced.
+
+Unified Tracking exposes mqr_inference_recovery_v1 for optional control
+clients. A retry must match the current revision, and interrupted
+initialization additionally requires explicit confirmation. Requests
+queue worker-side loading, not GPU work on the calling thread. This is
+not a new recovery UI. Linux smoke tests use an isolated module config
+root by default. The portable baseline, native diffusion and other
+CUDA engines are not changed by this port.
+
+Real RTMW EfficientDet and YOLOX tests passed: busy admission, live
+marker ownership, simulated interrupted process, wrong identity and
+locked retry rejection, exact recovery, and actual subsequent pose
+inference. Unified Tracking OBS smoke verified blocked, stale and
+unconfirmed rejection, accepted retry, resumed 133-landmark output,
+and marker clearance. LiteRT persistent GPU plus four RTMW receiver/
+router OBS tests passed. Required Linux tests 57/57, CI contracts 5/5.
+Actual GPU driver crash, simultaneous Sound initialization, hosted
+native matrix and external recovery-client consumption remain
+unqualified. No installation or public synchronization in this pass.
+
+### Shared CPU snapshot source identity (2026-12-05)
+
+Adapted the development source-lifetime protection to the public
+Depth and Cutout workers without importing the newer staged-capture,
+content-revision or GPU texture ABI stack. A producer retains a libobs
+weak reference to its capture target; shared CPU depth, matte and
+motion reads check the current target identity, source dimensions,
+generation and existing freshness rules. Equal-size replacement is
+not treated as an unchanged input. The graphics thread defers a
+binding change if either handoff mutex is busy. Accepted changes
+invalidate previous results, rearm capture, reset generation-scoped
+health and prevent temporal history from crossing sources. The
+existing snapshot structures and procedure signatures are unchanged.
+
+The real libobs handoff tests exercised equal-size replacement,
+contention on both mutexes, invalidation and generation advancement.
+All 12 configured Depth/Cutout/subject-treatment render regressions
+passed. Explicit real Depth and Longpipe XS OBS snapshot tests
+detached, rebound to a separate equal-size source, rejected the
+previous snapshot before rendering, produced fresh output and then
+repeated the protection on returning to the original source. Depth
+also passed its ABI, freshness, disabled-source and known-sequence
+checks. The previous smoke isolation change initially caused 11
+model-picker fixture failures; corrected the isolated config root
+to preserve the expected plugin_config layout and reran all 12.
+Required Linux selection 57/57; CI contracts 5/5.
+
+This is CPU snapshot lifetime protection, not the new GPU lease ABI,
+content-revision sharing or a cross-plugin consumer qualification.
+Those require separate integration. No installation, push or model
+assets added.
+
+### Shared GPU depth and matte maps (2026-12-05)
+
+Ported the development C ABI v1/v2 declarations and bounded
+SharedGpuMap owner into the public producers. Kept the current
+capture pipeline and weak source-identity checks, without importing
+the development content-revision or stage-ticket architecture.
+Eligible direct analysis-mode producers provide demand-driven
+R8 textures; U2Net is the only qualified matte family. CPU ABI
+unchanged. No CUDA model dependencies or runtimes added.
+
+The new real OBS probe failed before the provider implementation
+and passed with both actual models. It checks cold no-upload,
+invalid ABI/age, missing graphics ownership, eight tokenized readers,
+capacity refusal, exclusive-v1/v2 exclusion, duplicate-release
+isolation, disable rejection, exact CPU/texture bytes, unchanged
+pixels under lease, no acquisition upload, release and idle reclaim.
+Both model-backed cases are registered with CTest. Final 70/70
+selected CTests passed, including all 57 required names and both
+lease tests; five CI contracts passed. See docs/shared-gpu-map-v2.md.
+Qualification used CPU ONNX and software OpenGL; external consumer,
+hardware graphics, CUDA execution and hosted platforms still need
+separate evidence. No installation or push.
+
+### Renderloom revisions for Preprocessors (2026-12-05)
+
+Ported the optional revision client and certified input reuse to the
+current public Preprocessors worker without replacing its recycled
+synchronous capture or Rust/ONNX backend paths. Direct source and settled
+filter certificates carry weak identity, settings generation, dimensions
+and revision through capture, worker result and upload. Unknown or
+changed content resumes live processing. Revalidate before and after
+capture and before reuse; expired pending results cannot prevent fresh
+capture. Existing native stats gained exact_reuses, and the manifest,
+procedure declaration and callback order are synchronized.
+
+Red test on unchanged fixture: 166 extra captures and completed jobs
+over the measured interval. Green: zero extra captures or completions,
+identical pixels, changed input refresh, unavailable-certificate
+fallback. Actual locally built Renderloom module (SHA-256
+49b24fdee95d25a2a6cef168ff2683d7474e868e3d3b9a8c2b93285a26f1ed67)
+loaded upstream of native luminance and real HED preprocessing.
+Both pipelines settled, matched direct output (within one channel
+value), then had zero additional Renderloom draws, captures or
+processing jobs during the stable interval; fallback and recovery passed.
+
+Four exact-revision CTests are registered, two optional Renderloom
+pairings and two direct-source cases (HED requires local weights).
+Final 63/63 selected CTests include all 57 required names and the
+four revision cases. Five CI contracts and the native ABI check pass.
+The initial expanded regression caught callback output ordering drift;
+corrected it and reran the selection. CPU ONNX/software OpenGL only.
+Sketch producer certificates, depth/matte revision metadata, CUDA,
+hardware graphics and hosted platforms need separate qualification.
+No installation, model assets, or publication.
+
+### Certified Portrait Sketch reuse and settled downstream revisions (2026-12-05)
+
+Ported opt-in exact_static_sketch for the staged Sketch path. Direct
+cooperating opaque SDR source certificates are carried through the
+capture, worker, publication and texture. A settled Sketch can publish
+the Renderloom filter revision contract to adjacent consumers; pending
+work, unavailable input certificate, geometry or settings changes,
+disabled or detached filter and unsupported graphics scopes refuse
+certification. Ordinary live processing remains the default. The
+resident CUDA texture path retains its original fenced processing
+and is deliberately not certified by this change.
+
+The red test completed 62 extra captures/inferences for unchanged
+input; after the port the same stable interval had zero extra
+captures/inferences and identical pixels. Actual local Sketch/HED
+models and the real Renderloom module passed direct and three-stage
+chains, with no redundant Sketch draws, Renderloom draws, HED
+captures or inference completions during the settled interval.
+Changed content, lost certificates, disable, unknown intermediate
+filter, settings change and recovery passed. The first chain test
+had an independently rendering OBS output source and sampled a
+pre-settlement image; removed the competing fixture render and
+sampled settled output before comparison.
+
+Final 75/75 unique selected CTests passed in 82.18 seconds, including
+all 57 required names, ordinary Sketch regression, the four prior
+preprocessor revision cases and all three new Sketch exact/chain
+cases. Five CI contracts passed. CPU ONNX and software OpenGL only;
+native CUDA texture certification, other producers and hosted
+platforms remain outstanding. No installation or publication.
+
+### Certified Depth Camera visual reuse and capture evidence (2026-12-05)
+
+Ported opt-in exact_static_depth to the public synchronous staged
+capture path. Only unsmoothed, directly attached, cooperating SDR
+inputs qualify. Visual modes can reuse a completed matching texture
+beyond ordinary freshness while the certificate remains valid.
+The original-source/share-depth mode continues capturing and
+publishing genuine inference results, with no timestamp extension
+or artificial sequence advancement. Geometry, generation, target
+identity, policy and certificate changes invalidate reuse; smoothing
+retains ordinary repeated inference. Existing GPU map leases and
+CPU snapshot layouts remain unchanged.
+
+The new source-local sight_depth_timed_v1 and sight_depth_content_v1
+procedures extend CPU snapshot reads with real capture time and OBS
+video-frame time; the latter also carries the captured certificate's
+generation, revision and binding, or zero fields for uncertified
+results. This describes the captured input, not a claim that the
+current live input is still unchanged. The opt-in setting is off by
+default. No GPU lease content-revision ABI has been added here.
+
+Real Depth Anything V2 red test measured 66 extra completions and
+65 captures during the stable interval; green measured zero of
+both with identical output. Switching to analysis mode rejected the
+expired visual result, then produced fresh shared maps. Certificate
+withdrawal, regain, content change/restoration, smoothing and
+unsmoothed recovery passed. The final test also verified that actual
+capture time, video-frame time and sequence advance with analysis
+mode even for identical certified content.
+
+Final 67/67 selected CTests passed in 38.46 seconds, including the
+57 required names, existing depth rendering, shared GPU map lease,
+and the new sight_depth_exact_obs test. Five CI contracts passed.
+CPU ONNX/software OpenGL only; hardware CUDA and GPU-lease revision
+metadata remain unqualified. No installation or publication.
+
+### Certified Cutout matte reuse and reader-demand recovery (2026-12-05)
+
+Ported opt-in exact_static_matte to public's staged capture and
+existing recycled worker storage. Only direct cooperating opaque SDR
+inputs, loaded U2Net models and zero temporal stabilization qualify.
+Certificate tags follow the captured input, worker publication and
+uploaded matte; geometry, source identity, model generation and
+policy changes invalidate reuse. Original source/share matte mode
+always captures. Valid matte or motion reads, including expired
+snapshot requests, sustain live capture for five seconds after the
+last request; no timestamp refresh without inference. MODNet and
+Longpipe retain their ordinary processing. The original snapshot and
+GPU lease structures are unchanged.
+
+Added sight_matte_read_timed_v1 with monotonic capture_ns, nonzero
+producer stream_id and inference generation for the returned snapshot.
+The existing freshness and known-sequence contracts are preserved.
+The buffer stats procedure includes exact_reuses.
+
+Real U2Net red test measured 13 extra captures and completions for
+unchanged input; green measured zero, with identical visual pixels.
+Changed input refresh, expired matte reader recovery, advancing real
+sequence/capture time, stable stream/generation, demand expiry,
+motion-only wakeup, continuous analysis mode and visual reuse
+restoration passed. Certificate loss and smoothing resumed ordinary
+inference. All 63 selected CTests passed in 48.10 seconds, including
+57 required names, existing Cutout rendering and GPU map lease,
+and new sight_cutout_exact_obs. Five CI contracts passed. Separate
+real Longpipe XS moving/restored shared matte smoke passed, including
+two flow runs. CPU ONNX and software OpenGL only; actual hardware
+CUDA, MODNet runtime and native hosted matrix remain outstanding.
+No installation, model assets or publication.
+
+### Depth GPU timing, revision and source identity (2026-12-05)
+
+Ported the development depth evidence procedures without changing
+the public GPU v1/v2 lease ABI. Capture tags retain weak source
+lifetime identity; timing and revision metadata are copied with
+the prepared texture sequence. Exposed sight_depth_identity_v1,
+sight_depth_gpu_timing_v1, sight_depth_gpu_content_v1 and
+sight_depth_gpu_identity_v1. Wrong sequence, no graphics context
+and no live pinned lease reject GPU queries. Uncertified maps remain
+usable with zero identifiers; generation/policy changes withdraw
+certification. This is historical capture evidence, not a current
+source equivalence guarantee.
+
+Red test failed against the original module's missing evidence
+procedures. Green real-model depth exact fixture passed certified
+and uncertified lease reads, wrong source, wrong sequence, released
+lease, missing graphics context, two simultaneous readers and
+same-sequence CPU/GPU timing and revision parity. Final 68/68
+selected CTests passed in 42.52 seconds, including all 57 required
+names and both existing GPU map lease cases. Five CI contracts
+passed. CPU ONNX/software OpenGL; hardware CUDA/native graphics,
+Spatial Motion endpoint provenance and cross-filter consumer
+qualification remain outstanding. No installation or publication.
+
+### Spatial Motion endpoint provenance (2026-12-05)
+
+Ported the development timed/content/identity flow procedures.
+Carry actual capture timestamps, OBS video-frame times, revision
+and weak source lifetimes across staged capture, worker pairing
+and publication. Preserve estimator and snapshot ABI. A direct
+cooperating SDR source or one directly attached analysis-only depth
+filter may certify endpoints. Depth's analysis-path policy changes
+with its view; the probe uses a nonwaiting input lock. Unknown links
+remain uncertified. Target and parent lifetime changes discard
+staged/history data and reject stale published flow even at equal
+dimensions. The metadata describes capture endpoints, not live
+source equivalence.
+
+The missing-procedure red test failed before implementation. Green
+real Depth Anything V2 + DIS chain verified unchanged endpoints,
+revision transition on a five-pixel translation, certificate
+withdrawal/recovery, source identity and real ordered capture times
+consistent with interval_seconds. Equal-size reparenting with the
+same upstream depth filter rejects the old result and recovers
+fresh endpoints. Wolfram independently checked the normalized
+backward-displacement convention on an illustrative translation;
+this is not estimator performance evidence. Final 68/68 selected
+CTest cases passed in 50.27 seconds, including all 57 required
+names, ordinary Spatial Motion, Depth GPU lease and new
+sight_depth_motion_endpoints_obs. Five CI contracts passed.
+CPU ONNX/software OpenGL; hardware graphics, downstream blending
+consumer and hosted native matrix remain outstanding. No install
+or push.
+
+### RF-DETR Nano object tracking (2026-12-05)
+
+Ported the optional RF-DETR Nano ONNX adapter into Unified Tracking's
+Objects mode, reusing object IDs, confidence and maximum-count controls,
+overlay, worker lifecycle and read-only object metadata. Existing
+MediaPipe TFLite and RTMW modes remain on their original paths. The
+qualified 384x384 RGB / 300-query / COCO-91 export requires an adjacent
+.onnx.labels.txt sidecar, a compatible CUDA-enabled ONNX Runtime and
+external NVIDIA libraries. No CPU-only fallback for RF-DETR. Model
+assets and CUDA libraries are not bundled by this change.
+
+Red adapter compile failed before the header existed. Actual CPU build
+and OBS negative tests passed explicit CUDA refusal and empty outputs;
+the 60-case selected regression (all 57 required names, six-mode
+Unified Tracking, two refusal cases) and five CI contracts passed.
+A fresh separate SDK-matched build used the repository's pinned
+Microsoft ORT 1.30.0 publisher acquisition (21 verified files) and
+external local CUDA 13 libraries. The first configure omitted explicit
+LiteRT SDK/runtime paths; corrected from the existing CPU build.
+All four RF-DETR cases passed in the separate build. Real native
+dog/bicycle detection, normalized valid boxes, tracker confirmation,
+confidence/count limits and invalid frame/label rejection passed.
+Actual OBS reported bicycle 0.9478 and dog 0.9065, CUDA provider
+(with possible CPU partitions), and stale results cleared after
+invalid model selection. Final repeat median 14.0012 ms, p95
+15.9151 ms over 20 timed native detector calls, not live OBS FPS.
+Both refusal cases were repeated in the CPU build. Test configuration
+is isolated and GPU cases explicitly set CUDA. See docs/rfdetr.md.
+
+This qualifies actual Linux CUDA inference with software OpenGL,
+not hardware graphics, general RF-DETR variants, sustained multi-model
+performance, a packaged release or other native platforms.
+No installation or push.
+
+### Optional Longpipe XL native CUDA warp (2026-12-05)
+
+Ported the independent worker-confined CUDA sidecar, CPU fallback,
+two-slot allocation cap and later advisory VRAM growth guard.
+Kept existing staged and CUDA tensor I/O code, build/runtime opt-in,
+stationary path and model selection. The main module has no sidecar
+DT_NEEDED dependency; stage checks require the sidecar only for
+explicit builds and check its relative RUNPATH. The private warp
+ABI is synchronous and output remains unchanged on refusal/fault.
+No graph replay, resident session integration, audio scheduling or
+cross-plugin GPU admission yet.
+
+The missing-header red test failed before implementation. The final
+CPU selection passed 66/66, including the 57 required names and
+ordinary Cutout, RF-DETR refusal and missing-sidecar checks. Five
+CI contracts passed. Real native warp tests passed all 72 exact
+reference cases, VRAM denial and growth/reuse, two slots and
+third-client recovery. The first system compute-sanitizer command
+could not find its injection library; the explicit CUDA 12.9
+compute-sanitizer passed with zero errors.
+
+Initial CUDA OBS runs passed, but the staged loader check exposed
+an external MLVC directory with a different ORT binary shadowing
+the matched SDK. Created an NVIDIA-only dependency directory
+without ORT, verified build and stage ORT resolution, then reran
+all ten RF-DETR/warp cases successfully (including all six warp
+cases). Native XL smoke in disabled/enabled/forced-denial modes
+reported 0/2/0 CUDA warps, identical measured matte centroid
+motion/restoration (0.481549, 0.544066, 0.48155) and passing shared
+ABI/stabilization. The 23-file stage passed contents checking;
+without external dependencies its ORT provider correctly reports
+unresolved CUDA 13 libraries. Standalone ldd -r of that provider
+reports Provider_GetHost, resolved during actual ORT loading;
+the staged module successfully ran real XL inference and two
+native warps with its own ORT and external NVIDIA-only paths.
+Sidecar loader check had no unresolved dependencies/symbols.
+
+Local Linux native CUDA and software OpenGL, not hardware OpenGL,
+multi-plugin sustained contention, end-to-end performance gain or
+general redistribution qualification. No installation or push.
+
+### Longpipe packed CUDA transfer and graph replay (2026-12-05)
+
+Ported size-aware staging and opt-in graph replay while retaining
+the public v1 ABI, CPU fallback, two-slot cap and VRAM growth guard.
+Device growth and graph instantiation use existing shared nonwaiting
+GPU initialization admission; steady-state execution does not hold
+that lease. Large requires a separate opt-in; XL remains direct.
+Graph lifetime follows device/host addresses, geometry and retention.
+Model-local replay status includes retired history contexts.
+
+Red graph test against previous sidecar failed for missing stats
+symbol. Green graph regression passed exact pixels/counts, changing
+inputs, pressure denial/recovery, retention/geometry rebuild,
+competitor-held lease replay and direct-stream fallback, and default
+off. Final 64/64 CPU selection (all 57 required names) and five
+CI contracts passed. Matched SDK GPU selection passed 14/14,
+including RF-DETR, reference parity, graph test and six real
+Longpipe cases. Large 640x400 measured 0/2/2 native warps and
+0/0/2 graph replays for small-disabled/direct/graph, with the
+same measured centroid motion/restoration; XL graph requests
+correctly yield no replay. Both CUDA 12.9 Compute Sanitizer runs
+reported zero errors. The 23-file technical stage passed; external
+CUDA 13 dependencies remain required. This is not a new staged
+runtime execution or general redistribution qualification.
+CPU/ software OpenGL rendering with actual native CUDA inference
+and warping; no new performance claims, resident session handoff,
+Sound priority or cross-platform qualification. No install or push.
+
+### PR #3 hosted qualification and warp review follow-up (2026-12-05)
+
+The initial hosted Linux source/native jobs failed because both
+source-lifetime handoff tests started libobs without an X display.
+Reproduced both failures with DISPLAY and WAYLAND_DISPLAY unset;
+run them under the existing Xvfb helper when available. The local
+headless regression passed 59/59 (all 57 required cases, exact
+preprocessor and missing warp backend), plus five CI contract tests.
+
+The hosted Windows build reported nonstandard variable-length arrays
+in the existing stack blur helper. Replaced them with standard C++
+vectors, preserving indexing and arithmetic. The strict GCC
+-Werror=vla header probe changed from six errors to success.
+macOS Intel reported unavailable floating-point from_chars for its
+deployment target. Both privacy zones and semantic thresholds now
+use a shared finite locale-independent decimal parser. Tests cover
+decimal/scientific forms, strict full consumption, malformed tokens,
+overflow, underflow to zero and preservation of prior valid settings.
+These changes are locally verified, not yet hosted-platform passes.
+The separate macOS ARM shared-engine checkout authentication
+failure has not been repaired in Sight.
+
+The CUDA review's read-only RGB alias finding is not an algorithm
+defect: equal storage is legitimate for identical endpoint pixels,
+and the CPU reference supports it. Document that contract and test
+textured shared RGB with nonzero displacement. Keep direct output
+buffers at their high-water size and reduce only the active block
+counts, avoid redundant graph clearing on simultaneous growth, and
+document why host staging is outside the device VRAM budget and
+pageable staging must remain eligible for later pinning recovery.
+No ABI change or blanket rejection of read-only aliases.
+Expanded parity covers 168 exact cases including shrinking XL
+geometry and shared/distinct RGB. All ten native warp/OBS tests
+passed against the isolated matched SDK; CUDA 12.9 Compute
+Sanitizer reported zero errors. No merge or installed binary update
+from this follow-up.

@@ -9,7 +9,7 @@
 #include <string_view>
 
 namespace sight_diagnostics {
-enum class Format { Onnx, Task, Tflite, MediaPipe, MediaPipe123, OptionalMediaPipe };
+enum class Format { Onnx, Task, Tflite, ObjectModel, MediaPipe, MediaPipe123, OptionalMediaPipe };
 struct Result { std::string text; obs_text_info_type type; };
 inline Result check(std::string_view value, Format format)
 {
@@ -64,8 +64,13 @@ inline Result check(std::string_view value, Format format)
         return {"Expected an .onnx model. Verify the selected format.", warning};
     if (format == Format::Task && !ends(".task"))
         return {"Expected a MediaPipe .task model. Verify the selected format.", warning};
-    if (format == Format::Tflite) {
-        if (!ends(".tflite")) return {"Expected a .tflite model. Verify the selected format.", warning};
+    if (format == Format::ObjectModel && ends(".onnx")) {
+        if (!fs::is_regular_file(path.string()+".labels.txt",ec) || ec)
+            return {"RF-DETR requires a matching .onnx.labels.txt sidecar.", error};
+    } else if (format == Format::Tflite || format == Format::ObjectModel) {
+        if (!ends(".tflite")) return {format == Format::ObjectModel ?
+            "Expected MediaPipe .tflite or RF-DETR .onnx." :
+            "Expected a .tflite model. Verify the selected format.", warning};
         if (stream.gcount() < 8 || std::string_view(header+4,4) != "TFL3")
             return {"Missing TFLite identifier (TFL3). File does not look like a TFLite model.", error};
     }

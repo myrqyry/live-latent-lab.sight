@@ -53,8 +53,7 @@ inline bool parse_thresholds(std::string_view s,std::vector<Threshold>& out) {
   auto a=privacy::trim_zone(pair.substr(0,colon)),b=privacy::trim_zone(pair.substr(colon+1));
   int id=-1;float value=0;
   auto [ae,ac]=std::from_chars(a.data(),a.data()+a.size(),id);
-  auto [be,bc]=std::from_chars(b.data(),b.data()+b.size(),value);
-  if(ac!=std::errc{}||ae!=a.data()+a.size()||bc!=std::errc{}||be!=b.data()+b.size()||
+  if(ac!=std::errc{}||ae!=a.data()+a.size()||!privacy::parse_decimal(b,value)||
      id<0||id>1023||!std::isfinite(value)||value<.01f||value>1.f||
      std::any_of(next.begin(),next.end(),[&](auto v){return v.category==id;}))return false;
   next.push_back({id,value});

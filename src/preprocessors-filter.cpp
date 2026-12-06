@@ -5,6 +5,7 @@
 #include <util/bmem.h>
 
 #include "core/preprocessors_processor.hpp"
+#include "common/interop/revision_client.hpp"
 #include "core/onnx_depth_processor.hpp"
 #include "core/onnx_teed_processor.hpp"
 #include "core/onnx_pidinet_processor.hpp"
@@ -30,6 +31,13 @@ namespace {
 constexpr const char *kMode = "mode_id";
 constexpr uint64_t kMaxOutputAgeMs = 2500;
 
+struct RevisionTag {
+    uint64_t binding=0;
+    sight::interop::ContentRevision content{};
+    bool matches(const RevisionTag& other)const {
+        return binding&&binding==other.binding&&content.valid()&&content==other.content;
+    }
+};
 struct Filter {
     obs_source_t *source = nullptr;
     gs_texrender_t *capture = nullptr;
@@ -46,6 +54,11 @@ struct Filter {
     std::atomic<uint64_t> generation{1};
     uint64_t cancelled_capture=0,texture_generation=0;
     std::chrono::steady_clock::time_point texture_when{};
+    sight::interop::RevisionClient revision_client;
+    uint64_t revision_binding=1;
+    bool certified=false;
+    RevisionTag incoming_revision,output_revision,upload_revision,texture_revision;
+    std::atomic<uint64_t> exact_reuses{0};
     std::vector<uint8_t> capture_scratch,upload_scratch;
     std::atomic<uint64_t> growths{0},uploads{0};
     std::string mode_id = "off";
@@ -91,12 +104,12 @@ void resize_pixels(Filter*f,std::vector<uint8_t>&v,size_t n){
     if(v.capacity()<n)++f->growths;
     v.resize(n);
 }
-bool try_submit(Filter*f,uint64_t generation,uint32_t w,uint32_t h){
+bool try_submit(Filter*f,uint64_t generation,uint32_t w,uint32_t h,const RevisionTag& revision){
     std::unique_lock lock(f->input_mutex,std::try_to_lock);
     if(!lock||generation!=f->generation||f->stopping||!f->capture_in_flight||f->frame_queued||
         f->capture_scratch.size()!=size_t(w)*h*4)return false;
     f->capture_scratch.swap(f->incoming);
-    f->incoming_w=w;f->incoming_h=h;f->frame_queued=true;++f->captures;
+    f->incoming_w=w;f->incoming_h=h;f->incoming_revision=revision;f->frame_queued=true;++f->captures;
     lock.unlock();f->input_ready.notify_one();return true;
 }
 bool try_take_output(Filter*f,uint32_t&w,uint32_t&h,uint64_t&generation,std::chrono::steady_clock::time_point&when){
@@ -106,7 +119,7 @@ bool try_take_output(Filter*f,uint32_t&w,uint32_t&h,uint64_t&generation,std::chr
         f->output_pixels.empty()||f->output_pixels.size()!=size_t(f->output_w)*f->output_h*4)return false;
     f->upload_scratch.swap(f->output_pixels);
     w=f->output_w;h=f->output_h;generation=f->output_generation;when=f->output_when;
-    f->upload_due=false;return true;
+    f->upload_revision=f->output_revision;f->upload_due=false;return true;
 }
 
 // Reuse Sight's validated ONNX Depth Anything V2 backend. Only RGBA->RGB
@@ -303,6 +316,7 @@ void worker_main(Filter *filter)
         bool pidinet_safe = false;
         uint32_t width = 0, height = 0;
         uint64_t request_generation = 0;
+        RevisionTag request_revision;
         {
             std::unique_lock lock(filter->input_mutex);
             filter->input_ready.wait(lock, [&] {
@@ -325,6 +339,7 @@ void worker_main(Filter *filter)
             hed_resolution = filter->hed_resolution;
             hed_safe = filter->hed_safe;
             request_generation = filter->generation;
+            request_revision=filter->incoming_revision;
             filter->frame_queued = false;
         }
         const auto old_capacity=result.capacity();
@@ -467,6 +482,7 @@ void worker_main(Filter *filter)
                 filter->output_w = width;
                 filter->output_h = height;
                 filter->output_generation = request_generation;
+                filter->output_revision=request_revision;
                 filter->output_when = std::chrono::steady_clock::now();
                 filter->upload_due = true;
                 ++filter->completed;
@@ -496,6 +512,7 @@ void stats_proc(void *data, calldata_t *args)
     calldata_set_int(args, "failed", static_cast<int64_t>(f->failed.load()));
     calldata_set_int(args, "depth_completed",
                     static_cast<int64_t>(f->depth_completed.load()));
+    calldata_set_int(args,"exact_reuses",f->exact_reuses.load());
 }
 
 void buffer_stats_proc(void*data,calldata_t*args){
@@ -588,7 +605,7 @@ void *create(obs_data_t *settings, obs_source_t *source)
     f->source = source;
     update(f.get(), settings);
     proc_handler_add(obs_source_get_proc_handler(source),
-        "void sight_preprocessor_stats_v1(out int captures, out int completed, out int skipped, out int failed, out int depth_completed)",
+        "void sight_preprocessor_stats_v1(out int captures, out int completed, out int skipped, out int failed, out int depth_completed, out int exact_reuses)",
         stats_proc, f.get());
     proc_handler_add(obs_source_get_proc_handler(source),
         "void sight_preprocessor_teed_stats_v1(out int teed_completed)",
@@ -763,12 +780,14 @@ void render(void *data, gs_effect_t *)
     auto *f = static_cast<Filter *>(data);
     auto *target = obs_filter_get_target(f->source);
     if (!target || !obs_filter_get_parent(f->source)) {
+        f->revision_client.reset();++f->revision_binding;f->certified=false;
         obs_source_skip_video_filter(f->source);
         return;
     }
     const uint32_t w = obs_source_get_base_width(target);
     const uint32_t h = obs_source_get_base_height(target);
     if (w < 8 || h < 8 || w > 8192 || h > 8192) {
+        f->revision_client.reset();++f->revision_binding;f->certified=false;
         obs_source_skip_video_filter(f->source);
         return;
     }
@@ -777,6 +796,28 @@ void render(void *data, gs_effect_t *)
         gs_texture_destroy(f->output_texture);
         f->output_texture = nullptr;
     }
+    sight::interop::ContentRevision content;
+    bool changed=false;
+    const gs_color_space spaces[]={GS_CS_SRGB,GS_CS_SRGB_16F,GS_CS_709_EXTENDED};
+    auto* parent=obs_filter_get_parent(f->source);
+    const bool direct=target==parent;
+    const bool settled_filter=!direct&&obs_source_get_type(target)==OBS_SOURCE_TYPE_FILTER&&
+        obs_filter_get_parent(target)==parent&&obs_source_enabled(target);
+    const bool standalone=!gs_get_effect()&&gs_get_color_space()==GS_CS_SRGB;
+    if(standalone&&(direct||settled_filter)&&obs_source_get_color_space(target,3,spaces)==GS_CS_SRGB){
+        if(f->revision_client.bind(target,changed,settled_filter))
+            content=f->revision_client.read_bound(target,w,h);
+    }else{
+        f->revision_client.reset();changed=f->certified;
+    }
+    if(changed||f->certified!=content.valid())++f->revision_binding;
+    f->certified=content.valid();
+    const RevisionTag current{f->revision_binding,content};
+    auto exact_output=[&](){
+        return f->output_texture&&f->texture_generation==f->generation.load()&&
+            gs_texture_get_width(f->output_texture)==w&&gs_texture_get_height(f->output_texture)==h&&
+            f->texture_revision.matches(current);
+    };
     bool capture_due=false,off=false;
     uint64_t request_generation=0;
     {
@@ -790,8 +831,18 @@ void render(void *data, gs_effect_t *)
                 f->cancelled_capture=0;
             }
             off=f->mode_id=="off";
-            if(!off&&!f->capture_in_flight){
-                f->capture_in_flight=true;request_generation=f->generation;capture_due=true;
+            if(!off&&exact_output()){
+                ++f->exact_reuses;
+            }else if(!off&&!f->capture_in_flight){
+                bool pending=false;
+                if(content.valid()){
+                    std::unique_lock out(f->output_mutex,std::try_to_lock);
+                    pending=!out||(f->upload_due&&f->output_generation==f->generation&&
+                        millis_since(f->output_when)<=kMaxOutputAgeMs&&f->output_w==w&&f->output_h==h&&f->output_revision.matches(current));
+                }
+                if(!pending){
+                    f->capture_in_flight=true;request_generation=f->generation;capture_due=true;
+                }
             }else if(!off)++f->skipped;
         }else ++f->skipped;
     }
@@ -813,10 +864,12 @@ void render(void *data, gs_effect_t *)
                 gs_matrix_identity();
                 gs_ortho(0, static_cast<float>(w), 0,
                          static_cast<float>(h), -100.f, 100.f);
-                auto *base = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-                if (base)
-                    while (gs_effect_loop(base, "Draw"))
-                        obs_source_video_render(target);
+                if(content.valid()||(standalone&&(obs_source_get_output_flags(target)&OBS_SOURCE_CUSTOM_DRAW))){
+                    obs_source_skip_video_filter(f->source);
+                }else{
+                    auto *base=obs_get_base_effect(OBS_EFFECT_DEFAULT);
+                    if(base)while(gs_effect_loop(base,"Draw"))obs_source_video_render(target);
+                }
                 gs_matrix_pop();
                 gs_projection_pop();
                 gs_texrender_end(f->capture);
@@ -831,7 +884,10 @@ void render(void *data, gs_effect_t *)
                             resize_pixels(f,frame,size_t(w)*h*4);
                             for(uint32_t y=0;y<h;++y)
                                 std::memcpy(frame.data()+size_t(y)*w*4,mapped+size_t(y)*pitch,w*4);
-                            staged=try_submit(f,request_generation,w,h);
+                            RevisionTag tag{};
+                            if(content.valid()&&obs_filter_get_target(f->source)==target&&
+                                f->revision_client.read_bound(target,w,h)==content)tag=current;
+                            staged=try_submit(f,request_generation,w,h,tag);
                         }
                         gs_stagesurface_unmap(f->stage);
                     }
@@ -851,11 +907,14 @@ void render(void *data, gs_effect_t *)
         }
         if(f->output_texture){
             gs_texture_set_image(f->output_texture,f->upload_scratch.data(),ow*4,false);
-            f->texture_when=when;f->texture_generation=generation;++f->uploads;
+            f->texture_when=when;f->texture_generation=generation;f->texture_revision=f->upload_revision;++f->uploads;
         }
     }
+    const bool exact_current=exact_output()&&obs_filter_get_target(f->source)==target&&
+        obs_filter_get_parent(f->source)==parent&&f->revision_client.read_bound(target,w,h)==content;
     const bool output_active=f->output_texture&&f->texture_generation==f->generation&&
-        f->texture_when.time_since_epoch().count()!=0&&millis_since(f->texture_when)<=kMaxOutputAgeMs&&
+        f->texture_when.time_since_epoch().count()!=0&&
+        (exact_current||(!content.valid()&&millis_since(f->texture_when)<=kMaxOutputAgeMs))&&
         gs_texture_get_width(f->output_texture)==w&&gs_texture_get_height(f->output_texture)==h;
 
     if (!output_active) {

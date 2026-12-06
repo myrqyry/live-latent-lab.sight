@@ -2,6 +2,14 @@
 #include <iostream>
 using namespace sight;
 int main() {
+ float decimal=7;
+ if(!privacy::parse_decimal("1e-1",decimal)||decimal!=.1f||
+    !privacy::parse_decimal("-.5",decimal)||decimal!=-.5f||
+    !privacy::parse_decimal("1.",decimal)||decimal!=1.f)return 20;
+ for(auto bad:{"+1"," 1","1 ","nan","inf","0x1p0","1e","1e-1000","1e1000","1.2.3","1e+",""}){
+    decimal=7;
+    if(privacy::parse_decimal(bad,decimal)||decimal!=7)return 21;
+ }
  std::vector<FastFace> faces={
      {.score=.9f,.x=12,.y=20,.w=10,.h=8},
      {.score=.9f,.x=72,.y=52,.w=10,.h=8}

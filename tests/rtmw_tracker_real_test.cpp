@@ -5,6 +5,12 @@
 #include <iostream>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
+#include <filesystem>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <unistd.h>
 int main(int argc,char** argv){
     if(argc!=5&&argc!=6)return 2;
     const bool yolo=argc==6;
@@ -13,10 +19,54 @@ int main(int argc,char** argv){
     constexpr unsigned w=512,h=512;
     std::vector<uint8_t> pixels(w*h*4);
     if(!f.read(reinterpret_cast<char*>(pixels.data()),pixels.size()))return 2;
+    char tmp[]="/tmp/sight-rtmw-init-XXXXXX";
+    if(!mkdtemp(tmp))return 16;
+    struct TempDir { std::filesystem::path path; ~TempDir(){std::error_code ec;std::filesystem::remove_all(path,ec);} } temp{tmp};
+    const auto backend=yolo?sight::RtmwPersonBackend::YoloX:sight::RtmwPersonBackend::EfficientDet;
     sight::RtmwTracker tracker;
-    if(!tracker.load(argv[1],argv[2],argv[3],yolo?sight::RtmwPersonBackend::YoloX:sight::RtmwPersonBackend::EfficientDet)){
-        std::cerr<<tracker.last_error()<<"\n";return 3;
+    auto load=[&]{return tracker.load(argv[1],argv[2],argv[3],backend,.35f,temp.path);};
+    const auto admission=temp.path/"admission";
+    std::filesystem::create_directory(admission);
+    std::filesystem::permissions(admission,std::filesystem::perms::owner_all);
+    setenv("LLL_GPU_INIT_LOCK_DIR",admission.c_str(),1);
+    const auto lock_path=admission/"lll-gpu-init-v1.lock";
+    int admission_fd=open(lock_path.c_str(),O_CREAT|O_RDWR|O_CLOEXEC,0600);
+    if(admission_fd<0||flock(admission_fd,LOCK_EX|LOCK_NB))return 25;
+    if(load()||tracker.compilation_count()!=0||tracker.last_error().find("GPU initialization busy")==std::string::npos)return 26;
+    close(admission_fd);
+    if(!load()){std::cerr<<tracker.last_error()<<"\n";return 3;}
+    std::filesystem::path marker;
+    for(const auto& entry:std::filesystem::directory_iterator(temp.path)){
+        if(entry.is_directory())continue;
+        if(!marker.empty())return 17;
+        marker=entry.path();
     }
+    if(marker.empty()||std::filesystem::file_size(marker)!=0)return 18;
+    admission_fd=open(lock_path.c_str(),O_RDWR|O_CLOEXEC);
+    if(admission_fd<0||flock(admission_fd,LOCK_EX|LOCK_NB))return 27;
+    close(admission_fd);
+    // A separate process owns a live load marker; it is not an earlier crash.
+    int fd=open(marker.c_str(),O_RDWR|O_CLOEXEC);
+    if(fd<0||flock(fd,LOCK_EX|LOCK_NB))return 19;
+    if(load()||tracker.last_error().find("already in progress")==std::string::npos)return 20;
+    close(fd);
+    // Abrupt process exit deliberately bypasses cleanup, without crashing OBS.
+    const auto child=fork();
+    if(child<0)return 21;
+    if(child==0){int f=open(marker.c_str(),O_RDWR|O_CLOEXEC);if(f<0||flock(f,LOCK_EX|LOCK_NB)||write(f,"1",1)!=1||fsync(f))_exit(1);_exit(0);}
+    int status=0;if(waitpid(child,&status,0)!=child||!WIFEXITED(status)||WEXITSTATUS(status))return 22;
+    if(load()||tracker.compilation_count()!=0||tracker.last_error().find("interrupted") == std::string::npos)return 23;
+    // Recovery must target precisely the blocked identity, under its lock.
+    const auto blocked=tracker.interrupted_marker();
+    if(blocked!=marker.string())return 28;
+    auto recover=[&](const std::string& expected){return tracker.load(argv[1],argv[2],argv[3],backend,.35f,temp.path,expected);};
+    if(recover(blocked+".wrong")||std::filesystem::file_size(marker)!=1)return 29;
+    fd=open(marker.c_str(),O_RDWR|O_CLOEXEC);
+    if(fd<0||flock(fd,LOCK_EX|LOCK_NB))return 30;
+    if(recover(blocked)||std::filesystem::file_size(marker)!=1)return 31;
+    close(fd);
+    if(!recover(blocked)||std::filesystem::file_size(marker)!=0)return 24;
+    std::cout<<"SIGHT_RTMW_INIT_GUARD busy=1 interrupted=1 retry=1\n";
     sight::TrackingData result;
     auto run=[&](const std::vector<uint8_t>& source,int frame){
         if(!tracker.detect(source.data(),w,h,33*frame,result)){

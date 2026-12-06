@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "core/enhancement_processor.hpp"
+#include "common/interop/revision_client.hpp"
 #ifdef SIGHT_WITH_CUDA_TEXTURE
 #include "core/sketch-cuda-texture.hpp"
 #endif
@@ -62,6 +63,15 @@ std::pair<uint32_t, uint32_t> capture_dimensions(
     };
 }
 
+struct SketchRevision {
+    uint64_t binding=0;
+    sight::interop::ContentRevision content{};
+    uint32_t source_w=0,source_h=0;
+    bool matches(const SketchRevision& other)const{
+        return binding&&binding==other.binding&&content.valid()&&content==other.content&&
+            source_w==other.source_w&&source_h==other.source_h;
+    }
+};
 struct AnimeGanFilter {
     obs_source_t *context = nullptr;
     std::mutex input_mutex;
@@ -72,7 +82,7 @@ struct AnimeGanFilter {
     bool frame_pending = false;
     // One capture per worker inference. Protected by input_mutex.
     bool capture_in_flight = false;
-    std::atomic<int64_t> captures{0}, completed{0}, skipped{0};
+    std::atomic<int64_t> captures{0}, completed{0}, skipped{0}, draws{0};
     std::atomic<int64_t> buffer_growths{0}, tensor_growths{0};
     std::string requested_path;
     std::string active_path;
@@ -85,6 +95,11 @@ struct AnimeGanFilter {
     std::atomic<uint32_t> detail_size{DEFAULT_DETAIL_SIZE};
     // GPU path is explicitly selected; no silent staged/CPU fallback.
     std::atomic<bool> cuda_texture{false};
+    std::atomic<bool> exact_static{false};
+    sight::interop::RevisionClient revision_client;
+    uint64_t binding=1,texture_serial=0;
+    bool certified=false;
+    SketchRevision input_revision,output_revision,upload_revision,texture_revision;
 #ifdef SIGHT_WITH_CUDA_TEXTURE
     // Only the worker owns and destroys the session. Render accesses it
     // under input_mutex, and only while the single-frame gate allows it.
@@ -134,6 +149,7 @@ void worker_main(AnimeGanFilter *f)
         uint64_t generation = 0;
         bool do_load = false;
         bool gpu_mode=false;
+        SketchRevision revision;
 #ifdef SIGHT_WITH_CUDA_TEXTURE
         bool do_prepare=false;
 #endif
@@ -167,7 +183,7 @@ void worker_main(AnimeGanFilter *f)
                 generation = f->model_generation;
                 w = f->frame_width;
                 h = f->frame_height;
-                if(!gpu_mode)frame.swap(f->input_rgba);
+                if(!gpu_mode){frame.swap(f->input_rgba);revision=f->input_revision;}
                 f->frame_pending = false;
             }
         }
@@ -218,6 +234,11 @@ void worker_main(AnimeGanFilter *f)
 #ifdef SIGHT_WITH_CUDA_TEXTURE
         if(gpu_mode){
             const auto begin=sight_backend::InferenceHealth::Clock::now();
+            if(!do_prepare){
+                std::lock_guard lock(f->input_mutex);
+                if(generation==f->model_generation&&f->model_ready)
+                    f->backend_status.health.begin(begin);
+            }
             bool success=false;std::string failure;
             try{
                 if(!gpu)throw std::runtime_error("CUDA model unavailable");
@@ -280,6 +301,11 @@ void worker_main(AnimeGanFilter *f)
         }
         resize_pixels(f, result, rgb.size());
         const auto inference_start=sight_backend::InferenceHealth::Clock::now();
+        {
+            std::lock_guard lock(f->input_mutex);
+            if(generation!=f->model_generation||!f->model_ready)continue;
+            f->backend_status.health.begin(inference_start);
+        }
         const bool succeeded=processor->process(rgb.data(),infer_w,infer_h,result.data(),infer_w,infer_h);
         f->tensor_growths = static_cast<int64_t>(processor->input_buffer_growths());
         const double inference_ms=std::chrono::duration<double,std::milli>(
@@ -316,6 +342,7 @@ void worker_main(AnimeGanFilter *f)
             f->output_width = w;
             f->output_height = h;
             f->output_generation = generation;
+            f->output_revision=revision;
             f->new_output = true;
             f->backend_status.health.record(true,inference_ms,sight_backend::InferenceHealth::Clock::now());
             ++f->completed;
@@ -357,10 +384,50 @@ void gpu_stats_proc(void* data,calldata_t* args){
     calldata_set_int(args,"max_handoff_us",f->gpu_max_handoff_us.load());
 }
 #endif
+// Only the staged path is certified here. CUDA texture sessions have
+// independent capture fences and cannot publish this certificate.
+int read_settled_sketch(void* data,uint64_t* generation,uint64_t* revision){
+    auto* f=static_cast<AnimeGanFilter*>(data);
+    if(!generation||!revision||!gs_get_context()||gs_get_effect()||gs_get_color_space()!=GS_CS_SRGB)
+        return 0;
+    auto* parent=obs_filter_get_parent(f->context);
+    if(!parent||obs_filter_get_target(f->context)!=parent||
+       !obs_source_enabled(f->context)||obs_source_removed(f->context)||
+       !f->exact_static||f->cuda_texture||!f->certified||!f->output_texture||!f->texture_serial)
+        return 0;
+    const gs_color_space spaces[]={GS_CS_SRGB,GS_CS_SRGB_16F,GS_CS_709_EXTENDED};
+    if(obs_source_get_color_space(parent,3,spaces)!=GS_CS_SRGB)return 0;
+    const auto content=f->revision_client.read_bound(parent,f->texture_revision.source_w,f->texture_revision.source_h);
+    if(!content.valid()||!f->texture_revision.matches(
+        {f->binding,content,f->texture_revision.source_w,f->texture_revision.source_h})){
+        if(!content.valid()){f->certified=false;++f->binding;}
+        return 0;
+    }
+    std::unique_lock in(f->input_mutex,std::try_to_lock);
+    if(!in||f->stopping||!f->model_ready||f->load_requested||f->frame_pending||
+       f->capture_in_flight||f->texture_generation!=f->model_generation.load())return 0;
+    std::unique_lock out(f->output_mutex,std::try_to_lock);
+    if(!out||f->new_output||obs_filter_get_parent(f->context)!=parent||
+       obs_filter_get_target(f->context)!=parent||!f->exact_static||f->cuda_texture)return 0;
+    *generation=f->texture_generation;*revision=f->texture_serial;return 1;
+}
 void *create(obs_data_t *settings, obs_source_t *context)
 {
     auto *f = new AnimeGanFilter;
     f->context = context;
+    sight_backend::register_snapshot(context,f);
+    proc_handler_add(obs_source_get_proc_handler(context),RENDERLOOM_FILTER_REVISION_DECL_V1,
+        [](void* data,calldata_t* args){
+            auto* p=static_cast<renderloom_revision_provider_v1*>(calldata_ptr(args,"provider"));
+            if(p&&p->size==sizeof(*p)&&p->abi==RENDERLOOM_REVISION_ABI_V1){
+                p->context=data;p->read=read_settled_sketch;
+            }
+        },f);
+    proc_handler_add(obs_source_get_proc_handler(context),
+        "void sight_sketch_render_stats_v1(out int draws)",
+        [](void*data,calldata_t*args){
+            calldata_set_int(args,"draws",static_cast<AnimeGanFilter*>(data)->draws.load());
+        },f);
     proc_handler_add(obs_source_get_proc_handler(context),
         "void sight_sketch_capture_stats_v1(out int captures, out int completed, out int skipped)",
         capture_stats_proc, f);
@@ -368,6 +435,7 @@ void *create(obs_data_t *settings, obs_source_t *context)
         "void sight_sketch_buffer_stats_v1(out int completed, out int growths)",
         buffer_stats_proc, f);
     f->cuda_texture=obs_data_get_bool(settings,"cuda_texture");
+    f->exact_static=obs_data_get_bool(settings,"exact_static_sketch");
 #ifdef SIGHT_WITH_CUDA_TEXTURE
     proc_handler_add(obs_source_get_proc_handler(context),
         "void sight_sketch_gpu_stats_v1(out int captures, out int completed, out int uploads, out int registrations, out int failures, out int readbacks, out int max_handoff_us, out int loads)",gpu_stats_proc,f);
@@ -424,9 +492,11 @@ void update(void *data, obs_data_t *settings)
         const bool path_changed = selected != f->requested_path;
         const bool cuda=obs_data_get_bool(settings,"cuda_texture");
         const bool mode_changed=cuda!=f->cuda_texture;
-        if (!path_changed && detail == f->detail_size && !mode_changed)
+        const bool exact=obs_data_get_bool(settings,"exact_static_sketch");
+        if (!path_changed && detail == f->detail_size && !mode_changed&&exact==f->exact_static)
             return;
         f->cuda_texture=cuda;
+        f->exact_static=exact;
         f->detail_size = detail;
         bool retain_gpu=false,retain_busy=false;
 #ifdef SIGHT_WITH_CUDA_TEXTURE
@@ -464,6 +534,7 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_string(settings, MODEL_PATH, "");
     obs_data_set_default_int(settings, DETAIL_SIZE, DEFAULT_DETAIL_SIZE);
     obs_data_set_default_bool(settings,"cuda_texture",false);
+    obs_data_set_default_bool(settings,"exact_static_sketch",false);
 }
 
 // OBS uses the final obs_properties_add_path argument as the Browse dialog's
@@ -546,6 +617,8 @@ obs_properties_t *properties(void *data)
         "inference time and memory usage. The CPU runner uses a bounded number "
         "of threads so OBS remains responsive. This sketch model intentionally "
         "simplifies textures; higher detail does not change its style.");
+    auto* exact=obs_properties_add_bool(p,"exact_static_sketch","Reuse certified unchanged input");
+    obs_property_set_long_description(exact,"Skips redundant Sketch processing for cooperating direct opaque SDR sources. Applies only to the staged input path; resident CUDA texture mode continues live processing.");
     return p;
 }
 
@@ -557,17 +630,21 @@ const char *name(void *)
 // The graphics thread is the sole capture producer. Inspect the gate
 // without claiming it; commit the claim only with a successful submission.
 // A busy mutex or failed readback therefore cannot strand an in-flight flag.
-bool try_capture(AnimeGanFilter *f,uint64_t &generation,uint32_t *detail=nullptr)
+bool try_capture(AnimeGanFilter *f,uint64_t &generation,uint32_t *detail=nullptr,const SketchRevision& revision={})
 {
     std::unique_lock lock(f->input_mutex,std::try_to_lock);
     if(!lock){if(f->model_ready)++f->skipped;return false;}
     if(!f->model_ready||f->load_requested||f->stopping)return false;
     if(f->capture_in_flight){++f->skipped;return false;}
     generation=f->model_generation.load();
+    if(revision.content.valid()){
+        std::unique_lock out(f->output_mutex,std::try_to_lock);
+        if(!out||(f->new_output&&f->output_generation==generation&&f->output_revision.matches(revision)))return false;
+    }
     if(detail)*detail=f->detail_size.load();
     return true;
 }
-bool try_submit(AnimeGanFilter *f,uint64_t generation,uint32_t w,uint32_t h)
+bool try_submit(AnimeGanFilter *f,uint64_t generation,uint32_t w,uint32_t h,const SketchRevision& revision={})
 {
     std::unique_lock lock(f->input_mutex,std::try_to_lock);
     if(!lock||generation!=f->model_generation||!f->model_ready||
@@ -576,7 +653,7 @@ bool try_submit(AnimeGanFilter *f,uint64_t generation,uint32_t w,uint32_t h)
         ++f->skipped;return false;
     }
     f->input_rgba.swap(f->capture_scratch);
-    f->frame_width=w;f->frame_height=h;
+    f->frame_width=w;f->frame_height=h;f->input_revision=revision;
     f->frame_pending=f->capture_in_flight=true;
     ++f->captures;
     lock.unlock();
@@ -591,7 +668,7 @@ bool try_take_output(AnimeGanFilter *f)
     if(f->output_generation!=f->model_generation.load())return false;
     f->upload_rgba.swap(f->output_rgba);
     f->upload_width=f->output_width;f->upload_height=f->output_height;
-    f->upload_generation=f->output_generation;
+    f->upload_generation=f->output_generation;f->upload_revision=f->output_revision;
     return true;
 }
 
@@ -698,18 +775,22 @@ void render_gpu(AnimeGanFilter* f,obs_source_t* target,uint32_t width,uint32_t h
 void render(void *data, gs_effect_t *)
 {
     auto *f = static_cast<AnimeGanFilter *>(data);
+    ++f->draws;
     obs_source_t *target = obs_filter_get_target(f->context);
     if (!target || !obs_filter_get_parent(f->context)) {
+        f->revision_client.reset();++f->binding;f->certified=false;
         obs_source_skip_video_filter(f->context);
         return;
     }
     const uint32_t width = obs_source_get_base_width(target);
     const uint32_t height = obs_source_get_base_height(target);
     if (!width || !height) {
+        f->revision_client.reset();++f->binding;f->certified=false;
         obs_source_skip_video_filter(f->context);
         return;
     }
     if(f->cuda_texture){
+        if(f->certified){f->revision_client.reset();++f->binding;f->certified=false;}
 #ifdef SIGHT_WITH_CUDA_TEXTURE
         render_gpu(f,target,width,height);
 #else
@@ -727,9 +808,24 @@ void render(void *data, gs_effect_t *)
         gs_texture_destroy(f->output_texture);
         f->output_texture=nullptr;
     }
+    sight::interop::ContentRevision content;
+    bool changed=false;
+    const gs_color_space spaces[]={GS_CS_SRGB,GS_CS_SRGB_16F,GS_CS_709_EXTENDED};
+    const bool standalone=!gs_get_effect()&&gs_get_color_space()==GS_CS_SRGB;
+    auto* parent=obs_filter_get_parent(f->context);
+    if(f->exact_static&&target==parent&&standalone&&obs_source_get_color_space(target,3,spaces)==GS_CS_SRGB){
+        if(f->revision_client.bind(target,changed))content=f->revision_client.read_bound(target,width,height);
+    }else{f->revision_client.reset();changed=f->certified;}
+    if(changed||f->certified!=content.valid())++f->binding;
+    f->certified=content.valid();
+    const SketchRevision current{f->binding,content,width,height};
+    const auto exact_output=[&](){
+        return f->output_texture&&f->model_ready&&f->texture_generation==f->model_generation.load()&&
+            f->texture_revision.matches(current);
+    };
     uint32_t detail=DEFAULT_DETAIL_SIZE;
     uint64_t capture_generation=0;
-    if (try_capture(f,capture_generation,&detail)) {
+    if (!exact_output()&&try_capture(f,capture_generation,&detail,current)) {
         const auto [pw,ph]=capture_dimensions(width,height,detail);
         if (!f->capture)
             f->capture = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
@@ -748,10 +844,11 @@ void render(void *data, gs_effect_t *)
                 gs_matrix_identity();
                 gs_ortho(0, static_cast<float>(width), 0,
                     static_cast<float>(height), -100, 100);
-                gs_effect_t *capture_effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-                if (capture_effect) {
-                    while (gs_effect_loop(capture_effect, "Draw"))
-                        obs_source_video_render(target);
+                if(content.valid()){
+                    obs_source_skip_video_filter(f->context);
+                }else{
+                    gs_effect_t *capture_effect=obs_get_base_effect(OBS_EFFECT_DEFAULT);
+                    if(capture_effect)while(gs_effect_loop(capture_effect,"Draw"))obs_source_video_render(target);
                 }
                 gs_matrix_pop();
                 gs_projection_pop();
@@ -772,7 +869,11 @@ void render(void *data, gs_effect_t *)
                             for (uint32_t y = 0; y < ph; ++y)
                                 std::memcpy(frame.data() + static_cast<size_t>(y) * pw * 4,
                                     pixels + static_cast<size_t>(y) * pitch, pw * 4);
-                            try_submit(f,capture_generation,pw,ph);
+                            SketchRevision tag{};
+                            if(content.valid()&&obs_filter_get_target(f->context)==target&&
+                                obs_filter_get_parent(f->context)==parent&&
+                                f->revision_client.read_bound(target,width,height)==content)tag=current;
+                            try_submit(f,capture_generation,pw,ph,tag);
                         }
                         gs_stagesurface_unmap(f->stage);
                     }
@@ -793,10 +894,13 @@ void render(void *data, gs_effect_t *)
         if(f->output_texture){
             gs_texture_set_image(f->output_texture,f->upload_rgba.data(),f->upload_width*4,false);
             f->texture_generation=f->upload_generation;
+            f->texture_revision=f->upload_revision;++f->texture_serial;
         }
     }
+    const bool exact_current=exact_output()&&obs_filter_get_target(f->context)==target&&
+        obs_filter_get_parent(f->context)==parent&&f->revision_client.read_bound(target,width,height)==content;
     if (!f->model_ready || !f->output_texture ||
-        f->texture_generation!=f->model_generation.load()) {
+        f->texture_generation!=f->model_generation.load()||(content.valid()&&!exact_current)) {
         obs_source_skip_video_filter(f->context);
         return;
     }

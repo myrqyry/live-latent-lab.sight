@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include <atomic>
+#include <thread>
 
 namespace sight {
 // A bounded, exposure-compensated texture-change estimate. Affine luma
@@ -51,6 +53,66 @@ inline float flow_sample(const T* p,unsigned w,unsigned h,float x,float y,
     return (at(x0,y0)*(1-dx)+at(x1,y0)*dx)*(1-dy)+(at(x0,y1)*(1-dx)+at(x1,y1)*dx)*dy;
 }
 
+// Reuse exactly the same bilinear coordinates for all planes of a
+// sample. Keep arithmetic order identical to flow_sample.
+struct MatteSampleAxis {
+    unsigned lo,hi;
+    float weight;
+};
+inline MatteSampleAxis matte_sample_axis(float at,unsigned extent){
+    at=std::clamp(at,0.f,float(extent-1));
+    const unsigned lo=unsigned(at);
+    return {lo,std::min(lo+1,extent-1),at-lo};
+}
+struct MatteSample {
+    size_t a,b,c,d;
+    float dx,dy;
+    MatteSample(unsigned w,MatteSampleAxis x,MatteSampleAxis y)
+        :a(size_t(y.lo)*w+x.lo),b(size_t(y.lo)*w+x.hi),
+         c(size_t(y.hi)*w+x.lo),d(size_t(y.hi)*w+x.hi),
+         dx(x.weight),dy(y.weight){}
+    template<unsigned Stride=1,class T>
+    float read(const T* p,unsigned channel=0) const {
+        return (float(p[a*Stride+channel])*(1-dx)+float(p[b*Stride+channel])*dx)*(1-dy)
+            +(float(p[c*Stride+channel])*(1-dx)+float(p[d*Stride+channel])*dx)*dy;
+    }
+};
+// One helper team per plugin module. Competing workers immediately use
+// their own serial path; neither the graphics thread nor another filter waits.
+class MatteWarpParallelLease {
+    inline static std::atomic_flag busy_=ATOMIC_FLAG_INIT;
+    bool owns_=false;
+public:
+    explicit MatteWarpParallelLease(bool requested) noexcept
+        :owns_(requested&&!busy_.test_and_set(std::memory_order_acquire)){}
+    ~MatteWarpParallelLease(){if(owns_)busy_.clear(std::memory_order_release);}
+    MatteWarpParallelLease(const MatteWarpParallelLease&)=delete;
+    MatteWarpParallelLease& operator=(const MatteWarpParallelLease&)=delete;
+    bool owns()const noexcept{return owns_;}
+};
+
+struct MatteWarpScratch {
+    unsigned last_threads=1;
+    std::vector<float> gate;
+    std::vector<MatteSampleAxis> xs,ys;
+    unsigned w=0,h=0,fw=0,fh=0;
+    void prepare(unsigned width,unsigned height,unsigned grid_w,unsigned grid_h){
+        if(w!=width||fw!=grid_w){
+            xs.resize(width);
+            for(unsigned x=0;x<width;++x)
+                xs[x]=matte_sample_axis((x+.5f)*grid_w/width-.5f,grid_w);
+            w=width;fw=grid_w;
+        }
+        if(h!=height||fh!=grid_h){
+            ys.resize(height);
+            for(unsigned y=0;y<height;++y)
+                ys[y]=matte_sample_axis((y+.5f)*grid_h/height-.5f,grid_h);
+            h=height;fh=grid_h;
+        }
+        gate.resize(size_t(fw)*fh);
+    }
+};
+
 // Longpipe backward flow uses BASE resolution pixels, not grid or canvas
 // pixels. This conservative, independently authored gate is not SDK parity.
 // Fresh alpha is authoritative: reject out-of-bounds, divergent motion,
@@ -58,8 +120,9 @@ inline float flow_sample(const T* p,unsigned w,unsigned h,float x,float y,
 inline size_t warp_matte(std::vector<uint8_t>&alpha,const std::vector<uint8_t>&rgb,
     const std::vector<uint8_t>&prev,const std::vector<uint8_t>&prgb,
     unsigned w,unsigned h,const std::vector<float>&flow,unsigned fw,unsigned fh,
-    unsigned bw,unsigned bh,float retention)
+    unsigned bw,unsigned bh,float retention,MatteWarpScratch& scratch)
 {
+    scratch.last_threads=1;
     const size_t n=size_t(w)*h,fn=size_t(fw)*fh;
     if(!w||!h||!fw||!fh||!bw||!bh||w>1280||h>1280||fw>320||fh>320||
        !(retention>0)||alpha.size()!=n||prev.size()!=n||rgb.size()!=3*n||
@@ -69,7 +132,8 @@ inline size_t warp_matte(std::vector<uint8_t>&alpha,const std::vector<uint8_t>&r
     const float sx=float(w)/bw,sy=float(h)/bh;
     // Prepare bounded flow-grid gates once, not a divergence calculation per
     // high-resolution output pixel.
-    std::vector<float> gate(fn);
+    scratch.prepare(w,h,fw,fh);
+    auto& gate=scratch.gate;
     const auto*dx=flow.data();const auto*dy=dx+fn;
     for(unsigned y=0;y<fh;++y)for(unsigned x=0;x<fw;++x){
         const size_t i=size_t(y)*fw+x;
@@ -80,24 +144,65 @@ inline size_t warp_matte(std::vector<uint8_t>&alpha,const std::vector<uint8_t>&r
         const float divergence=std::abs(divx)+std::abs(divy);
         gate[i]=std::max(0.f,1-magnitude/12)*std::max(0.f,1-divergence);
     }
+    auto rows=[&](unsigned begin,unsigned end) noexcept ->size_t{
+        size_t changed=0;
+        for(unsigned y=begin;y<end;++y)for(unsigned x=0;x<w;++x){
+            const size_t i=size_t(y)*w+x;
+            const MatteSample grid(fw,scratch.xs[x],scratch.ys[y]);
+            const float weight=retention*grid.read(gate.data());
+            if(!(weight>0))continue;
+            const float px=x+sx*grid.read(dx),py=y+sy*grid.read(dy);
+            if(!(px>=0&&py>=0&&px<=w-1&&py<=h-1))continue;
+            const MatteSample sample(w,matte_sample_axis(px,w),matte_sample_axis(py,h));
+            const float old=sample.read(prev.data());
+            if(std::abs(old-alpha[i])>64)continue;
+            const auto value=uint8_t(std::clamp(std::lround(alpha[i]*(1-weight)+old*weight),0L,255L));
+            if(value==alpha[i])continue; // no need to sample three RGB planes
+            float delta=0;
+            for(unsigned c=0;c<3;++c)
+                delta=std::max(delta,std::abs(rgb[3*i+c]-sample.read<3>(prgb.data(),c)));
+            if(delta>24)continue;
+            ++changed;alpha[i]=value;
+        }
+        return changed;
+    };
+    // Large jobs on CPUs with spare logical cores can borrow at most
+    // three helpers. Aliased alpha/history must keep serial ordering.
+    static const unsigned hw=std::thread::hardware_concurrency();
+    unsigned count=hw>=8?4u:hw>=4?2u:1u;
+    if(n<200000||h<count||&alpha==&prev)count=1;
+    MatteWarpParallelLease lease(count>1);
+    if(!lease.owns())return rows(0,h);
+    std::array<size_t,4> results{};
+    struct JoinedWorkers {
+        std::array<std::thread,3> threads;
+        ~JoinedWorkers(){for(auto& t:threads)if(t.joinable())t.join();}
+    } workers;
+    unsigned launched=1;
+    // If thread creation fails, process the unlaunched disjoint bands
+    // locally. Every launched helper is joined before returning.
+    try{
+        for(;launched<count;++launched){
+            const unsigned k=launched;
+            workers.threads[k-1]=std::thread([&,k]{results[k]=rows(h*k/count,h*(k+1)/count);});
+        }
+    }catch(...){}
+    scratch.last_threads=launched;
+    results[0]=rows(0,h/count);
+    for(unsigned k=launched;k<count;++k)
+        results[k]=rows(h*k/count,h*(k+1)/count);
+    for(unsigned k=1;k<launched;++k)workers.threads[k-1].join();
     size_t changed=0;
-    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
-        const size_t i=size_t(y)*w+x;
-        const float gx=(x+.5f)*fw/w-.5f,gy=(y+.5f)*fh/h-.5f;
-        const float weight=retention*flow_sample(gate.data(),fw,fh,gx,gy);
-        if(!(weight>0))continue;
-        const float px=x+sx*flow_sample(dx,fw,fh,gx,gy),py=y+sy*flow_sample(dy,fw,fh,gx,gy);
-        if(!(px>=0&&py>=0&&px<=w-1&&py<=h-1))continue;
-        const float old=flow_sample(prev.data(),w,h,px,py);
-        if(std::abs(old-alpha[i])>64)continue;
-        const auto value=uint8_t(std::clamp(std::lround(alpha[i]*(1-weight)+old*weight),0L,255L));
-        if(value==alpha[i])continue; // no need to sample three RGB planes
-        float delta=0;
-        for(unsigned c=0;c<3;++c)
-            delta=std::max(delta,std::abs(rgb[3*i+c]-flow_sample(prgb.data(),w,h,px,py,3,c)));
-        if(delta>24)continue;
-        ++changed;alpha[i]=value;
-    }
+    for(unsigned k=0;k<count;++k)changed+=results[k];
     return changed;
 }
+inline size_t warp_matte(std::vector<uint8_t>&alpha,const std::vector<uint8_t>&rgb,
+    const std::vector<uint8_t>&prev,const std::vector<uint8_t>&prgb,
+    unsigned w,unsigned h,const std::vector<float>&flow,unsigned fw,unsigned fh,
+    unsigned bw,unsigned bh,float retention)
+{
+    MatteWarpScratch scratch;
+    return warp_matte(alpha,rgb,prev,prgb,w,h,flow,fw,fh,bw,bh,retention,scratch);
+}
+
 }

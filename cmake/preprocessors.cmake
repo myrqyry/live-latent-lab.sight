@@ -67,6 +67,27 @@ if(SIGHT_XVFB_RUN)
             "$<TARGET_FILE:live-latent-lab-sight>"
             "${CMAKE_CURRENT_SOURCE_DIR}/data")
     set_tests_properties(sight_preprocessors_real_obs PROPERTIES TIMEOUT 50 ENVIRONMENT "SIGHT_PREPROCESSORS_REUSE=1")
+    add_test(NAME sight_preprocessors_exact_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+            "$<TARGET_FILE:live-latent-lab-sight>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_preprocessors_exact_obs PROPERTIES TIMEOUT 50
+        ENVIRONMENT "SIGHT_PREPROCESSORS_EXACT=1")
+    set(SIGHT_RENDERLOOM_REVISION_MODULE "" CACHE FILEPATH
+        "Optional locally built Renderloom module for revision-chain smoke")
+    if(SIGHT_RENDERLOOM_REVISION_MODULE)
+        if(NOT EXISTS "${SIGHT_RENDERLOOM_REVISION_MODULE}")
+            message(FATAL_ERROR "Renderloom module not found: ${SIGHT_RENDERLOOM_REVISION_MODULE}")
+        endif()
+        add_test(NAME sight_preprocessors_renderloom_exact_obs
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+                "$<TARGET_FILE:live-latent-lab-sight>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_preprocessors_renderloom_exact_obs PROPERTIES TIMEOUT 75
+            ENVIRONMENT "SIGHT_PREPROCESSORS_EXACT=1;SIGHT_PREPROCESSORS_RENDERLOOM=${SIGHT_RENDERLOOM_REVISION_MODULE}")
+    endif()
     add_test(NAME sight_preprocessors_missing_model_obs
         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
             "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
@@ -135,6 +156,22 @@ if(SIGHT_HED_MODEL)
         set_tests_properties(sight_preprocessors_hed_real_obs PROPERTIES
             TIMEOUT 95
             ENVIRONMENT "SIGHT_PREPROCESSORS_HED_MODEL=${SIGHT_HED_MODEL}")
+        add_test(NAME sight_preprocessors_hed_exact_obs
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+                "$<TARGET_FILE:live-latent-lab-sight>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_preprocessors_hed_exact_obs PROPERTIES TIMEOUT 95
+            ENVIRONMENT "SIGHT_PREPROCESSORS_HED_MODEL=${SIGHT_HED_MODEL};SIGHT_PREPROCESSORS_EXACT=1")
+        if(SIGHT_RENDERLOOM_REVISION_MODULE)
+            add_test(NAME sight_preprocessors_hed_renderloom_exact_obs
+                COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                    "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+                    "$<TARGET_FILE:live-latent-lab-sight>"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/data")
+            set_tests_properties(sight_preprocessors_hed_renderloom_exact_obs PROPERTIES TIMEOUT 120
+                ENVIRONMENT "SIGHT_PREPROCESSORS_HED_MODEL=${SIGHT_HED_MODEL};SIGHT_PREPROCESSORS_EXACT=1;SIGHT_PREPROCESSORS_RENDERLOOM=${SIGHT_RENDERLOOM_REVISION_MODULE}")
+        endif()
     endif()
 endif()
 
@@ -230,4 +267,63 @@ if(SIGHT_DEPTH_MODEL AND SIGHT_XVFB_RUN)
         set_tests_properties(sight_preprocessors_depth_real_obs PROPERTIES
             TIMEOUT 95
             ENVIRONMENT "SIGHT_PREPROCESSORS_DEPTH_MODEL=${SIGHT_DEPTH_MODEL}")
+endif()
+
+
+# Certified staged Sketch and real downstream HED/Renderloom chains.
+if(SIGHT_XVFB_RUN AND SIGHT_ANIMEGAN_MODEL AND TARGET sight_preprocessors_obs_smoke)
+    add_test(NAME sight_sketch_exact_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+            "$<TARGET_FILE:live-latent-lab-sight>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_sketch_exact_obs PROPERTIES TIMEOUT 90
+        ENVIRONMENT "SIGHT_SKETCH_EXACT_MODEL=${SIGHT_ANIMEGAN_MODEL}")
+    if(SIGHT_HED_MODEL)
+        add_test(NAME sight_sketch_hed_exact_obs
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+                "$<TARGET_FILE:live-latent-lab-sight>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_sketch_hed_exact_obs PROPERTIES TIMEOUT 120
+            ENVIRONMENT "SIGHT_SKETCH_EXACT_MODEL=${SIGHT_ANIMEGAN_MODEL};SIGHT_SKETCH_CHAIN_HED=${SIGHT_HED_MODEL}")
+        if(SIGHT_RENDERLOOM_REVISION_MODULE)
+            add_test(NAME sight_sketch_renderloom_hed_exact_obs
+                COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                    "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+                    "$<TARGET_FILE:live-latent-lab-sight>"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/data")
+            set_tests_properties(sight_sketch_renderloom_hed_exact_obs PROPERTIES TIMEOUT 180
+                ENVIRONMENT "SIGHT_SKETCH_EXACT_MODEL=${SIGHT_ANIMEGAN_MODEL};SIGHT_SKETCH_CHAIN_HED=${SIGHT_HED_MODEL};SIGHT_SKETCH_CHAIN_RENDERLOOM=${SIGHT_RENDERLOOM_REVISION_MODULE}")
+        endif()
+    endif()
+endif()
+
+if(SIGHT_XVFB_RUN AND SIGHT_DEPTH_MODEL AND TARGET sight_preprocessors_obs_smoke)
+    add_test(NAME sight_depth_exact_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+            "$<TARGET_FILE:live-latent-lab-sight>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_depth_exact_obs PROPERTIES TIMEOUT 90
+        ENVIRONMENT "SIGHT_DEPTH_EXACT_MODEL=${SIGHT_DEPTH_MODEL}")
+    if(SIGHT_HAVE_DENSE_FLOW)
+        add_test(NAME sight_depth_motion_endpoints_obs
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+                "$<TARGET_FILE:live-latent-lab-sight>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_depth_motion_endpoints_obs PROPERTIES TIMEOUT 120
+            ENVIRONMENT "SIGHT_DEPTH_EXACT_MODEL=${SIGHT_DEPTH_MODEL};SIGHT_FLOW_ENDPOINTS=1")
+    endif()
+endif()
+
+if(SIGHT_XVFB_RUN AND SIGHT_U2NET_MODEL AND TARGET sight_preprocessors_obs_smoke)
+    add_test(NAME sight_cutout_exact_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+            "$<TARGET_FILE:live-latent-lab-sight>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_cutout_exact_obs PROPERTIES TIMEOUT 120
+        ENVIRONMENT "SIGHT_CUTOUT_EXACT_MODEL=${SIGHT_U2NET_MODEL}")
 endif()
