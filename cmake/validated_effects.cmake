@@ -884,14 +884,22 @@ target_include_directories(sight_cutout_handoff_test PRIVATE
 target_compile_definitions(sight_cutout_handoff_test PRIVATE USE_ONNX_MEDIAPIPE SIGHT_ANIMEGAN_ONLY)
 target_link_libraries(sight_cutout_handoff_test PRIVATE "${SIGHT_OBS_LIBRARY}" "${SIGHT_ORT_LIBRARY}")
 set_target_properties(sight_cutout_handoff_test PROPERTIES BUILD_RPATH "${SIGHT_ORT_LIB_DIR}")
-add_test(NAME sight_cutout_handoff_unit COMMAND sight_cutout_handoff_test)
+if(SIGHT_XVFB_RUN)
+    add_test(NAME sight_cutout_handoff_unit COMMAND "${SIGHT_XVFB_RUN}" -a "$<TARGET_FILE:sight_cutout_handoff_test>")
+else()
+    add_test(NAME sight_cutout_handoff_unit COMMAND sight_cutout_handoff_test)
+endif()
 add_executable(sight_depth_handoff_test tests/depth_handoff_test.cpp
     src/core/onnx_depth_processor.cpp src/common/sight-log.cpp)
 target_include_directories(sight_depth_handoff_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SIGHT_ORT_INCLUDE}" "${SIGHT_OBS_INCLUDE}")
 target_link_libraries(sight_depth_handoff_test PRIVATE "${SIGHT_OBS_LIBRARY}" "${SIGHT_ORT_LIBRARY}")
 set_target_properties(sight_depth_handoff_test PROPERTIES BUILD_RPATH "${SIGHT_ORT_LIB_DIR}")
-add_test(NAME sight_depth_handoff_unit COMMAND sight_depth_handoff_test)
+if(SIGHT_XVFB_RUN)
+    add_test(NAME sight_depth_handoff_unit COMMAND "${SIGHT_XVFB_RUN}" -a "$<TARGET_FILE:sight_depth_handoff_test>")
+else()
+    add_test(NAME sight_depth_handoff_unit COMMAND sight_depth_handoff_test)
+endif()
 
 
 

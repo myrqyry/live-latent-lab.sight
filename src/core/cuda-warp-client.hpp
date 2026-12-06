@@ -66,6 +66,7 @@ public:
         const std::vector<uint8_t>& prev,const std::vector<uint8_t>& prgb,
         unsigned w,unsigned h,const std::vector<float>& flow,unsigned fw,unsigned fh,
         unsigned bw,unsigned bh,float retention,size_t& changed)noexcept{
+        // Read-only RGB inputs may be identical; only alpha is published.
         const size_t n=size_t(w)*h,fn=size_t(fw)*fh;
         if(disabled_||path_.empty()||!w||!h||!fw||!fh||!bw||!bh||
            w>1280||h>1280||fw>320||fh>320||!(retention>0)||&alpha==&prev||

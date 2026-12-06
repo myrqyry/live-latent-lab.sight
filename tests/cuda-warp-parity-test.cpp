@@ -67,7 +67,7 @@ static int warp_parity(const char* lib){
     std::mt19937 rng(72);
     sight::MatteWarpScratch scratch;
     for(auto dims:{std::array<unsigned,6>{384,224,48,28,192,112},
-        {640,400,64,40,256,160},{1280,768,80,48,320,192},
+        {640,400,64,40,256,160},{1280,768,80,48,320,192},{1024,512,64,32,256,128},
         {319,179,17,11,160,90},{1,17,1,3,1,9},{17,1,3,1,9,1}}){
         auto [w,h,fw,fh,bw,bh]=dims;
         const size_t n=size_t(w)*h,fn=size_t(fw)*fh;
@@ -88,10 +88,14 @@ static int warp_parity(const char* lib){
                 const auto count=reference_warp(a,rgb,prev,prgb,w,h,flow,fw,fh,bw,bh,retention);
                 size_t got=0;CHECK(client.try_apply(b,rgb,prev,prgb,w,h,flow,fw,fh,bw,bh,retention,got));
                 CHECK(a==b&&count==got);
+                a=fresh;b=fresh;
+                const auto alias_count=reference_warp(a,rgb,prev,rgb,w,h,flow,fw,fh,bw,bh,retention);
+                got=0;CHECK(client.try_apply(b,rgb,prev,rgb,w,h,flow,fw,fh,bw,bh,retention,got));
+                CHECK(a==b&&alias_count==got);
             }
         }
     }
-    puts("WARP_PARITY cases=72 exact=1");
+    puts("WARP_PARITY cases=168 exact=1");
     return 0;
 }
 // Contending filters must not each create their own helper team.

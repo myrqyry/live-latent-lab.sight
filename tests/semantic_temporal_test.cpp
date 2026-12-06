@@ -5,6 +5,10 @@ int main() {
  std::vector<Threshold> thresholds;
  if(!parse_thresholds("0:0.7, 1:0.2",thresholds)||thresholds.size()!=2||
     parse_thresholds("1:0.2,1:0.4",thresholds)||parse_thresholds("2:nan",thresholds))return 1;
+ for(auto bad:{"2:+.5","2:0x1p-1","2:1e-1000","2:1e1000","2:.5junk"}){
+   const auto saved=thresholds;
+   if(parse_thresholds(bad,thresholds)||thresholds!=saved)return 30;
+ }
  auto t=letterbox(320,320,320,320);
  const float data[]={100,220, 100,220, 40,40, 40,40, .6f,.1f, .1f,.3f};
  std::vector<Region> raw;

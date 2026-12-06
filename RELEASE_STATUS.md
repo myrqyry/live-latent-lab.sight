@@ -934,3 +934,40 @@ runtime execution or general redistribution qualification.
 CPU/ software OpenGL rendering with actual native CUDA inference
 and warping; no new performance claims, resident session handoff,
 Sound priority or cross-platform qualification. No install or push.
+
+### PR #3 hosted qualification and warp review follow-up (2026-12-05)
+
+The initial hosted Linux source/native jobs failed because both
+source-lifetime handoff tests started libobs without an X display.
+Reproduced both failures with DISPLAY and WAYLAND_DISPLAY unset;
+run them under the existing Xvfb helper when available. The local
+headless regression passed 59/59 (all 57 required cases, exact
+preprocessor and missing warp backend), plus five CI contract tests.
+
+The hosted Windows build reported nonstandard variable-length arrays
+in the existing stack blur helper. Replaced them with standard C++
+vectors, preserving indexing and arithmetic. The strict GCC
+-Werror=vla header probe changed from six errors to success.
+macOS Intel reported unavailable floating-point from_chars for its
+deployment target. Both privacy zones and semantic thresholds now
+use a shared finite locale-independent decimal parser. Tests cover
+decimal/scientific forms, strict full consumption, malformed tokens,
+overflow, underflow to zero and preservation of prior valid settings.
+These changes are locally verified, not yet hosted-platform passes.
+The separate macOS ARM shared-engine checkout authentication
+failure has not been repaired in Sight.
+
+The CUDA review's read-only RGB alias finding is not an algorithm
+defect: equal storage is legitimate for identical endpoint pixels,
+and the CPU reference supports it. Document that contract and test
+textured shared RGB with nonzero displacement. Keep direct output
+buffers at their high-water size and reduce only the active block
+counts, avoid redundant graph clearing on simultaneous growth, and
+document why host staging is outside the device VRAM budget and
+pageable staging must remain eligible for later pinning recovery.
+No ABI change or blanket rejection of read-only aliases.
+Expanded parity covers 168 exact cases including shrinking XL
+geometry and shared/distinct RGB. All ten native warp/OBS tests
+passed against the isolated matched SDK; CUDA 12.9 Compute
+Sanitizer reported zero errors. No merge or installed binary update
+from this follow-up.

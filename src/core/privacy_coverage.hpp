@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstdint>
 #include <charconv>
+#include <sstream>
+#include <locale>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -80,6 +82,37 @@ inline std::string_view trim_zone(std::string_view s) {
     if(first==std::string_view::npos)return {};
     return s.substr(first,s.find_last_not_of(" \r\n\t")-first+1);
 }
+// Locale-independent finite decimal parsing, including on macOS SDKs
+// without floating-point from_chars for the supported deployment target.
+// Match the general decimal grammar (no leading plus, whitespace or hex).
+inline bool parse_decimal(std::string_view token,float& value){
+    size_t pos=0;
+    if(!token.empty()&&token.front()=='-')++pos;
+    bool digits=false,nonzero=false;
+    auto mantissa=[&](){
+        while(pos<token.size()&&token[pos]>='0'&&token[pos]<='9'){
+            digits=true;nonzero|=token[pos]!='0';++pos;
+        }
+    };
+    mantissa();
+    if(pos<token.size()&&token[pos]=='.'){++pos;mantissa();}
+    if(!digits)return false;
+    if(pos<token.size()&&(token[pos]=='e'||token[pos]=='E')){
+        ++pos;
+        if(pos<token.size()&&(token[pos]=='+'||token[pos]=='-'))++pos;
+        const auto start=pos;
+        while(pos<token.size()&&token[pos]>='0'&&token[pos]<='9')++pos;
+        if(pos==start)return false;
+    }
+    if(pos!=token.size())return false;
+    std::istringstream in{std::string(token)};
+    in.imbue(std::locale::classic());
+    float candidate=0;
+    in>>std::noskipws>>candidate;
+    if(!in||!in.eof()||!std::isfinite(candidate)||(nonzero&&candidate==0))return false;
+    value=candidate;
+    return true;
+}
 // Optional manually protected text ROI list for scenes without an OCR provider.
 // A failed parse preserves the existing valid zones, never partially installs
 // malformed rectangles. Up to 32 normalized "x0,y0,x1,y1;..." entries.
@@ -100,10 +133,7 @@ inline bool parse_text_zones(std::string_view specification,std::vector<Rect>& z
                (n==3&&comma!=std::string_view::npos))return false;
             const auto part=trim_zone(rest.substr(0,comma));
             if(part.empty())return false;
-            auto [end,ec]=std::from_chars(part.data(),part.data()+part.size(),
-                                           numbers[n],std::chars_format::general);
-            if(ec!=std::errc{}||end!=part.data()+part.size()||!std::isfinite(numbers[n]))
-                return false;
+            if(!parse_decimal(part,numbers[n]))return false;
             if(n<3)rest.remove_prefix(comma+1);
         }
         Rect rect{numbers[0],numbers[1],numbers[2],numbers[3]};

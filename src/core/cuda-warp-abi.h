@@ -6,6 +6,8 @@ extern "C" {
 #endif
 // Private, versioned, synchronous ABI. All buffers are caller-owned.
 // The backend changes alpha/count only when it returns 1.
+// Read-only RGB inputs may share storage (e.g. identical endpoint pixels).
+// The caller must provide the actual endpoint contents; alpha and prev must be distinct.
 typedef struct sight_cuda_warp_frame_v1 {
     uint8_t *alpha;
     const uint8_t *rgb, *prev, *prgb;

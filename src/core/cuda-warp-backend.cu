@@ -67,7 +67,8 @@ struct DeviceState{
  void clear_graph() noexcept {
    if(graph){cudaGraphExecDestroy(graph);graph=nullptr;}
  }
- // Charge complete replacement arenas, not just capacity deltas.
+ // Charge complete device replacement arenas, not just capacity deltas.
+ // Host staging is not device VRAM and does not hold the device growth lease.
  size_t growth_bytes(const WarpLayout&l)const noexcept{
    return input.growth_bytes(l.input_bytes)+output.growth_bytes(l.output_bytes);
  }
@@ -166,6 +167,8 @@ static bool prepare_graph(Context& context,DeviceState& d,const WarpLayout& l,
  const std::array<unsigned,6> geometry{w,h,fw,fh,bw,bh};
  if(d.graph&&d.graph_geometry==geometry&&d.graph_retention==retention)return true;
  d.clear_graph();
+ // Pageable staging can become pinned after a later successful growth;
+ // do not permanently disable graph creation merely because pinning failed.
  if(!context.graph_requested||d.graph_unavailable||!d.host_input.pinned||!d.host_output.pinned)return false;
  // Graph instantiation may allocate driver resources. Do not make a
  // competing initializer wait for this optional optimization.
@@ -255,7 +258,7 @@ static int apply(void* opaque,const sight_cuda_warp_frame_v1* frame,size_t* chan
  const bool packed=n<=256000;
  bool graph_replay=false;
  if(packed){
-   if(layout.input_bytes>device.host_input.capacity||layout.output_bytes>device.host_output.capacity)
+   if(!growing&&(layout.input_bytes>device.host_input.capacity||layout.output_bytes>device.host_output.capacity))
      device.clear_graph(); // pinned host addresses are captured too
    device.host_input.reserve(layout.input_bytes);device.host_output.reserve(layout.output_bytes);
    auto* host=device.host_input.data();
@@ -297,11 +300,13 @@ static int apply(void* opaque,const sight_cuda_warp_frame_v1* frame,size_t* chan
    for(unsigned k=0;k<blocks;++k){unsigned v;std::memcpy(&v,result+layout.counts+k*sizeof(v),sizeof(v));count+=v;}
    std::memcpy(alpha,result+layout.out,n);
  }else{
-   device.direct_out.resize(n);device.direct_counts.resize(blocks);
+   // resize only grows capacity when required; keep storage across frames.
+   if(device.direct_out.size()<n)device.direct_out.resize(n);
+   if(device.direct_counts.size()<blocks)device.direct_counts.resize(blocks);
    check(cudaMemcpyAsync(device.direct_out.data(),out+layout.out,n,cudaMemcpyDeviceToHost,s));
    check(cudaMemcpyAsync(device.direct_counts.data(),out+layout.counts,blocks*sizeof(unsigned),cudaMemcpyDeviceToHost,s));
    check(cudaStreamSynchronize(s));
-   for(auto v:device.direct_counts)count+=v;
+   for(unsigned k=0;k<blocks;++k)count+=device.direct_counts[k];
    std::memcpy(alpha,device.direct_out.data(),n);
  }
  *changed=count;return 1;
