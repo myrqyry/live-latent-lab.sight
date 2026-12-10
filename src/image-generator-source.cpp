@@ -141,6 +141,7 @@ struct image_gen_data {
     // Internal copies for the worker to avoid locking the main struct too long
     struct {
          std::string device,controlnet,guide,depth_model;
+         size_t vram_limit_mb=0;
          std::string motion_schedule,prompt_schedule;
          int seed_stride=0,refresh_interval=0,frame_limit=0;
          float exposure_strength=0;
@@ -315,6 +316,7 @@ static void worker_func(image_gen_data *d) {
             config.t5xxl_path=job.t5xxl_path;config.llm_path=job.llm_path;config.lora_path=job.lora_path;
             config.controlnet_path=guided?job.controlnet:"";config.backend_device=job.device;
             config.use_gpu=job.device!="cpu";config.num_threads=2;
+            config.vram_limit_mb=job.vram_limit_mb;
             const bool same=backend.is_ready()&&active.model_path==config.model_path&&
                 active.diffusion_model_path==config.diffusion_model_path&&
                 active.high_noise_diffusion_model_path==config.high_noise_diffusion_model_path&&
@@ -322,7 +324,7 @@ static void worker_func(image_gen_data *d) {
                 active.clip_l_path==config.clip_l_path&&active.clip_g_path==config.clip_g_path&&
                 active.t5xxl_path==config.t5xxl_path&&active.llm_path==config.llm_path&&
                 active.lora_path==config.lora_path&&active.controlnet_path==config.controlnet_path&&
-                active.backend_device==config.backend_device;
+                active.backend_device==config.backend_device&&active.vram_limit_mb==config.vram_limit_mb;
             if(!same){
                 release();feedback.reset();exposure.reset();anchor_prompt.clear();frame=0;
                 if(!slot.try_lock())throw std::runtime_error("Another native diffusion context is active");
@@ -333,6 +335,7 @@ static void worker_func(image_gen_data *d) {
                 if((job.continuous||guided)&&backend.model_version()!="SD 1.x")
                     throw std::runtime_error("Continuous denoise and guided feedback currently require SD 1.x");
                 active=config;d->context_loaded=true;
+                blog(LOG_INFO,"[Sight/SD] SIGHT_SD_VRAM_BUDGET_V1 generator_mib=%zu",job.vram_limit_mb);
             }
             if((job.continuous||guided)&&backend.model_version()!="SD 1.x")
                 throw std::runtime_error("Continuous denoise and guided feedback currently require SD 1.x");
@@ -613,6 +616,7 @@ static void update(void *data, obs_data_t *settings) {
     d->worker_job.strength = d->strength;
     auto&j=d->worker_job;
     j.device=obs_data_get_string(settings,"device");
+    j.vram_limit_mb=size_t(std::clamp<int64_t>(obs_data_get_int(settings,"vram_limit_mb"),0,32768));
     j.controlnet=obs_data_get_string(settings,"controlnet_path");
     j.guide=obs_data_get_string(settings,"feedback_guide");
     j.depth_model=obs_data_get_string(settings,"guide_depth_model");
@@ -634,7 +638,7 @@ static void update(void *data, obs_data_t *settings) {
     // seed, model or mode invalidates in-flight feedback instead of mixing runs.
     if(d->trigger_generation&&(previous.width!=j.width||previous.height!=j.height||
        previous.seed!=j.seed||previous.init_image_path!=j.init_image_path||
-       previous.endless_mode!=j.endless_mode||previous.device!=j.device||
+       previous.endless_mode!=j.endless_mode||previous.device!=j.device||previous.vram_limit_mb!=j.vram_limit_mb||
        previous.model_path!=j.model_path||previous.diffusion_model_path!=j.diffusion_model_path||
        previous.high_noise_diffusion_model_path!=j.high_noise_diffusion_model_path||
        previous.vae_path!=j.vae_path||previous.taesd_path!=j.taesd_path||
@@ -673,6 +677,8 @@ static obs_properties_t *get_properties(void *data) {
     auto*device=obs_properties_add_list(props,"device","Inference device",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(device,"CUDA0","CUDA0");
     obs_property_list_add_string(device,"CPU (diagnostic)","cpu");
+    auto*budget=obs_properties_add_int(props,"vram_limit_mb","GPU memory budget (MiB, 0 = automatic)",0,32768,256);
+    obs_property_set_long_description(budget,"Managed diffusion weights and graph buffers budget, not a hard limit on total process VRAM. GPU only; changing it reloads the model.");
     obs_properties_add_text(props, S_PROMPT, "Prompt", OBS_TEXT_MULTILINE);
     obs_properties_add_text(props, S_NEGATIVE_PROMPT, "Negative Prompt", OBS_TEXT_DEFAULT);
     obs_properties_add_path(props, S_INIT_IMAGE, "Init Image (Optional)", OBS_PATH_FILE, "*.png *.jpg *.jpeg", NULL);
@@ -758,6 +764,7 @@ static void get_defaults(obs_data_t* settings) {
 #else
     obs_data_set_default_string(settings,"device","cpu");
 #endif
+    obs_data_set_default_int(settings,"vram_limit_mb",0);
     obs_data_set_default_string(settings,"feedback_guide","off");
     obs_data_set_default_double(settings,"control_strength",.65);
     obs_data_set_default_int(settings,"preview_ms",0);

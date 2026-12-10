@@ -46,6 +46,17 @@ public:
             if (!set(options.get(), "backend", config.backend_device)) return false;
         } else if (!config.use_gpu && !set(options.get(), "backend", std::string("cpu"))) return false;
 
+        if(config.vram_limit_mb){
+            if(!config.use_gpu||config.backend_device=="cpu"||config.backend_device=="CPU")
+                return fail("VRAM budget requires a GPU",EngineError::INVALID_CONFIG);
+            if(config.vram_limit_mb>1024*1024)
+                return fail("Invalid VRAM budget",EngineError::INVALID_CONFIG);
+            const auto whole=config.vram_limit_mb/1024;
+            const auto fraction=(config.vram_limit_mb%1024)*1000000/1024;
+            const auto budget=std::to_string(whole)+"."+std::to_string(1000000+fraction).substr(1);
+            if(!set(options.get(),"max_vram",budget))return false;
+        }
+
         if (!config.weight_type.empty() &&
             !set(options.get(),"wtype",config.weight_type)) return false;
         if (!config.conv_direct_mode.empty()) {

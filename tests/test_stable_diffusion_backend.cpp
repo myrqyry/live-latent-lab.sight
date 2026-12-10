@@ -66,6 +66,15 @@ int main() {
     assert(!backend.initialize(missing_model));
     assert(backend.last_error().find("conv_direct_mode") != std::string::npos);
     missing_model.conv_direct_mode.clear();
+    missing_model.vram_limit_mb=4096;
+    assert(engine.initialize_result(missing_model).error==EngineError::INVALID_CONFIG);
+    assert(backend.last_error().find("VRAM budget requires a GPU")!=std::string::npos);
+    missing_model.use_gpu=true;missing_model.backend_device="CUDA0";
+    missing_model.vram_limit_mb=1024*1024+1;
+    assert(engine.initialize_result(missing_model).error==EngineError::INVALID_CONFIG);
+    assert(backend.last_error().find("Invalid VRAM budget")!=std::string::npos);
+    missing_model.vram_limit_mb=0;missing_model.use_gpu=false;missing_model.backend_device.clear();
+
 
     // Modern optional split-model configuration is forwarded to upstream.
     missing_model.model_path.clear();

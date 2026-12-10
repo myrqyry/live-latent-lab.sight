@@ -103,3 +103,7 @@ The SD.cpp, ggml, utf8proc and oniguruma notices are installed with the
 optional engine. The source pin is publicly reachable upstream. External
 checkpoint terms, the runtime/dependency distribution review and original
 Sight source license remain separate release gates.
+
+## Managed GPU memory budget
+
+Generator and Live Diffusion expose **GPU memory budget (MiB, 0 = automatic)**. The configured budget is converted to GiB for the pinned engine's max_vram option. Nonzero budgets require GPU execution; changing the budget reloads the model. This is a managed allocation policy, not a hard cap on total OBS/process VRAM. Existing CUDA headroom guards remain in effect. Real CUDA acceptance exercised both effects at 4096 MiB.

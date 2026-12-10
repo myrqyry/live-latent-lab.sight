@@ -1,5 +1,9 @@
 # Candidate status
 
+## Managed diffusion VRAM budget — 2026-12-10
+
+Ported the managed GPU memory budget into both native effects, with automatic default, locale-independent GiB conversion, CPU and oversized-value refusal, and model-context invalidation. The adapter regression failed before the port and passed afterward. Seven focused CTests passed (11.37 s), including real CUDA Live Diffusion and recursive Generator at 4096 MiB; both emitted their configured-budget receipt. This is not a total-process memory cap; peak memory and budget-switch runtime behavior were not separately measured. The pinned local runtime was reused; no external assets or binaries imported. See [native diffusion](docs/native-diffusion.md#managed-gpu-memory-budget).
+
 ## Structured diffusion inference and cancellation — 2026-12-10
 
 Ported the original typed image views and additive engine result/status,

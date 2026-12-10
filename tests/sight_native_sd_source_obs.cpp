@@ -140,7 +140,7 @@ int main(int argc, char** argv) {
                             "vae_path", "taesd_path", "clip_l_path", "llm_path", "lora_path", "prompt",
                             "sampler_name", "scheduler_name", "cache_mode", "distilled_guidance",
                             "feedback_guide","controlnet_path","guide_depth_model","continuous_denoise",
-                            "rotation_deg","seed_stride","refresh_interval","stop_generation","motion_schedule","prompt_schedule","preview_ms","frame_limit","exposure_strength"}) {
+                            "rotation_deg","seed_stride","refresh_interval","stop_generation","motion_schedule","prompt_schedule","preview_ms","frame_limit","exposure_strength","vram_limit_mb"}) {
         if (!obs_properties_get(props, key)) {
             std::fprintf(stderr, "Missing OBS generator property: %s\n", key);
             obs_properties_destroy(props); obs_shutdown(); return 7;
@@ -180,6 +180,7 @@ int main(int argc, char** argv) {
     if(const char*model=std::getenv("SIGHT_SD_FEEDBACK_MODEL")){
         obs_data_set_string(settings,"model_path",model);
         obs_data_set_string(settings,"device",std::getenv("SIGHT_SD_FEEDBACK_DEVICE")?std::getenv("SIGHT_SD_FEEDBACK_DEVICE"):"cpu");
+        if(const char*budget=std::getenv("SIGHT_SD_TEST_VRAM_MB"))obs_data_set_int(settings,"vram_limit_mb",std::atoi(budget));
         if(const char*tae=std::getenv("SIGHT_SD_FEEDBACK_TAE"))obs_data_set_string(settings,"taesd_path",tae);
         obs_data_set_string(settings,"prompt","illustration of a forest cottage beside a river, detailed landscape");
         obs_data_set_string(settings,"sampler_name","lcm");obs_data_set_string(settings,"scheduler_name","lcm");

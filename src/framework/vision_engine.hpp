@@ -100,7 +100,7 @@ public:
         std::string model_path;
         int num_threads = 4;
         bool use_gpu = true;
-        size_t vram_limit_mb = 0;  // 0 = no limit
+        size_t vram_limit_mb = 0;  // 0 = automatic backend policy
         
         // Extra backend-specific config
         std::string vae_path;

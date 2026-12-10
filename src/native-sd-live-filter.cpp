@@ -27,6 +27,7 @@ using Backend=lll::engines::StableDiffusionBackend;
 struct Settings {
     std::string model,tae,device,prompt,negative,weight_type;
     int steps=4,edge=256,sync=0,max_fps=0;
+    size_t vram_limit_mb=0;
     float denoise=.35f,cfg=1.2f,temporal=0.f;
     int64_t seed=42;
     bool enabled=true,continuous_denoise=false;
@@ -117,7 +118,7 @@ void worker_loop(Filter*f){
         try{
             if(stale(f,job.generation)){f->busy=false;continue;}
             const auto&s=*job.settings;
-            if(!loaded||loaded->model!=s.model||loaded->tae!=s.tae||loaded->device!=s.device||loaded->weight_type!=s.weight_type){
+            if(!loaded||loaded->model!=s.model||loaded->tae!=s.tae||loaded->device!=s.device||loaded->weight_type!=s.weight_type||loaded->vram_limit_mb!=s.vram_limit_mb){
                 release();
                 if(!slot.try_lock())throw std::runtime_error("Another native diffusion context is active");
                 if(!std::filesystem::is_regular_file(s.model)||
@@ -128,11 +129,13 @@ void worker_loop(Filter*f){
                 config.model_path=s.model;config.taesd_path=s.tae;
                 config.use_gpu=s.device!="cpu";config.backend_device=s.device;
                 config.weight_type=s.weight_type;
+                config.vram_limit_mb=s.vram_limit_mb;
                 config.num_threads=2;
                 if(!backend.initialize(config))throw std::runtime_error(backend.last_error());
                 if(backend.model_version()!="SD 1.x")
                     throw std::runtime_error("This experimental live filter currently accepts SD 1.x models only");
                 loaded=job.settings;
+                blog(LOG_INFO,"[Sight/SD] SIGHT_SD_VRAM_BUDGET_V1 live_mib=%zu",s.vram_limit_mb);
                 blog(LOG_INFO,"[Sight/SD] SIGHT_SD_WEIGHT_PRECISION_20261126 backend=%s weights=%s",s.device.c_str(),s.weight_type.empty()?"default":s.weight_type.c_str());
             }
             if(stale(f,job.generation)){f->busy=false;continue;}
@@ -224,6 +227,7 @@ void defaults(obs_data_t*s){
     obs_data_set_default_bool(s,"enabled",true);
     obs_data_set_default_string(s,"backend","CUDA0");
     obs_data_set_default_string(s,"weight_precision","default");
+    obs_data_set_default_int(s,"vram_limit_mb",0);
     obs_data_set_default_string(s,"prompt","cinematic illustration, detailed lighting");
     obs_data_set_default_int(s,"steps",4);
     obs_data_set_default_int(s,"sync_mode",0);
@@ -241,6 +245,7 @@ void update(void*data,obs_data_t*s){
     next->model=obs_data_get_string(s,"model_path");next->tae=obs_data_get_string(s,"taesd_path");
     next->device=obs_data_get_string(s,"backend");if(next->device!="cpu")next->device="CUDA0";
     if(std::string(obs_data_get_string(s,"weight_precision"))=="q8_0")next->weight_type="q8_0";
+    next->vram_limit_mb=size_t(std::clamp<int64_t>(obs_data_get_int(s,"vram_limit_mb"),0,32768));
     next->prompt=obs_data_get_string(s,"prompt");next->negative=obs_data_get_string(s,"negative_prompt");
     next->steps=int(std::clamp<int64_t>(obs_data_get_int(s,"steps"),1,8));
     next->edge=int(std::clamp<int64_t>(obs_data_get_int(s,"long_edge"),128,512));
@@ -316,6 +321,8 @@ obs_properties_t* properties(void*){
     auto*device=obs_properties_add_list(p,"backend","Native device",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(device,"NVIDIA CUDA 0","CUDA0");
     obs_property_list_add_string(device,"CPU (diagnostic only)","cpu");
+    auto*budget=obs_properties_add_int(p,"vram_limit_mb","GPU memory budget (MiB, 0 = automatic)",0,32768,256);
+    obs_property_set_long_description(budget,"Managed diffusion weights and graph buffers budget, not a hard limit on total process VRAM. GPU only; changing it reloads the model. Existing CUDA headroom checks remain active.");
     auto*precision=obs_properties_add_list(p,"weight_precision","Model weight precision",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(precision,"Checkpoint default","default");
     obs_property_list_add_string(precision,"Q8_0 (lower model memory)","q8_0");

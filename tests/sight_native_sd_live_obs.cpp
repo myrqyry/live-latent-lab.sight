@@ -226,7 +226,7 @@ int main(int argc,char**argv){
     }
     auto*props=obs_get_source_properties("lll.sight.native_sd_live_filter");
     if(!props){std::cerr<<"FAIL: native live diffusion filter not registered\n";obs_shutdown();return 5;}
-    for(auto* key:{"model_path","taesd_path","backend","prompt","steps","denoise","continuous_denoise","sync_mode","temporal_stability","long_edge","seed","enabled","max_generation_fps","weight_precision"}){
+    for(auto* key:{"model_path","taesd_path","backend","prompt","steps","denoise","continuous_denoise","sync_mode","temporal_stability","long_edge","seed","enabled","max_generation_fps","weight_precision","vram_limit_mb"}){
         if(!obs_properties_get(props,key)){std::cerr<<"FAIL: missing "<<key<<"\n";obs_properties_destroy(props);obs_shutdown();return 6;}
     }
     auto*precision=obs_properties_get(props,"weight_precision");
@@ -263,6 +263,7 @@ int main(int argc,char**argv){
         obs_data_set_string(s,"model_path",model);
         if(const char*tae=std::getenv("SIGHT_SD_LIVE_TEST_TAE"))obs_data_set_string(s,"taesd_path",tae);
         if(const char*device=std::getenv("SIGHT_SD_LIVE_TEST_DEVICE"))obs_data_set_string(s,"backend",device);
+        if(const char*budget=std::getenv("SIGHT_SD_TEST_VRAM_MB"))obs_data_set_int(s,"vram_limit_mb",std::atoi(budget));
         obs_data_set_string(s,"prompt","cinematic illustration, abstract blocks, warm colors");
         obs_data_set_int(s,"steps",2);obs_data_set_double(s,"denoise",.35);
         obs_data_set_bool(s,"continuous_denoise",true);
