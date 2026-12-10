@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace sight {
@@ -41,6 +42,11 @@ public:
     // reads as a valid snapshot, with data.landmarks.empty() == true.
     static bool read(const std::string& channel, std::chrono::milliseconds max_age,
                      TrackingSignal& out);
+    // Retain an immutable observation; replacement or withdrawal does not invalidate it.
+    static std::shared_ptr<const TrackingSignal> read_shared(
+        const std::string& channel, std::chrono::milliseconds max_age);
+    static std::shared_ptr<const TrackingSignal> try_read_shared(
+        const std::string& channel, std::chrono::milliseconds max_age);
     // A globally unique publication sequence may omit an unchanged payload.
     // Freshness and existence are always checked under the same lock.
     // On Unchanged or Unavailable, out is left untouched.

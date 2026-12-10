@@ -1,5 +1,28 @@
 # Candidate status
 
+## Immutable tracking snapshots and combined qualification — 2026-12-10
+
+Tracking consumers can retain immutable observations across replacement and
+withdrawal. Existing sequence-based reads, expiry, group timestamps and the
+C snapshot ABI remain compatible. The shared-read regression passed after
+initially failing against the old API. The combined public build and all
+148 configured serial CTests passed (263 seconds), including the depth,
+tracking, legacy vision and release-safety tests. This is local Linux
+qualification, not cross-platform or installed-plugin verification.
+
+Only original source, tests and documentation were ported; no new model,
+SDK, runtime binary or third-party dependency was introduced. Existing
+redistribution restrictions remain unchanged.
+
+Outstanding port scope: intelligent autoframing, render-pressure governor,
+adaptive proxy resolution, VRAM budget, live LoRA mixing, denoising
+previews, composite ControlNet, neural grading dock, GPU frame handoff,
+avatar parameter mixing, and structured inference/cancellation. These
+are not qualified public features. Autoframing needs the public tracking
+source-identity and object/matte contracts; GPU frame handoff needs
+adaptation to the public capture architecture. Native diffusion and its
+controls need a separately configured and tested runtime.
+
 ## Depth of field, noise-tolerant tracking and legacy vision fixes
 
 The curated build now includes relative-depth focus blur and opt-in coarse

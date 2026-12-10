@@ -48,6 +48,10 @@ int main() {
       result.data.head_transform[12] != .6f || result.source_width != 640 ||
       result.source_height != 360)
     return 3;
+  const auto held = sight::TrackingSignalBus::read_shared("camera/face", 300ms);
+  const auto held_again = sight::TrackingSignalBus::try_read_shared("camera/face", 300ms);
+  if (!held || held_again != held || held->data.landmarks[4].x != .23f)
+    return 41;
   const auto sequence = result.sequence;
   using sight::TrackingRead;
   sight::TrackingSignal unchanged;
@@ -97,7 +101,13 @@ int main() {
   if (sight::TrackingSignalBus::read_if_changed("camera/face",300ms,sequence,unchanged)
       != TrackingRead::Changed || !unchanged.data.landmarks.empty())
     return 20;
+  if (held->sequence != sequence || held->data.landmarks[4].x != .23f ||
+      sight::TrackingSignalBus::read_shared("camera/face", 300ms) == held)
+    return 42;
   sight::TrackingSignalBus::withdraw("camera/face", a);
+  if (sight::TrackingSignalBus::read_shared("camera/face", 300ms) ||
+      held->data.landmarks.size() != 478)
+    return 43;
   if (sight::TrackingSignalBus::read_if_changed("camera/face",300ms,unchanged.sequence,unchanged)
       != TrackingRead::Unavailable)
     return 21;

@@ -33,9 +33,9 @@ inline bool export_tracking_snapshot(const char* channel, unsigned max_age_ms,
     out->struct_size = sizeof(*out);
     if (!channel || !channel[0] || max_age_ms < 1 || max_age_ms > 5000)
         return false;
-    TrackingSignal signal;
-    if (!TrackingSignalBus::read(channel, std::chrono::milliseconds(max_age_ms), signal))
-        return false;
+    const auto snapshot = TrackingSignalBus::read_shared(channel, std::chrono::milliseconds(max_age_ms));
+    if (!snapshot) return false;
+    const auto& signal = *snapshot;
 
     switch (signal.kind) {
     case TrackingKind::Face: out->kind = SIGHT_SNAPSHOT_FACE; break;
