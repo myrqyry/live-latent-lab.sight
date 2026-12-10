@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <chrono>
+#include <filesystem>
+#include <set>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -24,6 +26,7 @@ public:
     using EngineError=framework::EngineError;
     ~StableDiffusionBackend() override { shutdown(); }
 
+    static constexpr size_t max_runtime_loras=2;
     bool initialize(const EngineConfig& config) override {
         shutdown();
         if (config.model_path.empty() && config.diffusion_model_path.empty())
@@ -125,11 +128,34 @@ public:
             !set_sampler(options.get(), params.scheduler, scheduler_names(), "sample.scheduler", params.scheduler_name)) return output;
         if (params.distilled_guidance >= 0 && !set(options.get(), "sample.guidance.distilled_guidance", params.distilled_guidance)) return output;
         if (!params.cache_mode.empty() && !set(options.get(), "cache.mode", params.cache_mode)) return output;
-        if (!lora_path_.empty()) {
-            sd_lora_t lora{false, 1.0f, lora_path_.c_str()};
-            if (sd_opt_set_loras(options.get(), "loras", &lora, 1) != SD_STATUS_OK) {
-                fail(upstream_error("Invalid LoRA")); return output;
+        std::vector<sd_lora_t> native_loras;
+        if(params.loras) {
+            if(!capabilities().supports_multi_lora){
+                fail("Runtime LoRA stacks are not qualified for this context",EngineError::UNSUPPORTED);return output;
             }
+            if(params.loras->size()>max_runtime_loras){
+                fail("Too many LoRA adapters",EngineError::INVALID_PARAMS);return output;
+            }
+            std::set<std::filesystem::path> seen;
+            for(const auto& spec:*params.loras){
+                if(spec.path.empty()||!std::isfinite(spec.weight)||std::abs(spec.weight)>2.f){
+                    fail("Invalid LoRA path or weight",EngineError::INVALID_PARAMS);return output;
+                }
+                std::error_code ec;
+                if(!std::filesystem::is_regular_file(spec.path,ec)){
+                    fail("LoRA file unavailable: "+spec.path,EngineError::MISSING_FILE);return output;
+                }
+                auto canonical=std::filesystem::canonical(spec.path,ec);
+                if(ec||!seen.insert(canonical).second){
+                    fail("Duplicate or inaccessible LoRA path",EngineError::INVALID_PARAMS);return output;
+                }
+                if(spec.weight!=0.f)native_loras.push_back({false,spec.weight,spec.path.c_str()});
+            }
+        }else if(!lora_path_.empty()){
+            native_loras.push_back({false,1.f,lora_path_.c_str()});
+        }
+        if(!native_loras.empty()&&sd_opt_set_loras(options.get(),"loras",native_loras.data(),native_loras.size())!=SD_STATUS_OK){
+            fail(upstream_error("Invalid LoRA"));return output;
         }
 
         sd_result_t* raw = nullptr;
@@ -197,6 +223,8 @@ public:
         framework::EngineCapabilities c;
         c.supports_cancellation=true;
         c.max_controlnets=ctx_&&sd_ctx_has_control_net(ctx_)?1u:0u;
+        c.supports_multi_lora=ctx_&&model_version()=="SD 1.x";
+        c.max_loras=c.supports_multi_lora?max_runtime_loras:0;
         return c;
     }
     void set_progress_callback(ProgressCallback callback) override {

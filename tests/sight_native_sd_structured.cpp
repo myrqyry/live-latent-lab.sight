@@ -5,7 +5,7 @@
 int main(int argc,char**argv){
     using Backend=lll::engines::StableDiffusionBackend;
     Backend backend;
-    CHECK(argc==3);
+    CHECK(argc==3||argc==5);
     Backend::EngineConfig c{};c.model_path=argv[1];c.taesd_path=argv[2];
     c.backend_device="CUDA0";c.use_gpu=true;c.num_threads=2;
     CHECK(backend.initialize_result(c).ok()&&backend.model_version()=="SD 1.x");
@@ -47,5 +47,41 @@ int main(int argc,char**argv){
     CHECK(engine.generate_result(p).error==lll::framework::EngineError::INTERNAL_ERROR);
     CHECK(engine.set_progress_observer({}));
     CHECK(engine.generate_result(p).value.data==baseline.data);
+    if(argc==5){
+        using lll::framework::EngineError;
+        using lll::framework::LoRASpec;
+        auto different=[](const auto&a,const auto&b){
+            if(a.empty()||a.size()!=b.size())return -1.;
+            double sum=0;for(size_t i=0;i<a.size();++i)sum+=std::abs(int(a[i])-int(b[i]));
+            return sum/a.size();
+        };
+        CHECK(engine.capabilities().supports_multi_lora&&engine.capabilities().max_loras==2);
+        p.loras=std::vector<LoRASpec>{{argv[3],.7f}};
+        auto first=engine.generate_result(p);
+        CHECK(first.ok()&&different(first.value.data,baseline.data)>.01);
+        p.loras->push_back({argv[4],.6f});
+        auto mixed=engine.generate_result(p);
+        CHECK(mixed.ok()&&different(first.value.data,mixed.value.data)>.01);
+        CHECK(engine.generate_result(p).value.data==mixed.value.data);
+        (*p.loras)[0].weight=.25f;
+        auto changed=engine.generate_result(p);
+        CHECK(changed.ok()&&different(changed.value.data,mixed.value.data)>.01);
+        p.loras->push_back({argv[3],1.f});
+        CHECK(engine.generate_result(p).error==EngineError::INVALID_PARAMS);
+        p.loras=std::vector<LoRASpec>{{argv[3],.7f},{argv[3],.6f}};
+        CHECK(engine.generate_result(p).error==EngineError::INVALID_PARAMS);
+        p.loras=std::vector<LoRASpec>{{argv[3],3.f}};
+        CHECK(engine.generate_result(p).error==EngineError::INVALID_PARAMS);
+        p.loras=std::vector<LoRASpec>{{"/nonexistent/sight-test-lora.safetensors",1.f}};
+        CHECK(engine.generate_result(p).error==EngineError::MISSING_FILE);
+        p.loras=std::vector<LoRASpec>{{argv[3],0.f},{argv[4],0.f}};
+        CHECK(engine.generate_result(p).value.data==baseline.data);
+        p.loras=std::vector<LoRASpec>{};
+        CHECK(engine.generate_result(p).value.data==baseline.data);
+        p.loras.reset();
+        CHECK(engine.generate_result(p).value.data==baseline.data);
+        std::printf("SD_RUNTIME_LORA first_mae=%g mixed_mae=%g changed_mae=%g restored=1 pass=1\n",
+                    different(first.value.data,baseline.data),different(first.value.data,mixed.value.data),different(changed.value.data,mixed.value.data));
+    }
     std::printf("SD_STRUCTURED typed_equal=1 rejected=1 cancelled=1 callback_failure=1 restored=1 callbacks=%u elapsed=%f pass=1\n",callbacks,observed_elapsed);
 }

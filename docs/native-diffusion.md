@@ -107,3 +107,29 @@ Sight source license remain separate release gates.
 ## Managed GPU memory budget
 
 Generator and Live Diffusion expose **GPU memory budget (MiB, 0 = automatic)**. The configured budget is converted to GiB for the pinned engine's max_vram option. Nonzero budgets require GPU execution; changing the budget reloads the model. This is a managed allocation policy, not a hard cap on total OBS/process VRAM. Existing CUDA headroom guards remain in effect. Real CUDA acceptance exercised both effects at 4096 MiB.
+
+
+## Live LoRA mixing (SD 1.x)
+
+Enable **Live LoRA mixing** under Generator's Advanced model components
+to select up to two local adapters with independent weights from -2 to
+2. In Endless Mode, path and weight edits are picked up at the next
+generation boundary without reloading the base context. Zero weights
+omit the corresponding adapter. The disabled default preserves the
+existing single-adapter behavior at weight 1. Runtime stack changes are
+not a new base model, and the live diffusion filter does not acquire
+Generator's stack controls in this port.
+
+Only the SD 1.x runtime stack is qualified. Missing files, duplicate
+canonical paths, nonfinite or out-of-range weights and excessive adapter
+counts fail closed. An explicitly empty stack disables the configured
+adapter. The native CUDA regression compares actual generated pixels,
+tests invalid stacks and confirms byte-exact restoration of the
+unmodified baseline. The OBS acceptance test generates five frames,
+edits the first weight from 0.70 to 0.25 while the second remains 0.60,
+and requires one context-load receipt and both weight combinations.
+
+Set local SIGHT_SD_TEST_LORA1 and SIGHT_SD_TEST_LORA2 CMake cache paths
+to compatible adapters alongside the existing model and TAESD paths.
+No model or adapter weights are included in the source or distribution.
+Adapter file licenses remain separate from the plugin license.

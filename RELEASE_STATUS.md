@@ -1,5 +1,9 @@
 # Candidate status
 
+## Live two-adapter LoRA mixing — 2026-12-10
+
+Ported opt-in SD1.x Generator mixing with two independent weighted adapters, per-generation validation and retained base context. The typed-stack test failed to compile before implementation. Seven focused CTests passed (27.89 s), including real CUDA adapter mixing, rejection and byte-exact baseline recovery, and a five-frame OBS run with a live weight edit from 0.70 to 0.25 on one context. The legacy default remains unchanged. No checkpoint, adapter, SDK or runtime binary imported. The complete 183-test configuration was not rerun; cross-platform support and other model families remain unqualified. See [live LoRA mixing](docs/native-diffusion.md#live-lora-mixing-sd-1x).
+
 ## Managed diffusion VRAM budget — 2026-12-10
 
 Ported the managed GPU memory budget into both native effects, with automatic default, locale-independent GiB conversion, CPU and oversized-value refusal, and model-context invalidation. The adapter regression failed before the port and passed afterward. Seven focused CTests passed (11.37 s), including real CUDA Live Diffusion and recursive Generator at 4096 MiB; both emitted their configured-budget receipt. This is not a total-process memory cap; peak memory and budget-switch runtime behavior were not separately measured. The pinned local runtime was reused; no external assets or binaries imported. See [native diffusion](docs/native-diffusion.md#managed-gpu-memory-budget).

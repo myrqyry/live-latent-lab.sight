@@ -156,7 +156,9 @@ struct image_gen_data {
          std::string clip_g_path;
          std::string t5xxl_path;
          std::string llm_path;
-         std::string lora_path;
+         std::string lora_path,lora_path_2;
+         bool runtime_lora_stack=false;
+         float lora_weight=1.f,lora_weight_2=1.f;
          std::string sampler_name;
          std::string scheduler_name;
          std::string cache_mode;
@@ -313,7 +315,7 @@ static void worker_func(image_gen_data *d) {
             config.high_noise_diffusion_model_path=job.high_noise_diffusion_model_path;
             config.vae_path=job.vae_path;config.taesd_path=job.taesd_path;
             config.clip_l_path=job.clip_l_path;config.clip_g_path=job.clip_g_path;
-            config.t5xxl_path=job.t5xxl_path;config.llm_path=job.llm_path;config.lora_path=job.lora_path;
+            config.t5xxl_path=job.t5xxl_path;config.llm_path=job.llm_path;config.lora_path=job.runtime_lora_stack?"":job.lora_path;
             config.controlnet_path=guided?job.controlnet:"";config.backend_device=job.device;
             config.use_gpu=job.device!="cpu";config.num_threads=2;
             config.vram_limit_mb=job.vram_limit_mb;
@@ -335,6 +337,7 @@ static void worker_func(image_gen_data *d) {
                 if((job.continuous||guided)&&backend.model_version()!="SD 1.x")
                     throw std::runtime_error("Continuous denoise and guided feedback currently require SD 1.x");
                 active=config;d->context_loaded=true;
+                blog(LOG_INFO,"[Sight] SIGHT_SD_GENERATOR_CONTEXT_READY");
                 blog(LOG_INFO,"[Sight/SD] SIGHT_SD_VRAM_BUDGET_V1 generator_mib=%zu",job.vram_limit_mb);
             }
             if((job.continuous||guided)&&backend.model_version()!="SD 1.x")
@@ -348,6 +351,11 @@ static void worker_func(image_gen_data *d) {
             p.cfg_scale=job.cfg_scale;p.strength=animation.denoise;p.continuous_denoise=job.continuous;
             p.seed=job.endless_mode?sight::sd::feedback_seed(base_seed,frame,job.seed_stride):base_seed;
             p.sample_method_name=job.sampler_name;p.scheduler_name=job.scheduler_name;
+            if(job.runtime_lora_stack){
+                p.loras.emplace();
+                if(!job.lora_path.empty())p.loras->push_back({job.lora_path,job.lora_weight});
+                if(!job.lora_path_2.empty())p.loras->push_back({job.lora_path_2,job.lora_weight_2});
+            }
             p.cache_mode=job.cache_mode;p.distilled_guidance=job.distilled_guidance;
             const bool refresh=frame>0&&job.refresh_interval>0&&frame%uint64_t(job.refresh_interval)==0;
             std::vector<uint8_t> init,guide;
@@ -407,6 +415,9 @@ static void worker_func(image_gen_data *d) {
                 exposure_result=exposure.apply(output.data,output.channels,new_anchor,job.exposure_strength);
                 anchor_prompt=p.prompt;
             }
+            if(job.runtime_lora_stack&&(frame<8||frame%60==0))
+                blog(LOG_INFO,"[Sight] SIGHT_SD_RUNTIME_LORA frame=%llu count=%zu weight1=%.2f weight2=%.2f",
+                     (unsigned long long)frame,p.loras->size(),job.lora_weight,job.lora_weight_2);
             if(!feedback.accept(output.data,output.width,output.height,output.channels))
                 throw std::runtime_error("Invalid native image output: "+backend.last_error());
             // The init already contains the commanded camera transform.
@@ -595,6 +606,10 @@ static void update(void *data, obs_data_t *settings) {
     d->worker_job.t5xxl_path = d->t5xxl_path;
     d->worker_job.llm_path = d->llm_path;
     d->worker_job.lora_path = d->lora_path;
+    d->worker_job.runtime_lora_stack=obs_data_get_bool(settings,"runtime_lora_stack");
+    d->worker_job.lora_path_2=obs_data_get_string(settings,"lora_path_2");
+    d->worker_job.lora_weight=float(obs_data_get_double(settings,"lora_weight"));
+    d->worker_job.lora_weight_2=float(obs_data_get_double(settings,"lora_weight_2"));
     d->worker_job.sampler_name = d->sampler_name;
     d->worker_job.scheduler_name = d->scheduler_name;
     d->worker_job.distilled_guidance = d->distilled_guidance;
@@ -643,7 +658,8 @@ static void update(void *data, obs_data_t *settings) {
        previous.high_noise_diffusion_model_path!=j.high_noise_diffusion_model_path||
        previous.vae_path!=j.vae_path||previous.taesd_path!=j.taesd_path||
        previous.clip_l_path!=j.clip_l_path||previous.clip_g_path!=j.clip_g_path||
-       previous.t5xxl_path!=j.t5xxl_path||previous.llm_path!=j.llm_path||previous.lora_path!=j.lora_path||
+       previous.t5xxl_path!=j.t5xxl_path||previous.llm_path!=j.llm_path||previous.runtime_lora_stack!=j.runtime_lora_stack||
+       (!j.runtime_lora_stack&&previous.lora_path!=j.lora_path)||
        previous.controlnet!=j.controlnet||previous.guide!=j.guide||previous.depth_model!=j.depth_model)){
         ++d->epoch;d->published=0;d->feedback_frames=0;d->guided_frames=0;d->exposure_frames=0;
     }
@@ -672,7 +688,12 @@ static obs_properties_t *get_properties(void *data) {
     obs_properties_add_path(components, S_CLIP_G_PATH, "CLIP-G (optional)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
     obs_properties_add_path(components, S_T5_PATH, "T5-XXL (optional)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
     obs_properties_add_path(components, S_LLM_PATH, "Text encoder / LLM (optional)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
-    obs_properties_add_path(components, S_LORA_PATH, "LoRA (optional)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
+    obs_properties_add_path(components, S_LORA_PATH, "LoRA 1 (optional)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
+    auto*stack=obs_properties_add_bool(components,"runtime_lora_stack","Live LoRA mixing (SD 1.x)");
+    obs_property_set_long_description(stack,"Enable two weighted adapters without rebuilding the diffusion context. Edits apply on the next generated frame in Endless Mode. Off preserves the original single-adapter behavior.");
+    obs_properties_add_float_slider(components,"lora_weight","LoRA 1 weight",-2.,2.,.05);
+    obs_properties_add_path(components,"lora_path_2","LoRA 2 (optional)",OBS_PATH_FILE,"*.safetensors *.gguf",sight_preferences::directory().c_str());
+    obs_properties_add_float_slider(components,"lora_weight_2","LoRA 2 weight",-2.,2.,.05);
     obs_properties_add_group(props, "split_model_group", "Advanced model components", OBS_GROUP_NORMAL, components);
     auto*device=obs_properties_add_list(props,"device","Inference device",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(device,"CUDA0","CUDA0");
@@ -751,6 +772,9 @@ static obs_properties_t *get_properties(void *data) {
 }
 
 static void get_defaults(obs_data_t* settings) {
+    obs_data_set_default_bool(settings,"runtime_lora_stack",false);
+    obs_data_set_default_double(settings,"lora_weight",1.);
+    obs_data_set_default_double(settings,"lora_weight_2",1.);
     obs_data_set_default_int(settings, S_WIDTH, 512);
     obs_data_set_default_int(settings, S_HEIGHT, 512);
     obs_data_set_default_int(settings, S_STEPS, 20);

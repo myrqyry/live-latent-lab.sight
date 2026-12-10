@@ -98,6 +98,15 @@ if(SIGHT_ENABLE_NATIVE_SD_GENERATOR)
         add_test(NAME sight_native_sd_structured_cuda
             COMMAND sight_native_sd_structured_test "${SIGHT_SD_TEST_MODEL}" "${SIGHT_SD_TEST_TAE}")
         set_tests_properties(sight_native_sd_structured_cuda PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+        set(SIGHT_SD_TEST_LORA1 "" CACHE FILEPATH "Optional local SD1 LoRA for real mixing test")
+        set(SIGHT_SD_TEST_LORA2 "" CACHE FILEPATH "Optional second local SD1 LoRA for real mixing test")
+        if(EXISTS "${SIGHT_SD_TEST_LORA1}" AND EXISTS "${SIGHT_SD_TEST_LORA2}")
+            add_test(NAME sight_native_sd_lora_cuda
+                COMMAND sight_native_sd_structured_test "${SIGHT_SD_TEST_MODEL}" "${SIGHT_SD_TEST_TAE}"
+                    "${SIGHT_SD_TEST_LORA1}" "${SIGHT_SD_TEST_LORA2}")
+            set_tests_properties(sight_native_sd_lora_cuda PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+        endif()
+
     endif()
 
 

@@ -137,7 +137,7 @@ int main(int argc, char** argv) {
     obs_properties_t* props = obs_get_source_properties("lll.sight.generator");
     if (!props) { obs_shutdown(); return 6; }
     for (const char* key : {"model_path", "diffusion_model_path", "high_noise_diffusion_model_path",
-                            "vae_path", "taesd_path", "clip_l_path", "llm_path", "lora_path", "prompt",
+                            "vae_path", "taesd_path", "clip_l_path", "llm_path", "lora_path", "runtime_lora_stack", "lora_weight", "lora_path_2", "lora_weight_2", "prompt",
                             "sampler_name", "scheduler_name", "cache_mode", "distilled_guidance",
                             "feedback_guide","controlnet_path","guide_depth_model","continuous_denoise",
                             "rotation_deg","seed_stride","refresh_interval","stop_generation","motion_schedule","prompt_schedule","preview_ms","frame_limit","exposure_strength","vram_limit_mb"}) {
@@ -156,7 +156,8 @@ int main(int argc, char** argv) {
         obs_data_get_int(settings, "width") == 512 &&
         obs_data_get_int(settings, "height") == 512 &&
         obs_data_get_int(settings, "seed") == -1&&
-        obs_data_get_int(settings,"frame_limit")==0&&obs_data_get_double(settings,"exposure_strength")==0.;
+        obs_data_get_int(settings,"frame_limit")==0&&obs_data_get_double(settings,"exposure_strength")==0.&&
+        !obs_data_get_bool(settings,"runtime_lora_stack")&&obs_data_get_double(settings,"lora_weight")==1.&&obs_data_get_double(settings,"lora_weight_2")==1.;
     bool passed=valid_defaults&&preview(source).available;
     obs_data_set_string(settings,"device","cpu");
     obs_data_set_bool(settings,"endless_mode",true);
@@ -222,12 +223,21 @@ int main(int argc, char** argv) {
             obs_data_set_string(settings,"motion_schedule","0: zoom=1, pan_x=0, denoise=.2\n2: zoom=1.02, pan_x=4, denoise=.4");
             obs_data_set_string(settings,"prompt_schedule","1: illustration of an ocean coast, waves and clouds");
         }
+        const char*lora1=std::getenv("SIGHT_SD_FEEDBACK_LORA1");
+        const char*lora2=std::getenv("SIGHT_SD_FEEDBACK_LORA2");
+        if(lora1&&lora2){
+            obs_data_set_bool(settings,"runtime_lora_stack",true);
+            obs_data_set_string(settings,"lora_path",lora1);
+            obs_data_set_double(settings,"lora_weight",.7);
+            obs_data_set_string(settings,"lora_path_2",lora2);
+            obs_data_set_double(settings,"lora_weight_2",.6);
+        }
         obs_source_update(source,settings);
         passed &= command(source,"sight_generator_start_v1");
         passed &= obs_source_get_width(source)==unsigned(size);
         std::vector<uint8_t> first,latest;
         int64_t seen=0;
-        bool changed=false;
+        bool changed=false,lora_edited=false;
         auto valid_rgb=[size](const std::vector<uint8_t>&pixels){
             if(pixels.size()!=size_t(size)*size*4)return false;
             unsigned low=255,high=0;
@@ -256,6 +266,11 @@ int main(int argc, char** argv) {
                     last_hash=hash;
                     if(first.empty())first=latest;
                     else if(hash!=checksum(first))changed=true;
+                    if(lora1&&lora2&&!lora_edited&&seen>=1){
+                        obs_data_set_double(settings,"lora_weight",.25);
+                        obs_source_update(source,settings);
+                        lora_edited=true;
+                    }
                 }
                 if(smooth&&p.draws>0&&p.phase>.25f&&p.phase<.75f){
                     midpoint=true;mid_hash=hash;mid_frame=current.frames;
@@ -269,6 +284,7 @@ int main(int argc, char** argv) {
         }
         const auto generated=stats(source);
         const bool output_changed=changed&&valid_rgb(first)&&valid_rgb(latest);
+        if(lora1&&lora2)passed &= lora_edited;
         passed &= generated.frames>=target&&generated.feedback>=(refresh?1:target-1)&&output_changed&&(!control||generated.guided>=(refresh?1:2))&&(!refresh||generated.feedback<generated.frames-1);
         if(finite){
             const bool complete=generated.frames==target&&!generated.running&&generated.status=="Sequence complete";

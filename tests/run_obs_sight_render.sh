@@ -13,6 +13,13 @@ trap cleanup EXIT
 status=0
 xvfb-run -a -s '-screen 0 1280x720x24' "$@" > "$log" 2>&1 || status=$?
 cat "$log"
+if [[ -n "${SIGHT_SD_FEEDBACK_LORA1:-}" && -n "${SIGHT_SD_FEEDBACK_LORA2:-}" ]]; then
+    if [[ "$(grep -Fc 'SIGHT_SD_GENERATOR_CONTEXT_READY' "$log")" != 1 ]] ||
+       ! grep -Eq 'SIGHT_SD_RUNTIME_LORA .*count=2 weight1=0.70 weight2=0.60' "$log" ||
+       ! grep -Eq 'SIGHT_SD_RUNTIME_LORA .*count=2 weight1=0.25 weight2=0.60' "$log"; then
+        echo 'FAIL: live LoRA edit did not reach a single retained context' >&2; exit 1
+    fi
+fi
 if grep -Eq 'No vertex shader specified|missing vertex shader|Error compiling shader|effect_setval_inline: invalid param|device_draw [(]GL[)] failed|obs_source_draw: no active effect|Actual ONNX frame inference failed|Actual subject mask inference failed|Actual model inference failed|[[]Sight/Tasks[]] Real tracking failed|[[]Sight/Tasks[]] Tracker load failed|[[]Sight/Depth[]] Inference failed|[[]SegProcessor[]] Infer failed|BroadcastIterator::Append|[[]Enhance[]] Process failed' "$log"; then
     echo 'FAIL: OBS graphics or ONNX reported a real inference/draw error' >&2
     exit 1
