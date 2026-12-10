@@ -162,3 +162,31 @@ remain unqualified.
 Reproduce with the existing local SD1 checkpoint and TAESD configured:
 
     ctest --test-dir build-public -R 'sight_native_sd_(structured_cuda|step_preview_real_obs)' --output-on-failure
+
+
+## Composite edge ControlNet conditioning
+
+In Generator Endless Mode, select **Edge mix (thin / thick)** under
+Feedback conditioning and supply a matching local SD1.x Canny ControlNet.
+The original transformed feedback image is processed with OpenCV Canny;
+a bounded elliptical dilation creates a thicker map. The thick-edge
+contribution slider blends these maps into one RGB conditioning image.
+At mix 0 the thin map is exact; at mix 1 the thick map is exact. A
+zero radius is the thin map at every mix. Weak/strong thresholds and
+radius (0–16 pixels) are configurable, and invalid settings fail closed.
+The worker reuses its CPU buffers. This is one ControlNet model, not
+simultaneous conditioning with multiple models.
+
+The existing Canny, tile and actual Depth Anything V2 ONNX paths remain
+available unchanged. Unsupported guide IDs are still rejected.
+Conditioning applies to transformed recursive feedback, not a
+prompt-only refresh. The default remains off.
+
+For real qualification, set the local SIGHT_SD_TEST_CONTROL_CANNY
+CMake cache path and SIGHT_SD_TEST_CONTROL_DEVICE (cpu or CUDA0).
+The test uses a locally supplied SD1.x checkpoint, TAESD and matching
+Canny ControlNet, verifies real guided frames and the completed export.
+CPU is explicit, not an automatic fallback. CUDA cold admission still
+requires 6000 MiB free VRAM. No checkpoint or adapter is distributed.
+
+    ctest --test-dir build-public -R 'sight_native_sd_(feedback_unit|edge_mix_real_obs)' --output-on-failure

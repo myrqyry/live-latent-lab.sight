@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
     for (const char* key : {"model_path", "diffusion_model_path", "high_noise_diffusion_model_path",
                             "vae_path", "taesd_path", "clip_l_path", "llm_path", "lora_path", "runtime_lora_stack", "lora_weight", "lora_path_2", "lora_weight_2", "prompt",
                             "sampler_name", "scheduler_name", "cache_mode", "distilled_guidance",
-                            "feedback_guide","controlnet_path","guide_depth_model","continuous_denoise",
+                            "feedback_guide","controlnet_path","guide_depth_model","edge_mix","edge_high","edge_low","edge_radius","continuous_denoise",
                             "rotation_deg","seed_stride","refresh_interval","stop_generation","motion_schedule","prompt_schedule","preview_ms","step_preview_interval","frame_limit","exposure_strength","vram_limit_mb"}) {
         if (!obs_properties_get(props, key)) {
             std::fprintf(stderr, "Missing OBS generator property: %s\n", key);
@@ -200,6 +200,10 @@ int main(int argc, char** argv) {
         const bool refresh=std::getenv("SIGHT_SD_FEEDBACK_REFRESH")!=nullptr;
         if(refresh)obs_data_set_int(settings,"refresh_interval",2);
         if(control)obs_data_set_string(settings,"controlnet_path",control);
+        if(guide&&std::string(guide)=="edge_mix"){
+            obs_data_set_double(settings,"edge_mix",.6);
+            obs_data_set_int(settings,"edge_radius",3);
+        }
         const bool flow=std::getenv("SIGHT_SD_FEEDBACK_PREVIEW_FLOW")!=nullptr;
         const bool smooth=flow||std::getenv("SIGHT_SD_FEEDBACK_PREVIEW")!=nullptr;
         if(flow){

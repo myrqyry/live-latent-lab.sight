@@ -13,6 +13,10 @@ trap cleanup EXIT
 status=0
 xvfb-run -a -s '-screen 0 1280x720x24' "$@" > "$log" 2>&1 || status=$?
 cat "$log"
+if [[ "${SIGHT_SD_FEEDBACK_GUIDE:-}" == edge_mix ]] &&
+    ! grep -Eq 'SIGHT_SD_EDGE_MIX .*mix=0.60 radius=3' "$log"; then
+    echo 'FAIL: composite guide did not run' >&2; exit 1
+fi
 if [[ -n "${SIGHT_SD_FEEDBACK_LORA1:-}" && -n "${SIGHT_SD_FEEDBACK_LORA2:-}" ]]; then
     if [[ "$(grep -Fc 'SIGHT_SD_GENERATOR_CONTEXT_READY' "$log")" != 1 ]] ||
        ! grep -Eq 'SIGHT_SD_RUNTIME_LORA .*count=2 weight1=0.70 weight2=0.60' "$log" ||

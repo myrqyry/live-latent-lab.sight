@@ -1,5 +1,9 @@
 # Candidate status
 
+## Composite thin/thick ControlNet guide — 2026-12-10
+
+Ported opt-in edge mixing into the public OpenCV feedback path, retaining existing Canny, tile and model-backed depth guidance. Validated blend endpoints, radius zero, invalid thresholds, nonfinite mix, input alias rejection and workspace reuse. Regression failed to compile before implementation; six focused CTests passed (41.10 s), including actual SD1.x CPU Canny ControlNet in OBS and recursive CUDA generation. CPU was selected explicitly because available GPU VRAM was below the existing 6000 MiB guided cold-admission threshold; no fallback or guard relaxation. This is a single ControlNet, not simultaneous multi-model conditioning. No new model files, dependency or binary imported. CUDA guided execution and the complete 185-test configuration remain unqualified. See [composite guidance](docs/native-diffusion.md#composite-edge-controlnet-conditioning).
+
 ## Intermediate denoising previews — 2026-12-10
 
 Ported opt-in SD1.x decoded sampling previews with scoped process-global callback registration, exclusive generation admission, cooperative cancellation and a separate OBS display mailbox. The regression failed to compile before implementation. Nine focused CTests passed (37.19 s), including real CUDA structured inference, six decoded previews, byte-exact final output, competing-request refusal, callback cancellation and recovery, and a three-frame OBS run with 69 intermediate draws and byte-exact final export. Existing LoRA, recursive and live diffusion regressions passed. Preview is visible in program when enabled; no intermediate image enters feedback or export. No new external assets or runtime binary imported. Full 184-test suite, preview performance and other model families remain unqualified. See [decoded previews](docs/native-diffusion.md#decoded-denoising-previews-sd-1x).
@@ -125,8 +129,6 @@ SDK, runtime binary or third-party dependency was introduced. Existing
 redistribution restrictions remain unchanged.
 
 Outstanding port scope: expanded autoframing (object/matte and preview UI),
-VRAM budget, live LoRA mixing, denoising
-previews, composite ControlNet,
 and avatar parameter mixing. These
 are not qualified public features. The landmark-based autoframing slice
 is qualified above; object/matte contracts are still absent. Native diffusion and its

@@ -1,6 +1,7 @@
 #include "core/native_sd_feedback.hpp"
 #include <iostream>
 #include <algorithm>
+#include <limits>
 int main(){
     using namespace sight::sd;
     Feedback feedback;
@@ -26,8 +27,30 @@ int main(){
         *std::max_element(guide.begin(),guide.end())==255&&*std::min_element(guide.begin(),guide.end())==0;
     bool tile=make_native_guide(rgb,64,64,"tile",guide)&&guide==rgb;
     bool reject=!make_native_guide(rgb,64,64,"depth_anything_v2",guide)&&guide.empty();
+    NativeEdgeGuide composite;
+    EdgeGuideSettings settings;
+    settings.mix=0;
+    std::vector<uint8_t> narrow,wide,mixed;
+    bool blend=composite.make(rgb,64,64,settings,narrow);
+    settings.mix=1;settings.radius=3;
+    blend &= composite.make(rgb,64,64,settings,wide)&&wide!=narrow;
+    settings.mix=.5f;
+    blend &= composite.make(rgb,64,64,settings,mixed)&&mixed.size()==narrow.size();
+    if(blend)for(size_t i=0;i<mixed.size();++i)blend &= mixed[i]==(unsigned(narrow[i])+wide[i]+1)/2;
+    settings.low=300;settings.high=200;
+    blend &= !composite.make(rgb,64,64,settings,mixed)&&mixed.empty();
+    settings={};settings.mix=1;settings.radius=0;
+    blend &= composite.make(rgb,64,64,settings,mixed)&&mixed==narrow;
+    settings.radius=3;
+    blend &= composite.make(rgb,64,64,settings,mixed)&&mixed==wide;
+    blend &= !composite.make(rgb,64,64,settings,rgb);
+    settings.mix=std::numeric_limits<float>::quiet_NaN();
+    blend &= !composite.make(rgb,64,64,settings,mixed)&&mixed.empty();
+    composite.release_workspace();
+    settings={};settings.mix=0;
+    blend &= composite.make(rgb,64,64,settings,mixed)&&mixed==narrow;
     feedback.reset();
     bool reset=feedback.init_rgb(64,64,TransformParams{}).empty();
-    std::cout<<"first="<<first<<" accept="<<committed<<" identity="<<identity<<" motion="<<motion<<" rotation="<<rotated<<" invalid="<<invalid<<" mismatch="<<mismatch<<" seed="<<seed<<" canny="<<edge<<" tile="<<tile<<" reject="<<reject<<" reset="<<reset<<"\n";
-    return first&&committed&&identity&&motion&&rotated&&invalid&&mismatch&&seed&&edge&&tile&&reject&&reset?0:1;
+    std::cout<<"first="<<first<<" accept="<<committed<<" identity="<<identity<<" motion="<<motion<<" rotation="<<rotated<<" invalid="<<invalid<<" mismatch="<<mismatch<<" seed="<<seed<<" canny="<<edge<<" tile="<<tile<<" reject="<<reject<<" composite="<<blend<<" reset="<<reset<<"\n";
+    return first&&committed&&identity&&motion&&rotated&&invalid&&mismatch&&seed&&edge&&tile&&reject&&blend&&reset?0:1;
 }

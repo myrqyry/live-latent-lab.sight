@@ -154,6 +154,7 @@ struct image_gen_data {
          int seed_stride=0,refresh_interval=0,frame_limit=0;
          float exposure_strength=0;
          float control_strength=.65f;
+         sight::sd::EdgeGuideSettings edge_guide;
          bool continuous=false;
          std::string model_path;
          std::string diffusion_model_path;
@@ -266,11 +267,12 @@ static void worker_func(image_gen_data *d) {
 #ifdef SIGHT_HAVE_NATIVE_SD_IMAGE_SOURCE
     std::unique_ptr<lll::OnnxDepthProcessor> depth;
     std::string depth_path;
+    sight::sd::NativeEdgeGuide edge_guide;
 #endif
     auto release=[&]{
         backend.shutdown();d->context_loaded=false;
 #ifdef SIGHT_HAVE_NATIVE_SD_IMAGE_SOURCE
-        depth.reset();depth_path.clear();
+        depth.reset();depth_path.clear();edge_guide.release_workspace();
 #endif
         if(slot.owns_lock())slot.unlock();
     };
@@ -314,8 +316,10 @@ static void worker_func(image_gen_data *d) {
                 throw std::runtime_error("Invalid ControlNet strength");
             if(guided&&(!job.endless_mode||job.controlnet.empty()||
                 !std::filesystem::is_regular_file(job.controlnet)||
-                (job.guide!="canny"&&job.guide!="tile"&&job.guide!="depth")))
+                (job.guide!="canny"&&job.guide!="tile"&&job.guide!="depth"&&job.guide!="edge_mix")))
                 throw std::runtime_error("Feedback guidance needs Endless Mode and a matching local ControlNet");
+            if(job.guide=="edge_mix"&&!job.edge_guide.valid())
+                throw std::runtime_error("Invalid edge mix settings: low threshold must not exceed high threshold");
             if(job.guide=="depth"&&!std::filesystem::is_regular_file(job.depth_model))
                 throw std::runtime_error("Depth guidance requires a local Depth Anything V2 ONNX model");
             Backend::EngineConfig config{};
@@ -401,6 +405,12 @@ static void worker_func(image_gen_data *d) {
                     cv::resize(cv::Mat(dh,dw,CV_8UC1,gray.data()),large,cv::Size(p.width,p.height),0,0,cv::INTER_LINEAR);
                     guide.resize(init.size());
                     for(size_t i=0;i<large.total();++i)for(unsigned c=0;c<3;++c)guide[i*3+c]=large.data[i];
+                }else if(job.guide=="edge_mix"){
+                    if(!edge_guide.make(init,p.width,p.height,job.edge_guide,guide))
+                        throw std::runtime_error("Composite edge preprocessor failed");
+                    if(frame<3||frame%60==0)
+                        blog(LOG_INFO,"[Sight] SIGHT_SD_EDGE_MIX frame=%llu mix=%.2f radius=%d",
+                             (unsigned long long)frame,job.edge_guide.mix,job.edge_guide.radius);
                 }else if(!sight::sd::make_native_guide(init,p.width,p.height,job.guide,guide))
                     throw std::runtime_error("Native feedback preprocessor failed");
 #else
@@ -684,6 +694,10 @@ static void update(void *data, obs_data_t *settings) {
     d->preview_flow=obs_data_get_bool(settings,"preview_flow");
 #endif
     j.control_strength=float(obs_data_get_double(settings,"control_strength"));
+    j.edge_guide.mix=float(obs_data_get_double(settings,"edge_mix"));
+    j.edge_guide.high=float(obs_data_get_double(settings,"edge_high"));
+    j.edge_guide.low=float(obs_data_get_double(settings,"edge_low"));
+    j.edge_guide.radius=int(std::clamp<int64_t>(obs_data_get_int(settings,"edge_radius"),0,16));
     j.continuous=obs_data_get_bool(settings,"continuous_denoise");
     j.seed_stride=int(std::clamp<int64_t>(obs_data_get_int(settings,"seed_stride"),0,1000));
     j.refresh_interval=int(std::clamp<int64_t>(obs_data_get_int(settings,"refresh_interval"),0,10000));
@@ -799,12 +813,19 @@ static obs_properties_t *get_properties(void *data) {
     auto*guide=obs_properties_add_list(grp,"feedback_guide","Feedback conditioning",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(guide,"Off","off");
     obs_property_list_add_string(guide,"Canny edges","canny");
+    obs_property_list_add_string(guide,"Edge mix (thin / thick)","edge_mix");
     obs_property_list_add_string(guide,"Tile / RGB","tile");
     obs_property_list_add_string(guide,"Depth Anything V2","depth");
     obs_properties_add_path(grp,"controlnet_path","Matching ControlNet weights",OBS_PATH_FILE,"*.safetensors *.gguf",sight_preferences::directory().c_str());
     obs_properties_add_path(grp,"guide_depth_model","Depth model (ONNX)",OBS_PATH_FILE,"*.onnx",sight_preferences::directory().c_str());
     obs_properties_add_float_slider(grp,"control_strength","ControlNet strength",0.,1.,.05);
-    obs_properties_add_text(grp,"guide_help","Match Canny, tile or relative depth guidance to the corresponding SD1.x ControlNet model. Guidance uses the transformed feedback image; depth runs on CPU. No guide on a prompt-only refresh.",OBS_TEXT_INFO);
+    auto*edge_settings=obs_properties_create();
+    obs_properties_add_group(grp,"edge_mix_settings","Edge mix settings",OBS_GROUP_NORMAL,edge_settings);
+    obs_properties_add_float_slider(edge_settings,"edge_mix","Thick edge contribution",0.,1.,.05);
+    obs_properties_add_float_slider(edge_settings,"edge_high","Strong edge threshold",1.,1443.,1.);
+    obs_properties_add_float_slider(edge_settings,"edge_low","Weak edge threshold",1.,1443.,1.);
+    obs_properties_add_int_slider(edge_settings,"edge_radius","Thick edge radius (px)",0,16,1);
+    obs_properties_add_text(grp,"guide_help","Match Canny, tile or relative depth guidance to the corresponding SD1.x ControlNet model. Edge mix blends thin and thick maps for one Canny ControlNet, not multiple models. Guidance uses the transformed feedback image; depth runs on CPU. No guide on a prompt-only refresh.",OBS_TEXT_INFO);
 #endif
     obs_properties_add_bool(grp, S_SAVE_EVERY, "Save Every Frame");
     obs_properties_add_path(grp, S_OUTPUT_DIR, "Output Directory", OBS_PATH_DIRECTORY, NULL, NULL);
@@ -835,6 +856,10 @@ static void get_defaults(obs_data_t* settings) {
     obs_data_set_default_int(settings,"vram_limit_mb",0);
     obs_data_set_default_string(settings,"feedback_guide","off");
     obs_data_set_default_double(settings,"control_strength",.65);
+    obs_data_set_default_double(settings,"edge_mix",.5);
+    obs_data_set_default_double(settings,"edge_high",100.);
+    obs_data_set_default_double(settings,"edge_low",50.);
+    obs_data_set_default_int(settings,"edge_radius",2);
     obs_data_set_default_int(settings,"preview_ms",0);
     obs_data_set_default_int(settings,"step_preview_interval",0);
     obs_data_set_default_int(settings,"frame_limit",0);
