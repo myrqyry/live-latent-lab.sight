@@ -362,7 +362,7 @@ static void worker_func(image_gen_data *d) {
                 lll::convert_rgba_to_rgb(resized.data(),init.data(),size_t(p.width)*p.height);
             }
             const bool recursive=job.endless_mode&&frame>0&&!refresh&&!init.empty();
-            if(!init.empty())p.init_image=init.data();
+            if(!init.empty())p.init_view=lll::framework::ImageView{init.data(),init.size(),p.width,p.height,0,lll::framework::PixelFormat::RGB8};
             if(guided&&!init.empty()){
 #ifdef SIGHT_HAVE_NATIVE_SD_IMAGE_SOURCE
                 if(job.guide=="depth"){
@@ -387,12 +387,14 @@ static void worker_func(image_gen_data *d) {
 #else
                 throw std::runtime_error("Feedback preprocessing unavailable in this build");
 #endif
-                p.control_image=guide.data();p.control_strength=animation.control_strength;
+                p.control_view=lll::framework::ImageView{guide.data(),guide.size(),p.width,p.height,0,lll::framework::PixelFormat::RGB8};p.control_strength=animation.control_strength;
             }
             set_status(d,recursive?"Generating feedback frame":"Generating initial image");
-            backend.set_progress_callback([&](int,int,float){if(stale(id))backend.cancel_current_generation();});
-            auto output=backend.generate(p);backend.set_progress_callback({});
+            backend.set_progress_observer([&](const auto&){return !stale(id);});
+            auto generated=backend.generate_result(p);backend.set_progress_observer({});
             if(stale(id))continue;
+            if(!generated.ok())throw std::runtime_error(generated.message);
+            auto output=std::move(generated.value);
             if(output.width!=p.width||output.height!=p.height||
                (output.channels!=3&&output.channels!=4)||output.data.size()!=size_t(p.width)*p.height*output.channels)
                 throw std::runtime_error("Invalid native image output: "+backend.last_error());

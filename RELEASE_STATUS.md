@@ -1,5 +1,27 @@
 # Candidate status
 
+## Structured diffusion inference and cancellation — 2026-12-10
+
+Ported the original typed image views and additive engine result/status,
+capability and cooperative progress observer APIs. Migrated public
+Generator and Live Diffusion to length-checked RGB inputs and structured
+generation results. Existing legacy signatures and public model-backed
+depth guide remain intact. Cancelled output is discarded; exceptions
+from progress observers do not cross the C callback boundary.
+
+RED: adapter tests failed to compile before implementation. GREEN:
+real local SD1.x CUDA inference with the existing pinned API-compatible
+library produced byte-identical output for padded BGRA versus packed RGB,
+rejected malformed/ambiguous views, reported cancellation and throwing
+observer failures, and reproduced the baseline after recovery. The full
+configured optional build succeeded and eight focused CTests passed
+(11.43 s), including release safety, real live motion/temporal diffusion
+and recursive generator export. The complete configured suite was not
+rerun. No upstream code, model, binary or private transition code added;
+the local pinned source checkout and pre-existing shared library were
+reused for qualification, not rebuilt or redistributed. See
+[structured engine calls](docs/native-diffusion.md#structured-engine-calls-and-cancellation).
+
 ## Same-context GPU frame handoff — 2026-12-10
 
 Ported the project-owned Synapse GPU frame visitor to the public
@@ -93,7 +115,7 @@ redistribution restrictions remain unchanged.
 Outstanding port scope: expanded autoframing (object/matte and preview UI),
 VRAM budget, live LoRA mixing, denoising
 previews, composite ControlNet,
-avatar parameter mixing, and structured inference/cancellation. These
+and avatar parameter mixing. These
 are not qualified public features. The landmark-based autoframing slice
 is qualified above; object/matte contracts are still absent. Native diffusion and its
 controls need a separately configured and tested runtime.

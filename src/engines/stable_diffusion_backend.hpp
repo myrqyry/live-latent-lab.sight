@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -20,12 +21,13 @@ namespace lll::engines {
 // textures; callers must run expensive work away from OBS's render thread.
 class StableDiffusionBackend final : public framework::VisionEngine {
 public:
+    using EngineError=framework::EngineError;
     ~StableDiffusionBackend() override { shutdown(); }
 
     bool initialize(const EngineConfig& config) override {
         shutdown();
         if (config.model_path.empty() && config.diffusion_model_path.empty())
-            return fail("A model or diffusion component path is required");
+            return fail("A model or diffusion component path is required",EngineError::INVALID_CONFIG);
         Options options(sd_ctx_opt_create(), &sd_opt_free);
         if (!options) return fail("Unable to allocate context options");
         if (!config.model_path.empty() && !set(options.get(), "model_path", config.model_path)) return false;
@@ -61,9 +63,8 @@ public:
             return fail("Requested ControlNet is not active");
         }
         lora_path_ = config.lora_path;
-        if (progress_callback_)
-            sd_set_generation_progress_callback(ctx_, &progress_trampoline, this);
-        last_error_.clear();
+        if (progress_callback_||progress_observer_) register_progress();
+        last_error_.clear();last_code_=EngineError::NONE;
         return true;
     }
 
@@ -81,7 +82,11 @@ public:
 
     ImageData generate(const GenerationParams& params) override {
         ImageData output{};
-        if (!ctx_ || !validate(params)) return output;
+        cancelled_=false;callback_failed_=false;
+        if (!validate(params)) return output;
+        if (!ctx_) {fail("Diffusion engine is not initialized",EngineError::INVALID_CONFIG);return output;}
+        const bool has_init=params.init_image||params.init_view.has_value();
+        const bool has_control=params.control_image||params.control_view.has_value();
         Options options(sd_img_gen_opt_create(), &sd_opt_free);
         if (!options) { fail("Unable to allocate image options"); return output; }
         if (!set(options.get(), "prompt", params.prompt) ||
@@ -91,8 +96,9 @@ public:
             !set(options.get(), "seed", params.seed) ||
             !set(options.get(), "sample.steps", params.steps) ||
             !set(options.get(), "sample.guidance.txt_cfg", params.cfg_scale)) return output;
-        if (params.init_image && !set_image(options.get(), "init_image", params.init_image, params.width, params.height)) return output;
-        if (params.init_image) {
+        std::vector<uint8_t> packed_init,packed_control;
+        if (has_init && !set_image_input(options.get(),"init_image",params.init_image,params.init_view,params.width,params.height,packed_init)) return output;
+        if (has_init) {
             // CompVis maps noise level n to sigma=n/(1-n). Bound the
             // explicit noise level below 1 and near its trained range.
             const float strength=params.continuous_denoise?std::min(params.strength,.93f):params.strength;
@@ -100,8 +106,8 @@ public:
             if(params.continuous_denoise &&
                 !set(options.get(),"sample.args",std::string("strength_as_noise_level=true,force_first_sigma=true"))) return output;
         }
-        if (params.control_image) {
-            if (!set_image(options.get(), "control_image", params.control_image, params.width, params.height) ||
+        if (has_control) {
+            if (!set_image_input(options.get(),"control_image",params.control_image,params.control_view,params.width,params.height,packed_control) ||
                 !set(options.get(), "control_strength", params.control_strength)) return output;
         }
         if (!set_sampler(options.get(), params.sample_method, sampler_names(), "sample.method", params.sample_method_name) ||
@@ -116,7 +122,15 @@ public:
         }
 
         sd_result_t* raw = nullptr;
-        if (sd_generate_image(ctx_, options.get(), &raw) != SD_STATUS_OK || !raw) {
+        generation_started_=std::chrono::steady_clock::now();
+        const auto status=sd_generate_image(ctx_, options.get(), &raw);
+        if(cancelled_||callback_failed_){
+            if(raw)sd_result_free(raw);
+            if(callback_failed_)fail("Progress callback failed",EngineError::INTERNAL_ERROR);
+            else fail("Generation cancelled",EngineError::CANCELLED);
+            return output;
+        }
+        if (status != SD_STATUS_OK || !raw) {
             fail(upstream_error("Image generation failed"));
             if (raw) sd_result_free(raw);
             return output;
@@ -145,18 +159,18 @@ public:
         output.channels = static_cast<uint32_t>(channels);
         output.data.resize(length);
         std::memcpy(output.data.data(), sd_tensor_data(tensor), length);
-        last_error_.clear();
+        last_error_.clear();last_code_=EngineError::NONE;
         return output;
     }
 
     // The current upstream C API does not expose standalone VAE encode/decode.
     // Explicitly unavailable; do not construct a pretend latent or image.
     LatentData encode_latent(const ImageData&) override {
-        fail("Standalone VAE encoding is unavailable in the current stable-diffusion.cpp C API");
+        fail("Standalone VAE encoding is unavailable in the current stable-diffusion.cpp C API",EngineError::UNSUPPORTED);
         return {};
     }
     ImageData decode_latent(const LatentData&) override {
-        fail("Standalone VAE decoding is unavailable in the current stable-diffusion.cpp C API");
+        fail("Standalone VAE decoding is unavailable in the current stable-diffusion.cpp C API",EngineError::UNSUPPORTED);
         return {};
     }
     std::string backend_name() const override { return "stable-diffusion.cpp"; }
@@ -164,18 +178,33 @@ public:
     const std::string& last_error() const { return last_error_; }
     // Use only from the serialized owner/progress callback. The caller must
     // never race context teardown with this operation.
-    void cancel_current_generation() { if(ctx_)sd_cancel_generation(ctx_,SD_CANCEL_ALL); }
+    void cancel_current_generation() { if(ctx_){cancelled_=true;sd_cancel_generation(ctx_,SD_CANCEL_ALL);} }
     std::string model_version() const { return ctx_?sd_get_model_version_name(ctx_):"Unknown"; }
 
+    framework::EngineStatus failure_status() const override {return {last_code_,last_error_};}
+    framework::EngineCapabilities capabilities() const override {
+        framework::EngineCapabilities c;
+        c.supports_cancellation=true;
+        c.max_controlnets=ctx_&&sd_ctx_has_control_net(ctx_)?1u:0u;
+        return c;
+    }
     void set_progress_callback(ProgressCallback callback) override {
-        progress_callback_ = std::move(callback);
-        if (ctx_)
-            sd_set_generation_progress_callback(ctx_,
-                progress_callback_ ? &progress_trampoline : nullptr,
-                progress_callback_ ? this : nullptr);
+        progress_observer_={};
+        progress_callback_=std::move(callback);
+        if(ctx_)register_progress();
+    }
+    bool set_progress_observer(ProgressObserver observer) override {
+        progress_callback_={};
+        progress_observer_=std::move(observer);
+        if(ctx_)register_progress();
+        return true;
     }
 
 private:
+    void register_progress(){
+        const bool active=bool(progress_callback_)||bool(progress_observer_);
+        sd_set_generation_progress_callback(ctx_,active?&progress_trampoline:nullptr,active?this:nullptr);
+    }
     using Options = std::unique_ptr<sd_opt_t, decltype(&sd_opt_free)>;
     static constexpr std::array<const char*, 12> sampler_names() {
         return {"euler", "euler_a", "heun", "dpm2", "dpm++2s_a", "dpm++2m",
@@ -199,10 +228,36 @@ private:
             !checked_size(p.width, p.height, 3, length) || p.steps < 1 ||
             !std::isfinite(p.cfg_scale) || !std::isfinite(p.strength) ||
             !std::isfinite(p.control_strength) || !std::isfinite(p.distilled_guidance) ||
-            (p.init_image && (p.strength < 0 || p.strength > 1))) {
-            return fail("Invalid image generation parameters");
+            ((p.init_image||p.init_view) && (p.strength < 0 || p.strength > 1))) {
+            return fail("Invalid image generation parameters",EngineError::INVALID_PARAMS);
         }
+        const auto valid_view=[&](const auto& view,const uint8_t* legacy){
+            return !view || (!legacy && view->valid() && view->width==p.width && view->height==p.height);
+        };
+        if(!valid_view(p.init_view,p.init_image)||!valid_view(p.control_view,p.control_image))
+            return fail("Invalid or ambiguous input image view",EngineError::INVALID_PARAMS);
         return true;
+    }
+    bool set_image_input(sd_opt_t* opt,const char* key,const uint8_t* legacy,
+                         const std::optional<framework::ImageView>& view,uint32_t w,uint32_t h,
+                         std::vector<uint8_t>& packed) {
+        if(!view)return set_image(opt,key,legacy,w,h);
+        using framework::PixelFormat;
+        if(view->format==PixelFormat::RGB8&&view->stride()==view->row_bytes())
+            return set_image(opt,key,view->data,w,h);
+        size_t bytes=0;
+        if(!checked_size(w,h,3,bytes))return fail("Invalid source image");
+        packed.resize(bytes);
+        for(uint32_t y=0;y<h;++y)for(uint32_t x=0;x<w;++x){
+            const auto* src=view->pixel(x,y);
+            auto* dst=packed.data()+(size_t(y)*w+x)*3;
+            if(view->format==PixelFormat::GRAY8)dst[0]=dst[1]=dst[2]=src[0];
+            else {
+                const bool bgr=view->format==PixelFormat::BGR8||view->format==PixelFormat::BGRA8;
+                dst[0]=src[bgr?2:0];dst[1]=src[1];dst[2]=src[bgr?0:2];
+            }
+        }
+        return set_image(opt,key,packed.data(),w,h);
     }
     bool set_image(sd_opt_t* opt, const char* key, const uint8_t* rgb, uint32_t w, uint32_t h) {
         size_t bytes = 0;
@@ -235,20 +290,35 @@ private:
         const char* diagnostic = sd_get_last_error();
         return diagnostic && *diagnostic ? fallback + ": " + diagnostic : fallback;
     }
-    bool fail(std::string message) { last_error_ = std::move(message); return false; }
+    bool fail(std::string message,EngineError code=EngineError::INTERNAL_ERROR) { last_code_=code;last_error_ = std::move(message); return false; }
     static void progress_trampoline(const sd_generation_progress_t* event, void* data) {
         auto* self = static_cast<StableDiffusionBackend*>(data);
-        if (!self || !event || !self->progress_callback_) return;
+        if (!self || !event || self->cancelled_ || self->callback_failed_) return;
         const auto clamp = [](int64_t n) -> int {
             return static_cast<int>(std::clamp<int64_t>(n, 0, std::numeric_limits<int>::max()));
         };
-        // The context-local API reports work units, not elapsed seconds.
-        self->progress_callback_(clamp(event->completed), clamp(event->total), 0.0f);
+        // The context-local API reports work units, not guaranteed denoising steps.
+        const float elapsed=std::chrono::duration<float>(std::chrono::steady_clock::now()-self->generation_started_).count();
+        try {
+            if(self->progress_observer_) {
+                if(!self->progress_observer_({clamp(event->completed),clamp(event->total),elapsed,{}}))
+                    self->cancel_current_generation();
+            } else if(self->progress_callback_) {
+                self->progress_callback_(clamp(event->completed),clamp(event->total),0.f);
+            }
+        } catch(...) {
+            self->callback_failed_=true;
+            self->cancel_current_generation();
+        }
     }
     sd_ctx_t* ctx_ = nullptr;
     std::string lora_path_;
     std::string last_error_;
     ProgressCallback progress_callback_;
+    ProgressObserver progress_observer_;
+    EngineError last_code_=EngineError::NONE;
+    bool cancelled_=false,callback_failed_=false;
+    std::chrono::steady_clock::time_point generation_started_{};
 };
 
 } // namespace lll::engines

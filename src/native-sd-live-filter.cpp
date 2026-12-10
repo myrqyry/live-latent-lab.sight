@@ -149,13 +149,13 @@ void worker_loop(Filter*f){
             p.width=geometry.width;p.height=geometry.height;p.steps=s.steps;
             p.strength=s.denoise;p.continuous_denoise=s.continuous_denoise;p.cfg_scale=s.cfg;p.seed=s.seed;
             p.prompt=s.prompt;p.negative_prompt=s.negative;
-            p.sample_method_name="lcm";p.scheduler_name="lcm";p.init_image=aligned.data();
-            backend.set_progress_callback([&](int,int,float){
-                if(stale(f,job.generation))backend.cancel_current_generation();
-            });
-            auto output=backend.generate(p);
-            backend.set_progress_callback({});
+            p.sample_method_name="lcm";p.scheduler_name="lcm";p.init_view=lll::framework::ImageView{aligned.data(),aligned.size(),p.width,p.height,0,lll::framework::PixelFormat::RGB8};
+            backend.set_progress_observer([&](const auto&){return !stale(f,job.generation);});
+            auto generated=backend.generate_result(p);
+            backend.set_progress_observer({});
             if(stale(f,job.generation)){f->busy=false;continue;}
+            if(!generated.ok())throw std::runtime_error(generated.message);
+            auto output=std::move(generated.value);
             if(output.width!=geometry.width||output.height!=geometry.height||output.channels!=3)
                 throw std::runtime_error("Invalid native image output: "+backend.last_error());
             auto cropped=geometry.crop_rgb(output.data);

@@ -4,10 +4,42 @@
 #include <cstdint>
 #include <memory>
 #include <functional>
+#include <optional>
+#include <utility>
+#include "image_view.hpp"
 
 namespace lll {
 namespace framework {
 
+// Synchronous, serialized worker API. Callbacks borrow previews only for
+// their invocation. Capability defaults never claim unqualified support.
+enum class EngineError {
+    NONE, INVALID_CONFIG, INVALID_PARAMS, MISSING_FILE, OUT_OF_VRAM,
+    DEVICE_ERROR, CANCELLED, UNSUPPORTED, INTERNAL_ERROR
+};
+struct EngineStatus {
+    EngineError error=EngineError::NONE;
+    std::string message;
+    bool ok() const noexcept {return error==EngineError::NONE;}
+};
+template<class T> struct EngineResult {
+    T value{};
+    EngineError error=EngineError::NONE;
+    std::string message;
+    bool ok() const noexcept {return error==EngineError::NONE;}
+};
+struct EngineCapabilities {
+    uint32_t max_width=0,max_height=0,resolution_multiple=0; // unknown
+    uint32_t max_controlnets=0;
+    bool supports_taesd_preview=false,supports_cancellation=false;
+    bool supports_transitions=false,supports_multi_lora=false;
+    std::vector<std::string> samplers,schedulers;
+};
+struct ProgressInfo {
+    int step=0,total_steps=0;
+    float elapsed_sec=0;
+    std::optional<ImageView> preview;
+};
 // Abstract base class for vision inference engines
 class VisionEngine {
 public:
@@ -15,16 +47,24 @@ public:
     
     struct ImageData {
         std::vector<uint8_t> data;  // RGB or RGBA, managed by vector
-        uint32_t width;
-        uint32_t height;
-        uint32_t channels;  // 3=RGB, 4=RGBA
+        uint32_t width=0;
+        uint32_t height=0;
+        uint32_t channels=0;  // 3=RGB, 4=RGBA
+        ImageView view() const noexcept {
+            if(channels!=3&&channels!=4&&channels!=1)return {};
+            return {data.data(),data.size(),width,height,0,channels==4?PixelFormat::RGBA8:channels==1?PixelFormat::GRAY8:PixelFormat::RGB8};
+        }
+        MutableImageView mutable_view() noexcept {
+            const auto v=view();
+            return {v.data?data.data():nullptr,v.size_bytes,v.width,v.height,v.stride_bytes,v.format};
+        }
     };
     
     struct LatentData {
         std::vector<float> data;
-        uint32_t width;
-        uint32_t height;
-        uint32_t channels;
+        uint32_t width=0;
+        uint32_t height=0;
+        uint32_t channels=0;
     };
     
     struct GenerationParams {
@@ -41,6 +81,8 @@ public:
         const uint8_t* init_image = nullptr; // Raw buffer pointer
         const uint8_t* control_image = nullptr; // Raw buffer pointer
         float control_strength = 0.8f;
+        // Preferred length-checked inputs; backing storage outlives generate.
+        std::optional<ImageView> init_view,control_view;
         
         // Backend specific (defaults to -1/default)
         int sample_method = -1; // Legacy OBS scene ID; -1 uses model defaults
@@ -104,7 +146,39 @@ public:
     
     // Optional progress callback
     using ProgressCallback = std::function<void(int step, int total_steps, float time_sec)>;
-    virtual void set_progress_callback(ProgressCallback callback) {}
+    virtual void set_progress_callback(ProgressCallback) {}
+
+    // Additive migration: existing callers keep their virtual signatures.
+    // New callers can distinguish unsupported/invalid/cancelled operations.
+    virtual EngineCapabilities capabilities() const {return {};}
+    virtual EngineStatus failure_status() const {
+        return {EngineError::INTERNAL_ERROR,"Backend operation failed"};
+    }
+    EngineStatus initialize_result(const EngineConfig& config) {
+        return initialize(config)?EngineStatus{}:failed_status();
+    }
+    EngineResult<ImageData> generate_result(const GenerationParams& params) {
+        return result_of(generate(params));
+    }
+    EngineResult<LatentData> encode_latent_result(const ImageData& image) {
+        return result_of(encode_latent(image));
+    }
+    EngineResult<ImageData> decode_latent_result(const LatentData& latent) {
+        return result_of(decode_latent(latent));
+    }
+    using ProgressObserver=std::function<bool(const ProgressInfo&)>;
+    virtual bool set_progress_observer(ProgressObserver) {return false;}
+private:
+    EngineStatus failed_status() const {
+        auto status=failure_status();
+        if(status.ok())status={EngineError::INTERNAL_ERROR,"Backend operation failed"};
+        return status;
+    }
+    template<class T> EngineResult<T> result_of(T value) const {
+        if(!value.data.empty())return {std::move(value),EngineError::NONE,{}};
+        auto status=failed_status();
+        return {T{},status.error,std::move(status.message)};
+    }
 };
 
 } // namespace framework

@@ -8,6 +8,26 @@ using LatentData = lll::framework::VisionEngine::LatentData;
 
 int main() {
     Backend backend;
+    using lll::framework::EngineError;
+    lll::framework::VisionEngine& engine=backend;
+    const auto initial=engine.initialize_result({});
+    assert(!initial.ok() && initial.error==EngineError::INVALID_CONFIG && !initial.message.empty());
+    Backend::GenerationParams invalid{};
+    invalid.width=0;
+    const auto rejected=engine.generate_result(invalid);
+    assert(!rejected.ok()&&rejected.error==EngineError::INVALID_PARAMS);
+    invalid.width=64;
+    const auto not_ready=engine.generate_result(invalid);
+    assert(not_ready.error==EngineError::INVALID_CONFIG);
+    const uint8_t pixel[3]={};
+    invalid.init_view=lll::framework::ImageView{pixel,sizeof(pixel),64,64,0,lll::framework::PixelFormat::RGB8};
+    assert(engine.generate_result(invalid).error==EngineError::INVALID_PARAMS);
+    const auto capabilities=engine.capabilities();
+    assert(capabilities.supports_cancellation&&!capabilities.supports_taesd_preview&&
+           !capabilities.supports_multi_lora&&capabilities.max_controlnets==0);
+    const auto latent=engine.encode_latent_result({});
+    assert(!latent.ok()&&latent.error==EngineError::UNSUPPORTED);
+
 
     ImageData invalid_image{};
     invalid_image.width = 64;

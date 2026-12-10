@@ -89,6 +89,17 @@ if(SIGHT_ENABLE_NATIVE_SD_GENERATOR)
     target_compile_options(sight_native_sd_adapter_test PRIVATE -UNDEBUG)
     target_link_libraries(sight_native_sd_adapter_test PRIVATE stable-diffusion pthread)
     add_test(NAME sight_native_sd_adapter COMMAND sight_native_sd_adapter_test)
+    add_executable(sight_native_sd_structured_test tests/sight_native_sd_structured.cpp)
+    target_include_directories(sight_native_sd_structured_test PRIVATE src "${SIGHT_NATIVE_SD_ROOT}/include")
+    target_link_libraries(sight_native_sd_structured_test PRIVATE stable-diffusion pthread)
+    set(SIGHT_SD_TEST_MODEL "" CACHE FILEPATH "Optional local SD1.x LCM checkpoint for real CUDA acceptance")
+    set(SIGHT_SD_TEST_TAE "" CACHE FILEPATH "Optional matching local TAESD for real CUDA acceptance")
+    if(SD_CUDA AND EXISTS "${SIGHT_SD_TEST_MODEL}" AND EXISTS "${SIGHT_SD_TEST_TAE}")
+        add_test(NAME sight_native_sd_structured_cuda
+            COMMAND sight_native_sd_structured_test "${SIGHT_SD_TEST_MODEL}" "${SIGHT_SD_TEST_TAE}")
+        set_tests_properties(sight_native_sd_structured_cuda PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+    endif()
+
 
     add_executable(sight_native_sd_options_test tests/test_sd_modern_options.cpp)
     target_include_directories(sight_native_sd_options_test PRIVATE "${SIGHT_NATIVE_SD_ROOT}/include")

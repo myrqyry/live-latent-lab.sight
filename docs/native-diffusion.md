@@ -64,6 +64,41 @@ receipt](qualification/native-sd-sm75-20261126.json) for the earlier
 full-development engine measurements and limitations. The optional local
 stage passed without bundling model files or the MediaPipe test runtime.
 
+## Structured engine calls and cancellation
+
+Native Generator and Live Diffusion now pass length-checked borrowed
+RGB views rather than unchecked pointers. The worker owns each buffer
+through the synchronous call. The adapter accepts RGB8, RGBA8, BGR8,
+BGRA8 and GRAY8, including padded rows; it validates size, pitch,
+dimensions and the mutually exclusive typed/legacy inputs before
+creating an upstream tensor. The legacy API remains available for
+compatibility.
+
+The additive `initialize_result`, `generate_result` and latent result
+methods return a typed status and diagnostic. Capabilities do not claim
+unsupported latent transitions, multi-LoRA or step previews. Generic
+upstream failures remain INTERNAL_ERROR unless a more specific category
+is established. The progress observer runs in the serialized generation
+path; returning false requests cooperative cancellation through the
+context-local API. Exceptions from callbacks are contained, reported as
+failures and never cross the C callback boundary. Cancelled generations
+discard all returned image data; callers still check settings generation
+before publication. This is not an asynchronous context teardown or a
+guarantee of immediate interruption between progress events.
+
+Real local CUDA qualification with SD1.x: padded BGRA produced the
+same bytes as packed RGB; invalid/truncated views and simultaneous
+legacy/typed inputs were rejected; an observer requested cancellation,
+a throwing observer produced a structured failure, and subsequent
+generation reproduced the baseline. Run the new opt-in test alongside
+the existing model-free adapter test:
+
+    ctest --test-dir build-diffusion -R 'sight_native_sd_(structured_cuda|adapter)$' --output-on-failure
+
+The public model-backed depth guide and ordinary generator feedback
+path are preserved. This port does not import the private ControlNet
+processor rewrite or tensor-transition runtime.
+
 The SD.cpp, ggml, utf8proc and oniguruma notices are installed with the
 optional engine. The source pin is publicly reachable upstream. External
 checkpoint terms, the runtime/dependency distribution review and original
