@@ -33,7 +33,7 @@ uint64_t TrackingSignalBus::new_publisher_id()
 
 bool TrackingSignalBus::publish(const std::string& channel, uint64_t publisher,
                                 TrackingKind kind, const TrackingData& data,
-                                uint32_t width, uint32_t height)
+                                uint32_t width, uint32_t height, SourceIdentity source)
 {
     if (channel.empty() || channel.size() > MaxChannelLength || publisher == 0 ||
         width == 0 || height == 0 ||
@@ -45,6 +45,7 @@ bool TrackingSignalBus::publish(const std::string& channel, uint64_t publisher,
     snapshot->source_width = width;
     snapshot->source_height = height;
     snapshot->publisher = publisher;
+    snapshot->source = source;
     std::shared_ptr<const TrackingSignal> retired;
     Bus& state = bus();
     std::lock_guard lock(state.mutex);
@@ -63,7 +64,7 @@ bool TrackingSignalBus::publish(const std::string& channel, uint64_t publisher,
 bool TrackingSignalBus::publish_group(
     const std::array<std::string,3>& channels,
     uint64_t publisher, const std::array<TrackingData,3>& data,
-    uint32_t width, uint32_t height)
+    uint32_t width, uint32_t height, SourceIdentity source)
 {
     if (publisher == 0 || width == 0 || height == 0 ||
         channels[0] == channels[1] || channels[0] == channels[2] ||
@@ -86,6 +87,7 @@ bool TrackingSignalBus::publish_group(
         snapshot->source_width=width;
         snapshot->source_height=height;
         snapshot->publisher=publisher;
+        snapshot->source=source;
         snapshots[i]=std::move(snapshot);
     }
     Bus& state=bus();
@@ -148,6 +150,29 @@ TrackingRead TrackingSignalBus::read_if_changed(const std::string& channel,
     if(known_sequence && snapshot->sequence==known_sequence) return TrackingRead::Unchanged;
     out=*snapshot;
     return TrackingRead::Changed;
+}
+
+FramingRead TrackingSignalBus::try_read_framing(const std::string& channel,
+        std::chrono::milliseconds max_age, FramingSignal& out,
+        std::optional<SourceIdentity> expected) {
+    out={};
+    if(channel.empty()||max_age.count()<=0)return FramingRead::Missing;
+    auto& state=bus();
+    std::unique_lock lock(state.mutex,std::try_to_lock);
+    if(!lock)return FramingRead::Busy;
+    auto it=state.channels.find(channel);
+    if(it==state.channels.end())return FramingRead::Missing;
+    const auto snapshot=it->second;
+    lock.unlock();
+    const auto& s=*snapshot;
+    if(expected){
+        if(*expected==SourceIdentity{}||s.source==SourceIdentity{})return FramingRead::UnknownSource;
+        if(s.source!=*expected)return FramingRead::WrongSource;
+    }
+    if(Clock::now()-s.updated>max_age)return FramingRead::Expired;
+    if(s.kind==TrackingKind::Hand)return FramingRead::Unsupported;
+    out={subject_bounds(s.data.landmarks),s.source_width,s.source_height,s.publisher};
+    return FramingRead::Ready;
 }
 
 void TrackingSignalBus::withdraw(const std::string& channel, uint64_t publisher)

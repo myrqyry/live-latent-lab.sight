@@ -801,6 +801,15 @@ int main(int argc, char **argv)
         obs_data_set_string(settings,"signal_channel",
             std::getenv("SIGHT_SMOKE_SIGNAL_CHANNEL") ?
                 std::getenv("SIGHT_SMOKE_SIGNAL_CHANNEL") : "face");
+    if(signal_receiver&&std::getenv("SIGHT_SMOKE_AUTO_FRAME")){
+        obs_data_set_bool(settings,"auto_frame",true);
+        obs_data_set_double(settings,"frame_margin",.5);
+        obs_data_set_double(settings,"frame_max_zoom",2.5);
+        obs_data_set_double(settings,"frame_pan_seconds",0);
+        obs_data_set_double(settings,"frame_zoom_seconds",0);
+        obs_data_set_double(settings,"frame_dead_zone",0);
+        obs_data_set_double(settings,"frame_hold_seconds",0);
+    }
     if (const char *detail = std::getenv("SIGHT_SMOKE_SKETCH_SIZE"))
         obs_data_set_int(settings, "detail_size", std::atoi(detail));
     if(std::getenv("SIGHT_SMOKE_CUDA_TEXTURE"))obs_data_set_bool(settings,"cuda_texture",true);
@@ -1023,6 +1032,50 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
+    }
+    if(signal_receiver&&std::getenv("SIGHT_SMOKE_AUTO_FRAME")){
+        auto* props=configured;
+        auto* cfg=obs_source_get_settings(filter);
+        auto* preset=obs_properties_get(props,"frame_preset");
+        auto* advanced=obs_properties_get(props,"frame_advanced");
+        auto* area=obs_properties_get(props,"frame_area_scale");
+        auto* area_x=obs_properties_get(props,"frame_area_x");
+        auto* area_y=obs_properties_get(props,"frame_area_y");
+        auto* dead=obs_properties_get(props,"frame_dead_zone");
+        if(!preset||!advanced||!area||!area_x||!area_y||!dead){
+            std::cerr<<"FAIL: camera setup controls absent\n";return 1;
+        }
+        obs_data_t* trial=obs_data_create();
+        obs_data_apply(trial,cfg);
+        // obs_data_apply copies user values, not registered defaults.
+        obs_data_set_double(trial,"frame_area_scale",1);
+        obs_data_set_bool(trial,"frame_advanced",false);
+        obs_properties_apply_settings(props,trial);
+        bool valid=!obs_property_visible(dead)&&!obs_property_enabled(area_x)&&!obs_property_enabled(area_y);
+        std::cout<<"frame_controls_initial visible="<<obs_property_visible(dead)
+            <<" area_x="<<obs_property_enabled(area_x)<<" area_y="<<obs_property_enabled(area_y)<<std::endl;
+        obs_data_set_bool(trial,"frame_advanced",true);
+        obs_property_modified(advanced,trial);
+        valid &= obs_property_visible(dead);
+        std::cout<<"frame_controls_advanced visible="<<obs_property_visible(dead)<<std::endl;
+        obs_data_set_double(trial,"frame_area_scale",.8);
+        obs_property_modified(area,trial);
+        valid &= obs_property_enabled(area_x)&&obs_property_enabled(area_y);
+        std::cout<<"frame_controls_area enabled="<<obs_property_enabled(area_x)<<","<<obs_property_enabled(area_y)<<std::endl;
+        obs_data_set_double(trial,"frame_area_x",.7);
+        obs_data_set_double(trial,"frame_subject_y",-.2);
+        obs_data_set_int(trial,"frame_preset",1);
+        obs_property_modified(preset,trial);
+        valid &= std::abs(obs_data_get_double(trial,"frame_margin")-.25)<.001&&
+            std::abs(obs_data_get_double(trial,"frame_max_zoom")-4)<.001&&
+            std::abs(obs_data_get_double(trial,"frame_area_scale")-.8)<.001&&
+            std::abs(obs_data_get_double(trial,"frame_area_x")-.7)<.001&&
+            std::abs(obs_data_get_double(trial,"frame_subject_y")+.2)<.001&&
+            obs_data_get_int(trial,"frame_preset")==0;
+        obs_properties_apply_settings(props,cfg);
+        obs_data_release(trial);obs_data_release(cfg);
+        std::cout<<"SIGHT_AUTO_FRAME_CONTROLS PASS="<<valid<<std::endl;
+        if(!valid)return 1;
     }
     if (std::strcmp(selected_filter, "lll.sight.neural_enhance_filter") == 0) {
         auto *detail_property = obs_properties_get(configured, "detail_size");
@@ -3098,6 +3151,108 @@ int main(int argc, char **argv)
                   << " hands=" << snapshot.hands_count
                   << " available=" << available
                   << " PASS=" << pass << "\n";
+        if(pass&&std::getenv("SIGHT_SMOKE_AUTO_FRAME")){
+            // Independent pixel oracle, not just a nonzero diff (which could
+            // accidentally be the existing landmark-overlay mode).
+            float left=1,top=1,right=0,bottom=0;
+            for(unsigned i=0;i<snapshot.point_count;++i){
+                const auto& p=snapshot.points[i];
+                if(p.confidence<.5f||p.confidence>1||p.x<0||p.x>1||p.y<0||p.y>1||
+                    !std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.confidence))continue;
+                left=std::min(left,p.x);right=std::max(right,p.x);
+                top=std::min(top,p.y);bottom=std::max(bottom,p.y);
+            }
+            const double span=std::clamp(2.*std::max(right-left,bottom-top),.4,1.);
+            const double x=std::clamp(double((left+right)*.5f),span/2,1-span/2)-span/2;
+            const double y=std::clamp(double((top+bottom)*.5f),span/2,1-span/2)-span/2;
+            bool rendered=render_image(source,current)&&current.size()==baseline.size();
+            double crop_error=0,dry_error=0;
+            for(unsigned j=0;j<H&&rendered;++j)for(unsigned i=0;i<W;++i){
+                double u=std::clamp((x+(i+.5)/W*span)*W-.5,0.,double(W-1));
+                double v=std::clamp((y+(j+.5)/H*span)*H-.5,0.,double(H-1));
+                unsigned a=unsigned(u),b=unsigned(v),a1=std::min(a+1,W-1),b1=std::min(b+1,H-1);
+                auto at=[&](unsigned px,unsigned py,unsigned k){return double(baseline[(size_t(py)*W+px)*4+k]);};
+                for(unsigned k=0;k<3;++k){
+                    double expected=(at(a,b,k)*(1-(u-a))+at(a1,b,k)*(u-a))*(1-(v-b))+
+                                    (at(a,b1,k)*(1-(u-a))+at(a1,b1,k)*(u-a))*(v-b);
+                    const size_t ix=(size_t(j)*W+i)*4+k;
+                    crop_error+=std::abs(expected-current[ix]);
+                    dry_error+=std::abs(double(baseline[ix])-current[ix]);
+                }
+            }
+            crop_error/=double(W)*H*3;dry_error/=double(W)*H*3;
+            bool zoom=rendered&&span<.95&&crop_error<6&&dry_error>crop_error*3+2;
+            std::cout<<"SIGHT_AUTO_FRAME_PIXELS crop="<<span<<" error="<<crop_error<<" dry="<<dry_error<<" PASS="<<zoom<<std::endl;
+            if(!zoom)return 1;
+            auto status_of=[](obs_source_t* receiver){
+                calldata_t c{};const char* status=nullptr;
+                const bool called=proc_handler_call(obs_source_get_proc_handler(receiver),"sight_autoframe_status_v1",&c);
+                const std::string result=called&&calldata_get_string(&c,"status",&status)&&status?status:"";
+                calldata_free(&c);return result;
+            };
+            const bool tracking=status_of(filter)=="tracking";
+            // A different OBS source with exactly the same input file and
+            // resolution must not consume this camera's coordinates.
+            auto* image_cfg=obs_data_create();
+            obs_data_set_string(image_cfg,"file",std::getenv("SIGHT_SMOKE_IMAGE_FILE"));
+            auto* foreign=obs_source_create_private("image_source","Foreign camera",image_cfg);
+            obs_data_release(image_cfg);
+            if(!foreign)return 1;
+            std::vector<uint8_t> foreign_baseline,foreign_frame;
+            bool rejected=render_image(foreign,foreign_baseline)&&foreign_baseline.size()==baseline.size();
+            auto* foreign_cfg=obs_source_get_settings(filter);
+            auto* foreign_receiver=obs_source_create_private("lll.sight.tracking_receiver_filter","Foreign receiver",foreign_cfg);
+            obs_data_release(foreign_cfg);
+            if(!foreign_receiver){obs_source_release(foreign);return 1;}
+            obs_source_filter_add(foreign,foreign_receiver);
+            rejected=rejected&&render_image(foreign,foreign_frame)&&foreign_frame==foreign_baseline&&
+                status_of(foreign_receiver)=="wrong_source";
+            auto* props=obs_source_properties(foreign_receiver);
+            auto* refresh=obs_properties_get(props,"frame_status_refresh");
+            auto* status_prop=obs_properties_get(props,"frame_status");
+            const bool status_ui=refresh&&status_prop&&obs_property_button_clicked(refresh,foreign_receiver)&&
+                std::string(obs_property_description(status_prop)).find("Wrong camera")!=std::string::npos;
+            obs_properties_destroy(props);
+            obs_source_filter_remove(foreign,foreign_receiver);obs_source_release(foreign_receiver);obs_source_release(foreign);
+            std::cout<<"SIGHT_AUTO_FRAME_IDENTITY tracking="<<tracking<<" foreign_dry="<<rejected<<" status_ui="<<status_ui<<std::endl;
+            if(!tracking||!rejected||!status_ui)return 1;
+            obs_source_set_enabled(producer,false);
+            bool dry=false;
+            for(int i=0;i<70&&!dry;++i){
+                if(!render_image(source,current))return 1;
+                dry=current==baseline;
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            }
+            std::cout<<"SIGHT_AUTO_FRAME_LOSS exact_dry="<<dry<<std::endl;
+            if(!dry)return 1;
+            // With no producer, an explicitly restricted idle area should
+            // still be rendered. Compare it to a separate CPU crop oracle.
+            auto* restricted=obs_source_get_settings(filter);
+            obs_data_set_double(restricted,"frame_area_scale",.75);
+            obs_data_set_double(restricted,"frame_area_x",1);
+            obs_data_set_double(restricted,"frame_area_y",-1);
+            obs_source_update(filter,restricted);obs_data_release(restricted);
+            double region_error=255;
+            for(int i=0;i<20&&region_error>2;++i){
+                if(!render_image(source,current))return 1;
+                region_error=0;
+                for(unsigned j=0;j<H;++j)for(unsigned i=0;i<W;++i){
+                    const double u=std::clamp((.25+(i+.5)/W*.75)*W-.5,0.,double(W-1));
+                    const double v=std::clamp(((j+.5)/H*.75)*H-.5,0.,double(H-1));
+                    unsigned a=unsigned(u),b=unsigned(v),a1=std::min(a+1,W-1),b1=std::min(b+1,H-1);
+                    for(unsigned k=0;k<3;++k){
+                        auto at=[&](unsigned px,unsigned py){return double(baseline[(size_t(py)*W+px)*4+k]);};
+                        const double expected=(at(a,b)*(1-(u-a))+at(a1,b)*(u-a))*(1-(v-b))+
+                            (at(a,b1)*(1-(u-a))+at(a1,b1)*(u-a))*(v-b);
+                        region_error+=std::abs(expected-current[(size_t(j)*W+i)*4+k]);
+                    }
+                }
+                region_error/=double(W)*H*3;
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            }
+            std::cout<<"SIGHT_AUTO_FRAME_AREA error="<<region_error<<" PASS="<<(region_error<2)<<std::endl;
+            if(region_error>=2)return 1;
+        }
         if (!pass) {
             std::cerr << "FAIL: real Sight producer not exposed by snapshot procedure\n";
             obs_source_filter_remove(source,filter);

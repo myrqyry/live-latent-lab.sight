@@ -260,6 +260,7 @@ struct TrackingFilter {
     // can validate that they are reading the correct camera framing.
     uint32_t frame_w=0,frame_h=0;
     uint32_t native_w=0,native_h=0;
+    sight::SourceIdentity frame_source{};
     std::vector<uint8_t> frame;
     // Render-owned scratch; the pending slot and worker exchange ownership.
     // The exact dedup cache is the fourth and final reusable buffer.
@@ -365,6 +366,7 @@ void worker_main(TrackingFilter *f) {
     Mode loaded_mode=Mode::None;
     uint64_t dedup_epoch=0, dedup_generation=0;
     uint32_t dedup_native_w=0,dedup_native_h=0;
+    sight::SourceIdentity dedup_source{};
     unsigned repeated_frame_skips = 0;
     int64_t next_timestamp=0;
     double infer_ms=0;
@@ -377,6 +379,7 @@ void worker_main(TrackingFilter *f) {
     std::vector<uint8_t> frame;
     for(;;) {
         uint32_t w=0,h=0,native_w=0,native_h=0;
+        sight::SourceIdentity frame_source{};
         uint64_t generation=0;
         std::string model,lib,detector_path,retry_marker;
         int detector_backend=0;
@@ -403,7 +406,7 @@ void worker_main(TrackingFilter *f) {
             } else {
                 frame.swap(f->frame);
                 w=f->frame_w;h=f->frame_h;
-                native_w=f->native_w;native_h=f->native_h;
+                native_w=f->native_w;native_h=f->native_h;frame_source=f->frame_source;
                 captured=f->frame_captured;
                 f->pending=false;
             }
@@ -563,12 +566,16 @@ void worker_main(TrackingFilter *f) {
         const auto quality_strength=f->smoothing.load()/100.f;
         const auto policy_epoch=f->dedup_epoch.load();
         if(dedup_epoch!=policy_epoch || dedup_generation!=generation ||
-           dedup_native_w!=native_w || dedup_native_h!=native_h) {
+           dedup_native_w!=native_w || dedup_native_h!=native_h || dedup_source!=frame_source) {
             frame_dedup.reset();
             dedup_epoch=policy_epoch;
             dedup_generation=generation;
             dedup_native_w=native_w;
             dedup_native_h=native_h;
+            if(dedup_source!=frame_source){
+                previous_points.clear();previous_hands={};face_quality.reset();holistic_stabilizer.reset();
+                dedup_source=frame_source;
+            }
         }
         const bool perceptual=f->perceptual_dedup.load();
         if(frame_dedup.set_perceptual(perceptual))
@@ -607,7 +614,7 @@ void worker_main(TrackingFilter *f) {
             } else {
                 frame_dedup.accept_recycle(frame,w,h,before);
                 const bool published=sight::TrackingSignalBus::publish(
-                    f->channel,f->publisher,kind,result,native_w,native_h);
+                    f->channel,f->publisher,kind,result,native_w,native_h,frame_source);
                 if(!published&&!f->warned_channel_collision) {
                     f->warned_channel_collision=true;
                     blog(LOG_WARNING,"[Sight/RTMW] Channel is already owned or invalid: %s",f->channel.c_str());
@@ -708,7 +715,7 @@ void worker_main(TrackingFilter *f) {
                 std::move(result.hand)
             };
             const bool published=sight::TrackingSignalBus::publish_group(
-                f->holistic_channels,f->publisher,payload,native_w,native_h);
+                f->holistic_channels,f->publisher,payload,native_w,native_h,frame_source);
             if(!published && !f->warned_channel_collision) {
                 blog(LOG_WARNING,"[Sight/Holistic] Could not publish all three channels (invalid, duplicate, or another writer owns a channel)");
                 f->warned_channel_collision=true;
@@ -830,7 +837,7 @@ void worker_main(TrackingFilter *f) {
             }
             const bool published=sight::TrackingSignalBus::publish(
                 f->channel,f->publisher,kind,landmarks,
-                native_w,native_h);
+                native_w,native_h,frame_source);
             if(!published && !f->warned_channel_collision) {
                 blog(LOG_WARNING,
                     "[Sight/Tasks] Cannot publish channel '%s' (another writer or invalid channel)",
@@ -1470,9 +1477,12 @@ const char* name_unified(void*){return "lll.sight Tracking";}
 void render(void *data,gs_effect_t*) {
     auto *f=static_cast<TrackingFilter*>(data);
     auto *target=obs_filter_get_target(f->context);
-    if(!target||!obs_filter_get_parent(f->context)){
+    auto* parent=obs_filter_get_parent(f->context);
+    if(!target||!parent){
         obs_source_skip_video_filter(f->context);return;
     }
+    const char* uuid=obs_source_get_uuid(parent);
+    const auto source_id=sight::source_identity(uuid?uuid:"");
     const auto width=obs_source_get_base_width(target);
     const auto height=obs_source_get_base_height(target);
     if(!width||!height){obs_source_skip_video_filter(f->context);return;}
@@ -1586,7 +1596,7 @@ void render(void *data,gs_effect_t*) {
                         f->frame_captured=std::chrono::steady_clock::now();
                         f->frame.swap(f->capture_scratch);
                         f->frame_w=pw;f->frame_h=ph;
-                        f->native_w=width;f->native_h=height;
+                        f->native_w=width;f->native_h=height;f->frame_source=source_id;
                         f->pending=true;submitted=true;
                         ++f->capture_count;
                         if(full_texture){

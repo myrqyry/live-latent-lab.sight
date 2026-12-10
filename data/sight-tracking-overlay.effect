@@ -26,3 +26,13 @@ float4 PSMain(VSOutput v_in) : TARGET {
 technique Draw {
     pass { vertex_shader = VSMain(v_in); pixel_shader = PSMain(v_in); }
 }
+
+
+// Same source aspect; crop is normalized origin + extent.
+uniform float4 camera_crop;
+float4 PSFrame(VSOutput v_in) : TARGET {
+    return original_frame.Sample(linear_clamp, camera_crop.xy + v_in.uv * camera_crop.zw);
+}
+technique AutoFrame {
+    pass { vertex_shader = VSMain(v_in); pixel_shader = PSFrame(v_in); }
+}

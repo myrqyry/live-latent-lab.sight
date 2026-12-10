@@ -1,5 +1,22 @@
 # Candidate status
 
+## Landmark-based intelligent autoframing — 2026-12-10
+
+Ported the source-verified face/body/WholeBody camera framing slice:
+bounded critically damped motion, presets, subject positioning, allowed
+area, loss hold and status. Frame source identity follows capture through
+the public synchronous staging path; immutable bus observations remain
+compatible. Existing overlay defaults and sequence reuse are retained.
+New unit and real OBS tests failed before the port and passed afterward.
+The full configured build succeeded; seven focused CTests passed,
+including release safety. Real face inference (478 landmarks) matched
+an independent crop oracle with mean RGB error 0.287053 (dry 55.6097);
+foreign camera stayed dry, loss restored exact dry, restricted-area
+oracle error 0.302323. No new dependency or external asset imported.
+See [autoframing](docs/autoframing.md). Object/matte framing, subject
+selection preview and native output aspect modes remain unported.
+A complete post-autoframe CTest rerun has not yet been performed.
+
 ## Immutable tracking snapshots and combined qualification — 2026-12-10
 
 Tracking consumers can retain immutable observations across replacement and
@@ -14,12 +31,12 @@ Only original source, tests and documentation were ported; no new model,
 SDK, runtime binary or third-party dependency was introduced. Existing
 redistribution restrictions remain unchanged.
 
-Outstanding port scope: intelligent autoframing, render-pressure governor,
+Outstanding port scope: expanded autoframing (object/matte and preview UI), render-pressure governor,
 adaptive proxy resolution, VRAM budget, live LoRA mixing, denoising
 previews, composite ControlNet, neural grading dock, GPU frame handoff,
 avatar parameter mixing, and structured inference/cancellation. These
-are not qualified public features. Autoframing needs the public tracking
-source-identity and object/matte contracts; GPU frame handoff needs
+are not qualified public features. The landmark-based autoframing slice
+is qualified below; object/matte contracts are still absent. GPU frame handoff needs
 adaptation to the public capture architecture. Native diffusion and its
 controls need a separately configured and tested runtime.
 

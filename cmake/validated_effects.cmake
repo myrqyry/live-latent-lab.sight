@@ -487,6 +487,10 @@ add_executable(sight_tracking_overlay_test tests/tracking_overlay_test.cpp
 target_include_directories(sight_tracking_overlay_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
 add_test(NAME sight_tracking_overlay_unit COMMAND sight_tracking_overlay_test)
+add_executable(sight_auto_frame_test tests/auto_frame_test.cpp)
+target_include_directories(sight_auto_frame_test PRIVATE src)
+add_test(NAME sight_auto_frame_unit COMMAND sight_auto_frame_test)
+
 add_executable(sight_tracking_signal_bus_test
     tests/tracking_signal_bus_test.cpp src/core/tracking_signal_bus.cpp)
 target_include_directories(sight_tracking_signal_bus_test PRIVATE
@@ -1557,6 +1561,14 @@ if(SIGHT_MEDIAPIPE_123_LIB AND SIGHT_IMAGE_SOURCE_MODULE AND
                 set_tests_properties(sight_tasks_123_obs_perceptual_face PROPERTIES
                     TIMEOUT 90
                     ENVIRONMENT "${static_environment};SIGHT_SMOKE_PERCEPTUAL_TRACKING=1")
+                add_test(NAME sight_autoframe_real_obs
+                    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                        "$<TARGET_FILE:sight_obs_effect_render_smoke>"
+                        "$<TARGET_FILE:live-latent-lab-sight>"
+                        "${static_model}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                string(REPLACE ";SIGHT_SMOKE_STATIC_TRACKING=1" "" frame_environment "${static_environment}")
+                set_tests_properties(sight_autoframe_real_obs PROPERTIES
+                    TIMEOUT 90 ENVIRONMENT "${frame_environment};SIGHT_SMOKE_AUTO_FRAME=1")
             endif()
         endif()
     endforeach()

@@ -56,10 +56,17 @@ if [[ -n "${SIGHT_SMOKE_ROUTER_GATE:-}" ]] &&
     echo 'FAIL: threshold gate identity marker absent' >&2
     exit 1
 fi
-if [[ "${SIGHT_SMOKE_EFFECT:-}" == "lll.sight.tracking_receiver_filter" ]] &&
-    ! grep -Fq 'First shared tracking signal' "$log"; then
-    echo "FAIL: no cross-instance tracking signal consumed" >&2
-    exit 1
+if [[ "${SIGHT_SMOKE_EFFECT:-}" == "lll.sight.tracking_receiver_filter" ]]; then
+    if [[ -n "${SIGHT_SMOKE_AUTO_FRAME:-}" ]]; then
+        grep -Eq 'SIGHT_AUTO_FRAME_PIXELS .*PASS=1' "$log"
+        grep -Fq 'SIGHT_AUTO_FRAME_LOSS exact_dry=1' "$log"
+        grep -Fq 'SIGHT_AUTO_FRAME_CONTROLS PASS=1' "$log"
+        grep -Fq 'SIGHT_AUTO_FRAME_IDENTITY tracking=1 foreign_dry=1 status_ui=1' "$log"
+        grep -Eq 'SIGHT_AUTO_FRAME_AREA .*PASS=1' "$log"
+    elif ! grep -Fq 'First shared tracking signal' "$log"; then
+        echo "FAIL: no cross-instance tracking signal consumed" >&2
+        exit 1
+    fi
 fi
 if { [[ -n "${SIGHT_SMOKE_HOLISTIC_OVERLAY:-}" ]] ||
        [[ -n "${SIGHT_SMOKE_HOLISTIC_LIVE_TOGGLE:-}" ]]; } &&

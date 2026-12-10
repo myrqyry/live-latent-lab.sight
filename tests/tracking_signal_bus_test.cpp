@@ -136,6 +136,26 @@ int main() {
       result.data.hands[0].gesture != "Victory" ||
       result.data.hands[0].pinch != .7f)
     return 15;
+  // Source identity belongs to the captured observation, not its channel name.
+  const auto cam = sight::source_identity("12345678-1234-1234-1234-123456789abc");
+  const auto other = sight::source_identity("abcdef01-1234-1234-1234-123456789abc");
+  sight::FramingSignal framing;
+  using sight::FramingRead;
+  if(sight::TrackingSignalBus::try_read_framing("camera/hand",300ms,framing,cam)!=FramingRead::UnknownSource)
+    return 44;
+  if(!sight::TrackingSignalBus::publish("camera/face",a,sight::TrackingKind::Face,face,640,360,cam))
+    return 45;
+  if(sight::TrackingSignalBus::try_read_framing("camera/face",300ms,framing,other)!=FramingRead::WrongSource)
+    return 46;
+  if(sight::TrackingSignalBus::try_read_framing("camera/face",300ms,framing,cam)!=FramingRead::Ready ||
+     framing.width!=640 || framing.height!=360 || framing.publisher!=a)
+    return 47;
+  if(!sight::TrackingSignalBus::publish("camera/hand",b,sight::TrackingKind::Hand,hands,512,512,cam) ||
+     sight::TrackingSignalBus::try_read_framing("camera/hand",300ms,framing,cam)!=FramingRead::Unsupported)
+    return 48;
+  sight::TrackingSignalBus::withdraw("camera/face",a);
+  if(sight::TrackingSignalBus::try_read_framing("camera/face",300ms,framing,cam)!=FramingRead::Missing)
+    return 49;
   std::cout << "PASS: timestamped face/body signal bus has independent copies, "
                "expiry,"
                " explicit no-subject, and single-owner channels\n";

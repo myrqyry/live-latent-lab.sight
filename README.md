@@ -59,6 +59,14 @@ The Tracking Signal Receiver checks freshness and reuses its existing
 overlay for unchanged publication sequences without copying the landmark
 payload on every render. See [signal bus verification](tests/README-signals.md).
 
+Enable **Auto-frame instead of overlay** in the receiver to follow face,
+body or WholeBody landmarks from an upstream Tracking filter on the same
+camera. Disable the producer overlay. Presets, subject composition,
+motion smoothing, dead zone and loss hold are configurable; the
+source aspect is preserved. Unknown or foreign source identities are
+rejected. See [autoframing qualification](docs/autoframing.md).
+
+
 
 The expanded Linux build registers the eleven entries above. Preprocessors, Spatial Motion
 and Text Obfuscation require optional system libraries; WholeBody needs
