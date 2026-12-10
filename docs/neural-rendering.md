@@ -57,6 +57,45 @@ one request. Missing/invalid local configuration and expired corrections
 pass through rather than synthesizing a result. The filter is experimental;
 1080p/4K sustained performance and arbitrary webcam quality are not proven.
 
+### Render-budget protection
+
+The optional manual maximum inference cadence is unrestricted by default
+(5, 10, 15, 20, 30 and 60 Hz are available). **Protect OBS render budget**
+is independently opt-in. Sustained average render timing at 90% of the
+frame budget or recent missed rendering/encoding frames for three seconds
+sets a 10 Hz ceiling, never overriding a stricter manual limit. Ten
+seconds of samples at or below 80% with no recent misses restore the
+manual ceiling. Unknown timing is not pressure evidence; historical
+misses, counter resets and idle counters are not treated as new misses.
+Measurements occur in the worker path; long inference gaps may delay
+adaptation. This is not a GPU-utilization or encoder-reservation metric.
+
+**Allow lower neural resolution under pressure** is separately opt-in
+and requires the governor. Live and motion-compensated modes step down
+one supported proxy tier while pressure persists and return to the
+selected tier after recovery. Frame-locked mode never downshifts.
+Source resolution does not change. The existing worker reloads on tier
+changes; a compatible previous correction retains its own dimensions
+until normal expiry, then ordinary video passes through if needed.
+This is not a seamless resident-worker shape switch.
+
+On 2026-12-10 the public build passed the deterministic policy unit
+test, registration, and three isolated OBS tests with the real local
+Small31 CUDA worker and injected timing/counter inputs: cadence pressure,
+recent missed frames (including historical counter rejection), and
+640→320→640 proxy recovery with frame-locked resolution preserved.
+The full configured build and nine additional focused regression tests
+passed, including real neural rendering, custom draw, combined depth,
+release safety and landmark autoframing. This is not a measurement of
+actual overloaded OBS performance or qualification of every proxy size.
+
+Reproduce with an explicitly enabled neural build and trusted local
+`SIGHT_NR_TEST_CONFIG`:
+
+    ctest --test-dir build-public -R 'sight_render_pressure_unit|sight_neural_rendering_(pressure|counter_pressure|adaptive_resolution|registration)' --output-on-failure -j1
+
+The pressure injection library is test-only and not installed.
+
 For real local qualification set `SIGHT_NR_TEST_CONFIG` to a trusted local
 configuration and optionally `SIGHT_DEPTH_MODEL` to a compatible local
 depth model, then run `ctest --test-dir build-verified -R 'sight_neural_' -V`.

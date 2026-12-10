@@ -4,6 +4,8 @@
 #include <graphics/vec2.h>
 #include <util/bmem.h>
 #include "core/neural_render_process.hpp"
+#include "common/interop/render_pressure_v1.hpp"
+#include "core/render-pressure-cadence.hpp"
 #include "core/neural_render_residual.hpp"
 #include "core/neural_render_depth.hpp"
 #include "core/native_sd_temporal.hpp"
@@ -30,6 +32,7 @@ struct Request {
     Clock::time_point completed;
     std::vector<uint8_t> rgb,alpha;
     float history_weight=0.f;
+    std::optional<sight::FrameCounters> render_counters,encode_counters;
 };
 // Large frames may take seconds. Age the completed correction, not the
 // capture, so a slow successful inference is actually visible. The capture
@@ -54,7 +57,13 @@ struct Filter {
     std::string config,packaged_worker;
     std::atomic<bool> stop{false},busy{false};
     std::atomic<uint64_t> generation{1};
-    std::atomic<int> edge{320},sync{1};
+    std::atomic<int> edge{320},sync{1},inference_hz{0},pressure_hz{0};
+    std::atomic<bool> autopilot{false},adaptive_resolution{false};
+    std::atomic<uint32_t> target_edge{0};
+    uint64_t pressure_revision=0;
+    // Graphics-thread owned admission timestamp; only advance on accepted work.
+    Clock::time_point last_capture{};
+    uint64_t last_capture_generation=0;
     // These settings are captured together under input_mutex.
     int structure=100,clarity=0,shadows=0,residual=0;
     int temporal=0;
@@ -93,10 +102,13 @@ struct Filter {
     Request displayed;
     uint32_t stage_w=0,stage_h=0;
 };
-bool same(const Request&a,const Request&b){
-    return a.generation==b.generation&&a.w==b.w&&a.h==b.h&&
+bool compatible(const Request&a,const Request&b){
+    return a.generation==b.generation&&
         a.source_w==b.source_w&&a.source_h==b.source_h&&a.precision==b.precision&&a.sync==b.sync&&
         a.structure==b.structure&&a.clarity==b.clarity&&a.shadows==b.shadows&&a.residual==b.residual&&a.temporal==b.temporal;
+}
+bool same(const Request&a,const Request&b){
+    return compatible(a,b)&&a.w==b.w&&a.h==b.h;
 }
 std::vector<std::string> arguments(const std::string &config,const std::string &packaged_worker,const Request&r){
     if(config.empty())return {};
@@ -141,14 +153,42 @@ void worker(Filter*f){
     sight::sd::TemporalHistory history(640);
     Request active,failed;
     bool first=true;
+    sight::NeuralPressureGovernor governor;
+    sight::FrameMissPressure render_misses,encode_misses;
+    auto next_pressure=Clock::time_point{};
+    uint64_t observed_pressure_revision=0;
     uint64_t first_residual_generation=0;
     while(!f->stop){
         Request r;
+        uint64_t pressure_revision;
+        bool autopilot;
         {
             std::unique_lock lock(f->input_mutex);
             f->wake.wait(lock,[&]{return f->stop||f->queued;});
             if(f->stop)break;
             r=std::move(f->input);f->queued=false;
+            pressure_revision=f->pressure_revision;autopilot=f->autopilot.load();
+        }
+        if(observed_pressure_revision!=pressure_revision){
+            governor.reset();render_misses.reset();encode_misses.reset();next_pressure={};observed_pressure_revision=pressure_revision;
+        }
+        if(autopilot&&Clock::now()>=next_pressure){
+            const auto now=Clock::now();next_pressure=now+std::chrono::milliseconds(500);
+            const auto timing=synapse::read_render_pressure();
+            auto counter_pressure=[&](auto& tracker,const auto& counters)->std::optional<double>{
+                if(!counters){tracker.reset();return std::nullopt;}
+                return tracker.observe(*counters,now);
+            };
+            auto pressure=sight::merge_pressure(timing?std::optional<double>(timing->budget_percent()):std::nullopt,
+                counter_pressure(render_misses,r.render_counters));
+            pressure=sight::merge_pressure(pressure,counter_pressure(encode_misses,r.encode_counters));
+            const int cap=governor.observe(pressure,now);
+            bool changed=false;
+            {
+                std::lock_guard lock(f->input_mutex);
+                if(f->pressure_revision==pressure_revision)changed=f->pressure_hz.exchange(cap)!=cap;
+            }
+            if(changed)blog(LOG_INFO,"[Sight/NR] Render pressure cap: %d Hz (0 = unrestricted)",cap);
         }
         auto cancelled=[&]{return f->stop||f->generation.load()!=r.generation;};
         if(cancelled()||same(r,failed)){f->busy=false;continue;}
@@ -226,6 +266,9 @@ void worker(Filter*f){
 }
 void defaults(obs_data_t*s){
     obs_data_set_default_int(s,"resolution",320);
+    obs_data_set_default_int(s,"inference_hz",0);
+    obs_data_set_default_bool(s,"autopilot",false);
+    obs_data_set_default_bool(s,"adaptive_resolution",false);
     obs_data_set_default_string(s,"precision","w8a8");
     obs_data_set_default_double(s,"strength",1.);
     obs_data_set_default_double(s,"relighting",1.);
@@ -264,6 +307,13 @@ void update(void*data,obs_data_t*s){
         if(f->edge!=next||f->precision!=p||f->sync!=sync||f->structure!=structure||
            f->clarity!=clarity||f->shadows!=shadows||f->residual!=residual||f->temporal!=temporal||((f->strength<=0)!=(strength<=0)))
             {++f->generation;f->drawn_size=0;}
+        const bool autopilot=obs_data_get_bool(s,"autopilot");
+        f->adaptive_resolution=obs_data_get_bool(s,"adaptive_resolution");
+        if(f->autopilot.load()!=autopilot){
+            ++f->pressure_revision;f->pressure_hz=0;f->autopilot=autopilot;
+        }
+        const auto hz=obs_data_get_int(s,"inference_hz");
+        f->inference_hz=(hz==5||hz==10||hz==15||hz==20||hz==30||hz==60)?int(hz):0;
         f->edge=next;f->sync=sync;f->structure=structure;f->clarity=clarity;f->shadows=shadows;
         f->precision=p;f->residual=residual;f->temporal=temporal;
         f->strength=float(std::clamp(strength,0.,5.));
@@ -308,6 +358,13 @@ void depth_stats(void*data,calldata_t*args){
 void* create(obs_data_t*s,obs_source_t*source){
     auto*f=new Filter;
     f->source=source;
+    proc_handler_add(obs_source_get_proc_handler(source),
+        "void sight_neural_rendering_pressure_v1(out int cap_hz, out int effective_hz)",
+        [](void*data,calldata_t*d){auto*f=static_cast<Filter*>(data);const int cap=f->autopilot?f->pressure_hz.load():0;
+            calldata_set_int(d,"cap_hz",cap);calldata_set_int(d,"effective_hz",sight::combine_inference_limits(f->inference_hz.load(),cap));},f);
+    proc_handler_add(obs_source_get_proc_handler(source),
+        "void sight_neural_rendering_resolution_v1(out int target_edge)",
+        [](void*data,calldata_t*d){calldata_set_int(d,"target_edge",static_cast<Filter*>(data)->target_edge.load());},f);
     proc_handler_add(obs_source_get_proc_handler(source),
         "void sight_neural_rendering_stats_v1(out int width, out int height)",
         render_stats,f);
@@ -376,6 +433,16 @@ obs_properties_t*properties(void*){
     obs_property_list_add_int(r,"960 (High detail)",960);
     obs_property_list_add_int(r,"1280 (Heavy)",1280);
     obs_property_list_add_int(r,"Full source resolution (slow)",0);
+    auto* cadence=obs_properties_add_list(p,"inference_hz","Maximum inference cadence",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(cadence,"Unrestricted",0);
+    for(int hz:{5,10,15,20,30,60}){
+        auto label=std::to_string(hz)+" Hz";obs_property_list_add_int(cadence,label.c_str(),hz);
+    }
+    obs_property_set_long_description(cadence,"Limits new inference captures, not live rendering.");
+    auto* pilot=obs_properties_add_bool(p,"autopilot","Protect OBS render budget");
+    obs_property_set_long_description(pilot,"Caps neural captures at 10 Hz under sustained render pressure or missed frames; recovers after sustained relief.");
+    auto* adaptive=obs_properties_add_bool(p,"adaptive_resolution","Allow lower neural resolution under pressure");
+    obs_property_set_long_description(adaptive,"Requires render budget protection. Live and motion modes only; reloads worker at tier changes. Previous correction may expire.");
     auto*q=obs_properties_add_list(p,"precision","Precision",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(q,"Selective INT8","w8a8");
     obs_property_list_add_string(q,"FP32","fp32");
@@ -545,7 +612,9 @@ void render(void*data,gs_effect_t*){
         key.generation=f->generation;key.precision=f->precision;key.sync=f->sync;
         key.structure=f->structure;key.clarity=f->clarity;key.shadows=f->shadows;key.residual=f->residual;key.temporal=f->temporal;
         key.source_w=w;key.source_h=h;
-        const uint32_t limit=edge?std::min(edge,std::max(w,h)):std::max(w,h);
+        const uint32_t limit=sight::adaptive_neural_edge(edge,std::max(w,h),
+            key.sync!=2&&f->adaptive_resolution.load()&&f->autopilot.load()&&f->pressure_hz.load()!=0,std::min(w,h));
+        f->target_edge=limit;
         key.w=uint32_t(uint64_t(w)*limit/std::max(w,h));
         key.h=uint32_t(uint64_t(h)*limit/std::max(w,h));
     }
@@ -564,8 +633,12 @@ void render(void*data,gs_effect_t*){
         if(f->motion_stage){gs_stagesurface_destroy(f->motion_stage);f->motion_stage=nullptr;}
         f->motion_at={};f->next_motion={};
     }
+    const auto now=Clock::now();
+    const int hz=sight::combine_inference_limits(f->inference_hz.load(),f->autopilot?f->pressure_hz.load():0);
+    const bool cadence_due=hz==0||f->last_capture_generation!=key.generation||
+        now-f->last_capture>=std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(1.0/hz));
     bool available=false;
-    const bool capture_due=f->busy.compare_exchange_strong(available,true);
+    const bool capture_due=cadence_due&&f->busy.compare_exchange_strong(available,true);
     {
         Result result;
         {
@@ -623,6 +696,12 @@ void render(void*data,gs_effect_t*){
                                 }
                             std::unique_lock lock(f->input_mutex,std::try_to_lock);
                             if(lock.owns_lock()&&f->generation==key.generation&&!f->stop){
+                                if(f->autopilot){
+                                    r.render_counters=sight::FrameCounters{obs_get_total_frames(),obs_get_lagged_frames()};
+                                    if(auto* video=obs_get_video())r.encode_counters=sight::FrameCounters{
+                                        video_output_get_total_frames(video),video_output_get_skipped_frames(video)};
+                                }
+                                f->last_capture=now;f->last_capture_generation=key.generation;
                                 f->pending_sequence=r.sequence;
                                 f->submitted_sequence=r.sequence;f->submitted_mode=r.sync;
                                 f->input=std::move(r);f->queued=true;queued=true;f->wake.notify_one();
@@ -635,8 +714,9 @@ void render(void*data,gs_effect_t*){
         }
         if(!queued)f->busy=false;
     }
-    if(!f->texture||!same(key,f->displayed)||f->generation!=key.generation||
+    if(!f->texture||!compatible(key,f->displayed)||(key.sync==2&&!same(key,f->displayed))||f->generation!=key.generation||
        Clock::now()-f->displayed.completed>output_age_limit(f->displayed)){passthrough();return;}
+    key.w=f->displayed.w;key.h=f->displayed.h;
     auto*correction=gs_effect_get_param_by_name(f->effect,"correction");
     auto*strength=gs_effect_get_param_by_name(f->effect,"strength");
     if(!correction||!strength){passthrough();return;}

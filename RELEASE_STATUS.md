@@ -1,5 +1,25 @@
 # Candidate status
 
+## Neural render pressure and adaptive proxy resolution — 2026-12-10
+
+Ported the optional manual inference ceiling, sustained render-pressure
+governor and one-tier adaptive resolution to the public capture path.
+Both automatic controls default off. The existing single-job admission,
+worker reload and correction expiry are retained; frame-locked mode
+does not downshift. Compatible live correction dimensions are preserved
+through transitions. No new runtime dependency or external asset imported.
+
+The policy test initially failed to compile against the unported API.
+After implementation, all five focused CTests passed, including three
+real CUDA Small31 OBS tests with deterministic pressure inputs (92.67 s).
+The full configured build succeeded; nine further regression CTests
+passed (49.15 s), including real neural rendering, custom draw, combined
+depth, shader/unit checks, release safety and autoframing. The complete
+162-test configuration was not rerun. No claim of actual overload
+throughput, cross-platform verification or resident worker resizing.
+See [neural render-budget protection](docs/neural-rendering.md#render-budget-protection).
+No install or push.
+
 ## Landmark-based intelligent autoframing — 2026-12-10
 
 Ported the source-verified face/body/WholeBody camera framing slice:
@@ -31,8 +51,8 @@ Only original source, tests and documentation were ported; no new model,
 SDK, runtime binary or third-party dependency was introduced. Existing
 redistribution restrictions remain unchanged.
 
-Outstanding port scope: expanded autoframing (object/matte and preview UI), render-pressure governor,
-adaptive proxy resolution, VRAM budget, live LoRA mixing, denoising
+Outstanding port scope: expanded autoframing (object/matte and preview UI),
+VRAM budget, live LoRA mixing, denoising
 previews, composite ControlNet, neural grading dock, GPU frame handoff,
 avatar parameter mixing, and structured inference/cancellation. These
 are not qualified public features. The landmark-based autoframing slice

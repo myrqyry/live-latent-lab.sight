@@ -5,6 +5,8 @@ if(SIGHT_ENABLE_NEURAL_RENDERING)
         message(FATAL_ERROR "Sight neural rendering worker transport requires Linux")
     endif()
     target_sources(live-latent-lab-sight PRIVATE src/neural-rendering-filter.cpp)
+    add_executable(sight_render_pressure_test tests/render-pressure-cadence-test.cpp)
+    add_test(NAME sight_render_pressure_unit COMMAND sight_render_pressure_test)
     install(FILES data/sight-neural-rendering.effect DESTINATION data)
     install(FILES
         data/neural-rendering/LICENSE-OpenDLSS-NR.txt
@@ -51,7 +53,9 @@ if(SIGHT_ENABLE_NEURAL_RENDERING)
 
         add_executable(sight_neural_rendering_obs_test tests/sight_neural_rendering_obs.cpp)
         target_include_directories(sight_neural_rendering_obs_test PRIVATE "${SIGHT_OBS_INCLUDE}")
-        target_link_libraries(sight_neural_rendering_obs_test PRIVATE "${SIGHT_OBS_LIBRARY}" pthread)
+        target_link_libraries(sight_neural_rendering_obs_test PRIVATE "${SIGHT_OBS_LIBRARY}" pthread ${CMAKE_DL_LIBS})
+        add_library(sight_render_pressure_fixture SHARED tests/render-pressure-fixture.cpp)
+        target_link_libraries(sight_render_pressure_fixture PRIVATE ${CMAKE_DL_LIBS})
         add_test(NAME sight_neural_rendering_registration
             COMMAND "${CMAKE_COMMAND}" -E env "SIGHT_NR_REGISTRATION_ONLY=1"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
@@ -60,6 +64,21 @@ if(SIGHT_ENABLE_NEURAL_RENDERING)
         set_tests_properties(sight_neural_rendering_registration PROPERTIES TIMEOUT 30)
         set(SIGHT_NR_TEST_CONFIG "" CACHE FILEPATH "Trusted local Small31 worker test configuration")
         if(SIGHT_NR_TEST_CONFIG)
+            foreach(mode IN ITEMS pressure counter_pressure adaptive_resolution)
+                string(TOUPPER "${mode}" mode_upper)
+                set(extra "")
+                if(mode STREQUAL "counter_pressure")
+                    set(extra "SIGHT_NR_PRESSURE_ONLY=1")
+                endif()
+                add_test(NAME sight_neural_rendering_${mode}_obs
+                    COMMAND "${CMAKE_COMMAND}" -E env "SIGHT_NR_CONFIG=${SIGHT_NR_TEST_CONFIG}"
+                    "SIGHT_NR_${mode_upper}_ONLY=1" ${extra} "LIBGL_ALWAYS_SOFTWARE=1"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                    env "LD_PRELOAD=$<TARGET_FILE:sight_render_pressure_fixture>"
+                    "$<TARGET_FILE:sight_neural_rendering_obs_test>"
+                    "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                set_tests_properties(sight_neural_rendering_${mode}_obs PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE)
+            endforeach()
             add_test(NAME sight_neural_rendering_obs
                 COMMAND "${CMAKE_COMMAND}" -E env "SIGHT_NR_CONFIG=${SIGHT_NR_TEST_CONFIG}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"

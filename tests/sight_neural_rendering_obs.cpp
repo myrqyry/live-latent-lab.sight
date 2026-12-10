@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 #include <utility>
+#include <dlfcn.h>
 
 namespace {
 constexpr uint32_t W = 640, H = 360;
@@ -295,6 +296,90 @@ int main(int argc,char **argv)
     auto *filter=obs_source_create(id,"Neural render",settings,nullptr);
     if(!filter){obs_data_release(settings);obs_source_release(source);obs_shutdown();return 1;}
     obs_source_filter_add(source,filter);
+    if(std::getenv("SIGHT_NR_ADAPTIVE_RESOLUTION_ONLY")){
+        using Clock=std::chrono::steady_clock;
+        auto set_ns=reinterpret_cast<void(*)(uint64_t)>(dlsym(RTLD_DEFAULT,"sight_fixture_set_render_ns"));
+        auto set_misses=reinterpret_cast<void(*)(int)>(dlsym(RTLD_DEFAULT,"sight_fixture_set_frame_misses"));
+        auto edge=[&](){calldata_t d{};const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),
+            "sight_neural_rendering_resolution_v1",&d);auto n=ok?calldata_int(&d,"target_edge"):-1;calldata_free(&d);return n;};
+        int live_frames=0,old_draws=0,plain_frames=0;
+        auto pump=[&](int seconds,auto done){const auto end=Clock::now()+std::chrono::seconds(seconds);while(Clock::now()<end){
+            if(!render(source,out))return false;++live_frames;
+            if(done())return true;std::this_thread::sleep_for(std::chrono::milliseconds(10));}return false;};
+        bool ok=set_ns&&set_misses;
+        if(ok){
+            set_misses(0);set_ns(1000000);
+            obs_data_set_int(settings,"resolution",640);obs_data_set_bool(settings,"autopilot",true);
+            obs_data_set_bool(settings,"adaptive_resolution",true);obs_source_update(filter,settings);
+            ok=pump(25,[&]{return edge()==640&&drawn_at(filter,W,H)&&changed(out,baseline)>W*H/10;});
+            set_ns(32000000);
+            ok=ok&&pump(12,[&]{return edge()==320;});
+            if(drawn_at(filter,W,H))++old_draws;
+            ok=ok&&pump(25,[&]{if(drawn_at(filter,W,H))++old_draws;else if(!drawn_at(filter,320,180))++plain_frames;
+                return edge()==320&&drawn_at(filter,320,180)&&changed(out,baseline)>W*H/10;});
+            set_ns(1000000);
+            ok=ok&&pump(20,[&]{return edge()==640;});
+            ok=ok&&pump(25,[&]{return edge()==640&&drawn_at(filter,W,H)&&changed(out,baseline)>W*H/10;});
+            const bool recovered=ok;
+            // Frame locked must never downshift automatically.
+            obs_data_set_int(settings,"sync_mode",2);obs_source_update(filter,settings);set_ns(32000000);
+            ok=ok&&pump(25,[&]{return drawn_at(filter,W,H)&&edge()==640;});
+            bool locked_downshift=false;
+            pump(5,[&]{locked_downshift=edge()!=640;return locked_downshift;});
+            ok=ok&&!locked_downshift&&old_draws>0;
+            std::cout<<"NR_ADAPTIVE frames="<<live_frames<<" retained_old="<<old_draws<<" plain_transition="<<plain_frames<<" recovered="<<recovered<<" locked_stable="<<!locked_downshift<<" pass="<<ok<<"\n";
+        }
+        obs_source_filter_remove(source,filter);obs_source_release(filter);
+        obs_data_release(settings);obs_source_release(source);drain_ui();obs_shutdown();return ok?0:1;
+    }
+    if(std::getenv("SIGHT_NR_PRESSURE_ONLY")){
+        using Clock=std::chrono::steady_clock;
+        auto set_ns=reinterpret_cast<void(*)(uint64_t)>(dlsym(RTLD_DEFAULT,"sight_fixture_set_render_ns"));
+        auto stats=[&](const char*key){calldata_t d{};bool ok=proc_handler_call(obs_source_get_proc_handler(filter),
+            "sight_neural_rendering_pressure_v1",&d);auto n=ok?calldata_int(&d,key):-1;calldata_free(&d);return n;};
+        auto seq=[&](){calldata_t d{};proc_handler_call(obs_source_get_proc_handler(filter),
+            "sight_neural_rendering_sync_stats_v1",&d);auto n=calldata_int(&d,"submitted_sequence");calldata_free(&d);return n;};
+        auto pump=[&](auto duration,auto done){const auto end=Clock::now()+duration;while(Clock::now()<end){
+            if(!render(source,out))return false;if(done())return true;std::this_thread::sleep_for(std::chrono::milliseconds(10));}return false;};
+        const bool counters=std::getenv("SIGHT_NR_COUNTER_PRESSURE_ONLY")!=nullptr;
+        auto set_misses=reinterpret_cast<void(*)(int)>(dlsym(RTLD_DEFAULT,"sight_fixture_set_frame_misses"));
+        bool ok=set_ns!=nullptr&&(!counters||set_misses!=nullptr);
+        if(ok){
+            if(counters)set_misses(0);
+            set_ns(1000000);obs_data_set_bool(settings,"autopilot",true);obs_source_update(filter,settings);
+            ok=pump(std::chrono::seconds(20),[&]{return drawn_at(filter,320,180)&&changed(out,baseline)>W*H/10;})&&stats("cap_hz")==0;
+            if(counters){
+                // Historical skips must not trip the governor during active clean samples.
+                bool historical_cap=false;
+                pump(std::chrono::seconds(4),[&]{historical_cap=stats("cap_hz")!=0;return historical_cap;});
+                ok=ok&&!historical_cap;
+                set_misses(2);
+            }else set_ns(32000000);
+            const auto pressure_start=Clock::now();
+            ok=ok&&pump(std::chrono::seconds(8),[&]{return stats("cap_hz")==10;})&&Clock::now()-pressure_start>=std::chrono::milliseconds(2800);
+            const auto before=seq();int frames=0,enhanced=0;
+            pump(std::chrono::seconds(2),[&]{++frames;enhanced+=drawn_at(filter,320,180);return false;});
+            const auto count=seq()-before;
+            ok=ok&&count>=2&&count<=21&&frames>15&&enhanced>15&&stats("effective_hz")==10;
+            obs_data_set_int(settings,"inference_hz",5);obs_source_update(filter,settings);
+            ok=ok&&pump(std::chrono::seconds(2),[&]{return stats("effective_hz")==5;});
+            if(counters)set_misses(0);else set_ns(1000000);
+            const auto recovery_start=Clock::now();
+            ok=ok&&pump(std::chrono::seconds(15),[&]{return stats("cap_hz")==0;})&&Clock::now()-recovery_start>=std::chrono::milliseconds(9500)&&stats("effective_hz")==5;
+            const bool recovered=stats("cap_hz")==0;
+            if(counters)set_misses(1);else set_ns(32000000);
+            ok=ok&&pump(std::chrono::seconds(8),[&]{return stats("cap_hz")==10;});
+            obs_data_set_bool(settings,"autopilot",false);obs_source_update(filter,settings);
+            ok=ok&&pump(std::chrono::seconds(2),[&]{return stats("cap_hz")==0;});
+            obs_data_set_bool(settings,"autopilot",true);obs_source_update(filter,settings);
+            bool early_cap=false;
+            pump(std::chrono::seconds(2),[&]{early_cap=stats("cap_hz")!=0;return early_cap;});
+            ok=ok&&!early_cap&&stats("effective_hz")==5;
+            std::cout<<"NR_PRESSURE counters="<<counters<<" frames="<<frames<<" enhanced="<<enhanced<<" submissions="<<count<<" recovered="<<recovered<<" reset="<<!early_cap<<" pass="<<ok<<"\n";
+        }
+        obs_source_filter_remove(source,filter);obs_source_release(filter);
+        obs_data_release(settings);obs_source_release(source);drain_ui();obs_shutdown();return ok?0:1;
+    }
     bool transformed=false,passed=false;
     for(int i=0;i<400;++i) {
         if(!render(source,out))break;
