@@ -67,6 +67,14 @@ if(SIGHT_XVFB_RUN)
             "$<TARGET_FILE:live-latent-lab-sight>"
             "${CMAKE_CURRENT_SOURCE_DIR}/data")
     set_tests_properties(sight_preprocessors_real_obs PROPERTIES TIMEOUT 50 ENVIRONMENT "SIGHT_PREPROCESSORS_REUSE=1")
+    add_test(NAME sight_preprocessors_gpu_frame_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+            "$<TARGET_FILE:live-latent-lab-sight>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_preprocessors_gpu_frame_obs PROPERTIES TIMEOUT 60
+        ENVIRONMENT "SIGHT_PREPROCESSORS_GPU_FRAME=1"
+        ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}/semantic-test-runtime")
     add_test(NAME sight_preprocessors_exact_obs
         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
             "$<TARGET_FILE:sight_preprocessors_obs_smoke>"

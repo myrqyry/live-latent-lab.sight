@@ -1,5 +1,27 @@
 # Candidate status
 
+## Same-context GPU frame handoff — 2026-12-10
+
+Ported the project-owned Synapse GPU frame visitor to the public
+Preprocessors synchronous staging lane. The borrowed texture never
+escapes its callback; only the local stage is mapped. Direct raw SDR
+RGBA input, exact dimensions and graphics ownership are required.
+Certified Renderloom revisions retain precedence; malformed or missing
+providers fall back, and intermediate filters are never bypassed.
+The original interface matches the canonical Renderloom header.
+No new dependency, external asset, model or binary imported.
+
+RED: real OBS fixture recorded zero accepted visits. GREEN: Mesa
+llvmpipe and physical NVIDIA RTX 2070 SUPER OpenGL each recorded ten
+accepted visits with byte-exact ordinary luminance output, unavailable
+and malformed fallback, recovery, intermediate filter protection,
+restored adjacency, certified precedence and decertification recovery.
+The configured build succeeded and twelve additional regression CTests
+passed (32.77 s), including actual Renderloom and HED exact paths,
+missing-model cases and release safety. The complete 166-test suite,
+actual application-to-Sight interoperability, throughput and other
+platforms were not qualified. See [native interface](docs/native-preprocessor-interface.md#optional-same-context-gpu-frame-handoff).
+
 ## Neural grading preview and dock — 2026-12-10
 
 Ported optional Qt snapshot and live dock comparison, using a dedicated
@@ -70,11 +92,10 @@ redistribution restrictions remain unchanged.
 
 Outstanding port scope: expanded autoframing (object/matte and preview UI),
 VRAM budget, live LoRA mixing, denoising
-previews, composite ControlNet, GPU frame handoff,
+previews, composite ControlNet,
 avatar parameter mixing, and structured inference/cancellation. These
 are not qualified public features. The landmark-based autoframing slice
-is qualified below; object/matte contracts are still absent. GPU frame handoff needs
-adaptation to the public capture architecture. Native diffusion and its
+is qualified above; object/matte contracts are still absent. Native diffusion and its
 controls need a separately configured and tested runtime.
 
 ## Depth of field, noise-tolerant tracking and legacy vision fixes

@@ -1,4 +1,6 @@
 #include <obs.h>
+#include "../src/common/interop/gpu_frame_v1.h"
+#include <graphics/vec4.h>
 #include "../src/common/interop/renderloom_revision_v1.h"
 #include "../src/core/sight_depth_v1.h"
 #include "../src/core/sight_flow_v1.h"
@@ -51,6 +53,8 @@ void drain_ui()
 
 struct Pattern { gs_texture_t *tex = nullptr, *alternate=nullptr; bool changed=false; uint64_t revision=1; };
 std::atomic<bool> provider_valid{true};
+std::atomic<bool> gpu_available{true},gpu_malformed{false};
+std::atomic<unsigned> gpu_visits{0},gpu_accepts{0},pattern_draws{0};
 std::atomic<bool> alternate_requested{false};
 bool flow_fixture=false;
 const char *pattern_name(void *) { return "Preprocessors test pattern"; }
@@ -77,7 +81,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
     const uint8_t *bytes = rgba.data();
     obs_enter_graphics();
     p->tex = gs_texture_create(W, H, GS_RGBA, 1, &bytes, 0);
-    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
+    if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")||std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
         // A mirrored asymmetric pattern changes the actual spatial content.
         if(flow_fixture){
             const auto original=rgba;
@@ -92,7 +96,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
         p->alternate=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);
     }
     obs_leave_graphics();
-    if(std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
+    if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")||std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
         proc_handler_add(obs_source_get_proc_handler(source),RENDERLOOM_REVISION_DECL_V1,
             [](void*context,calldata_t*a){
                 auto*p=static_cast<renderloom_revision_provider_v1*>(calldata_ptr(a,"provider"));
@@ -101,6 +105,24 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
                     p->read=[](void*opaque,uint64_t*g,uint64_t*r)->int{
                         if(!provider_valid)return 0;
                         *g=1;*r=static_cast<Pattern*>(opaque)->revision;return 1;
+                    };
+                }
+            },p);
+    }
+    if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")){
+        proc_handler_add(obs_source_get_proc_handler(source),SYNAPSE_GPU_FRAME_DECL_V1,
+            [](void*context,calldata_t*a){
+                auto*p=static_cast<synapse_gpu_frame_provider_v1*>(calldata_ptr(a,"provider"));
+                if(p&&p->size==sizeof(*p)&&p->abi==SYNAPSE_GPU_FRAME_ABI_V1){
+                    p->context=context;
+                    p->visit=[](void*opaque,synapse_gpu_frame_visitor_v1 visitor,void*ctx)->int{
+                        ++gpu_visits;
+                        if(!gpu_available)return 0;
+                        auto*p=static_cast<Pattern*>(opaque);
+                        synapse_gpu_frame_v1 frame{sizeof(frame),SYNAPSE_GPU_FRAME_ABI_V1,p->tex,W,H,gpu_malformed?0u:1u,1};
+                        const int ok=visitor(ctx,&frame);
+                        if(ok)++gpu_accepts;
+                        return ok;
                     };
                 }
             },p);
@@ -127,6 +149,7 @@ void pattern_tick(void*data,float){
 }
 void pattern_render(void *data, gs_effect_t *)
 {
+    ++pattern_draws;
     auto *p = static_cast<Pattern *>(data);
     if (auto*t=p->changed?p->alternate:p->tex) obs_source_draw(t, 0, 0, W, H, false);
 }
@@ -295,6 +318,7 @@ int main(int argc, char **argv)
         obs_shutdown(); return 1;
     }
 
+    if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME"))provider_valid=false;
     obs_register_source(&pattern_info);
     obs_source_t *source = obs_source_create("preprocessors_smoke_pattern",
                                               "Native input", nullptr, nullptr);
@@ -302,6 +326,93 @@ int main(int argc, char **argv)
     if (!source || !render(source, baseline)) {
         std::cerr << "FAIL: source baseline readback\n";
         obs_shutdown(); return 1;
+    }
+
+    if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")){
+        // Run the real native luminance preprocessor with and without the
+        // borrowed raw input. No model download or synthetic inference.
+        auto*cfg=obs_data_create();
+        obs_data_set_string(cfg,"mode_id","luminance");
+        auto*filter=obs_source_create_private("lll.sight.preprocessors_filter","GPU frame consumer",cfg);
+        obs_data_release(cfg);
+        if(!filter)return 1;
+        obs_source_filter_add(source,filter);
+        auto run=[&](int n){
+            const auto completed=stat(filter,"completed");
+            for(int j=0;j<180;++j){
+                if(!render(source,output))return false;
+                if(stat(filter,"completed")>=completed+n&&changed(output,baseline)>W*H/8){
+                    for(int k=0;k<6;++k){
+                        std::this_thread::sleep_for(std::chrono::milliseconds(35));
+                        if(!render(source,output))return false;
+                    }
+                    return true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            }
+            return false;
+        };
+        bool good=run(4);
+        const auto borrowed=output;
+        const auto accepted=gpu_accepts.load();
+        good &= accepted>=4;
+        gpu_available=false;
+        auto draws=pattern_draws.load();
+        const bool fallback=run(4)&&output==borrowed&&pattern_draws.load()>draws&&gpu_accepts.load()==accepted;
+        good &= fallback;
+        gpu_available=true;gpu_malformed=true;
+        draws=pattern_draws.load();
+        const bool malformed=run(4)&&output==borrowed&&pattern_draws.load()>draws&&gpu_accepts.load()==accepted;
+        good &= malformed;
+        gpu_malformed=false;
+        const bool recovered=run(4)&&output==borrowed&&gpu_accepts.load()>accepted;
+        good &= recovered;
+        // A real intermediate filter must not be silently bypassed.
+        static obs_source_info blocker{};
+        blocker.id="sight_gpu_frame_blocker";blocker.type=OBS_SOURCE_TYPE_FILTER;
+        blocker.output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW;
+        blocker.get_name=[](void*)->const char*{return "GPU frame blocker";};
+        blocker.create=[](obs_data_t*,obs_source_t*s)->void*{return s;};
+        blocker.destroy=[](void*){};
+        blocker.video_render=[](void*,gs_effect_t*){
+            vec4 c;vec4_set(&c,0.1f,0.7f,0.2f,1.f);
+            auto*effect=obs_get_base_effect(OBS_EFFECT_SOLID);
+            gs_effect_set_vec4(gs_effect_get_param_by_name(effect,"color"),&c);
+            while(gs_effect_loop(effect,"Solid"))gs_draw_sprite(nullptr,0,W,H);
+        };
+        obs_register_source(&blocker);
+        auto*intermediate=obs_source_create_private(blocker.id,"Intermediate",nullptr);
+        if(!intermediate)return 1;
+        obs_source_filter_remove(source,filter);
+        obs_source_filter_add(source,intermediate);
+        obs_source_filter_add(source,filter);
+        auto before=gpu_accepts.load();
+        const bool filtered=run(4)&&gpu_accepts.load()==before&&output!=borrowed;
+        good &= filtered;
+        obs_source_filter_remove(source,intermediate);
+        const bool restored=run(4)&&output==borrowed&&gpu_accepts.load()>before;
+        good &= restored;
+        // A valid revision must take precedence even if both providers exist.
+        provider_valid=true;
+        const auto prior_visits=gpu_visits.load();
+        const auto reuse=stat(filter,"exact_reuses");
+        bool certified=false;
+        for(int j=0;j<180;++j){
+            if(!render(source,output))break;
+            if(stat(filter,"exact_reuses")>reuse&&output==borrowed){certified=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+        }
+        certified=certified&&gpu_visits.load()==prior_visits;
+        good &= certified;
+        provider_valid=false;
+        const auto old_accepts=gpu_accepts.load();
+        const bool decertified=run(4)&&output==borrowed&&gpu_accepts.load()>old_accepts;
+        good &= decertified;
+        std::cout<<"SIGHT_GPU_FRAME accepts="<<accepted<<" fallback="<<fallback<<" malformed="<<malformed
+                 <<" recovered="<<recovered<<" filtered="<<filtered<<" restored="<<restored<<" certified="<<certified<<" decertified="<<decertified<<" PASS="<<good<<std::endl;
+        obs_source_filter_remove(source,filter);
+        obs_source_release(intermediate);obs_source_release(filter);obs_source_release(source);
+        drain_ui();obs_shutdown();return good?0:1;
     }
 
     if(const char*hed=std::getenv("SIGHT_SKETCH_CHAIN_HED")){

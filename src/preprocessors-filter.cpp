@@ -6,6 +6,7 @@
 
 #include "core/preprocessors_processor.hpp"
 #include "common/interop/revision_client.hpp"
+#include "common/interop/gpu_frame_client.hpp"
 #include "core/onnx_depth_processor.hpp"
 #include "core/onnx_teed_processor.hpp"
 #include "core/onnx_pidinet_processor.hpp"
@@ -55,6 +56,7 @@ struct Filter {
     uint64_t cancelled_capture=0,texture_generation=0;
     std::chrono::steady_clock::time_point texture_when{};
     sight::interop::RevisionClient revision_client;
+    sight::interop::GpuFrameClient gpu_frame_client;
     uint64_t revision_binding=1;
     bool certified=false;
     RevisionTag incoming_revision,output_revision,upload_revision,texture_revision;
@@ -780,14 +782,14 @@ void render(void *data, gs_effect_t *)
     auto *f = static_cast<Filter *>(data);
     auto *target = obs_filter_get_target(f->source);
     if (!target || !obs_filter_get_parent(f->source)) {
-        f->revision_client.reset();++f->revision_binding;f->certified=false;
+        f->revision_client.reset();f->gpu_frame_client.reset();++f->revision_binding;f->certified=false;
         obs_source_skip_video_filter(f->source);
         return;
     }
     const uint32_t w = obs_source_get_base_width(target);
     const uint32_t h = obs_source_get_base_height(target);
     if (w < 8 || h < 8 || w > 8192 || h > 8192) {
-        f->revision_client.reset();++f->revision_binding;f->certified=false;
+        f->revision_client.reset();f->gpu_frame_client.reset();++f->revision_binding;f->certified=false;
         obs_source_skip_video_filter(f->source);
         return;
     }
@@ -812,6 +814,12 @@ void render(void *data, gs_effect_t *)
     }
     if(changed||f->certified!=content.valid())++f->revision_binding;
     f->certified=content.valid();
+    // A publication sequence is not an exact Renderloom revision. Prefer
+    // the certified capture route, and never borrow past an upstream filter.
+    const bool direct_gpu=standalone&&direct&&!content.valid()&&
+        obs_source_get_type(target)==OBS_SOURCE_TYPE_INPUT&&
+        obs_source_get_color_space(target,3,spaces)==GS_CS_SRGB;
+    if(!direct_gpu)f->gpu_frame_client.reset();
     const RevisionTag current{f->revision_binding,content};
     auto exact_output=[&](){
         return f->output_texture&&f->texture_generation==f->generation.load()&&
@@ -848,22 +856,24 @@ void render(void *data, gs_effect_t *)
     }
     if(off){obs_source_skip_video_filter(f->source);return;}
     if (capture_due) {
-        bool staged = false;
-        if (!f->capture) f->capture = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        bool submitted=false;
         if (!f->stage || f->stage_w != w || f->stage_h != h) {
             if (f->stage) gs_stagesurface_destroy(f->stage);
             f->stage = gs_stagesurface_create(w, h, GS_RGBA);
             f->stage_w = w;
             f->stage_h = h;
         }
-        if (f->capture && f->stage) {
+        const bool borrowed=f->stage&&direct_gpu&&
+            f->gpu_frame_client.bind(target)&&
+            f->gpu_frame_client.stage(f->source,target,f->stage,w,h);
+        bool copied=borrowed;
+        if(!borrowed&&f->stage&&(f->capture||(f->capture=gs_texrender_create(GS_RGBA,GS_ZS_NONE)))) {
             gs_texrender_reset(f->capture);
-            if (gs_texrender_begin(f->capture, w, h)) {
+            if(gs_texrender_begin(f->capture,w,h)){
                 gs_projection_push();
                 gs_matrix_push();
                 gs_matrix_identity();
-                gs_ortho(0, static_cast<float>(w), 0,
-                         static_cast<float>(h), -100.f, 100.f);
+                gs_ortho(0,static_cast<float>(w),0,static_cast<float>(h),-100.f,100.f);
                 if(content.valid()||(standalone&&(obs_source_get_output_flags(target)&OBS_SOURCE_CUSTOM_DRAW))){
                     obs_source_skip_video_filter(f->source);
                 }else{
@@ -873,28 +883,35 @@ void render(void *data, gs_effect_t *)
                 gs_matrix_pop();
                 gs_projection_pop();
                 gs_texrender_end(f->capture);
-                auto *tex = gs_texrender_get_texture(f->capture);
-                if (tex) {
-                    gs_stage_texture(f->stage, tex);
-                    uint8_t *mapped = nullptr;
-                    uint32_t pitch = 0;
-                    if (gs_stagesurface_map(f->stage, &mapped, &pitch)) {
-                        if (pitch >= w * 4) {
-                            auto&frame=f->capture_scratch;
-                            resize_pixels(f,frame,size_t(w)*h*4);
-                            for(uint32_t y=0;y<h;++y)
-                                std::memcpy(frame.data()+size_t(y)*w*4,mapped+size_t(y)*pitch,w*4);
-                            RevisionTag tag{};
-                            if(content.valid()&&obs_filter_get_target(f->source)==target&&
-                                f->revision_client.read_bound(target,w,h)==content)tag=current;
-                            staged=try_submit(f,request_generation,w,h,tag);
-                        }
-                        gs_stagesurface_unmap(f->stage);
-                    }
+                if(auto*tex=gs_texrender_get_texture(f->capture)){
+                    gs_stage_texture(f->stage,tex);
+                    copied=true;
                 }
             }
         }
-        if(!staged)f->cancelled_capture=request_generation;
+        // Mapping happens after the provider visitor returns. The borrowed
+        // pointer never escapes; only the local staging surface is read.
+        if(copied&&(!borrowed||(obs_filter_get_target(f->source)==target&&
+                                obs_filter_get_parent(f->source)==target))){
+            uint8_t*mapped=nullptr;
+            uint32_t pitch=0;
+            if(gs_stagesurface_map(f->stage,&mapped,&pitch)){
+                if(mapped&&pitch>=w*4){
+                    auto&frame=f->capture_scratch;
+                    resize_pixels(f,frame,size_t(w)*h*4);
+                    for(uint32_t y=0;y<h;++y)
+                        std::memcpy(frame.data()+size_t(y)*w*4,mapped+size_t(y)*pitch,w*4);
+                    RevisionTag tag{};
+                    if(!borrowed&&content.valid()&&obs_filter_get_target(f->source)==target&&
+                        f->revision_client.read_bound(target,w,h)==content)tag=current;
+                    if(!borrowed||(obs_filter_get_target(f->source)==target&&
+                                   obs_filter_get_parent(f->source)==target))
+                        submitted=try_submit(f,request_generation,w,h,tag);
+                }
+                gs_stagesurface_unmap(f->stage);
+            }
+        }
+        if(!submitted)f->cancelled_capture=request_generation;
     }
 
     uint32_t ow=0,oh=0;uint64_t generation=0;

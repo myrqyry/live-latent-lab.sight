@@ -106,6 +106,42 @@ This port qualifies Preprocessors as a consumer, not Sketch as a settled
 producer, shared map content-revision propagation, arbitrary filter
 chains, HDR, or CUDA-specific capture paths.
 
+### Optional same-context GPU frame handoff
+
+The native-size Preprocessors capture can borrow a cooperating source's
+raw opaque SDR RGBA texture through `synapse_gpu_frame_provider_v1`.
+The source must be the immediate input and parent of the filter, in the
+same OBS graphics context, without an active caller effect. An actual
+texture-format and dimension check, source-lifetime pin and publication
+record validation precede staging. Only the local stage is mapped after
+the callback returns; no borrowed texture pointer is retained.
+
+Certified Renderloom revisions take precedence. A GPU publication sequence
+does not establish an exact content revision. Unavailable, malformed,
+non-adjacent or unsupported providers use the ordinary capture path.
+The existing bounded worker, staging readback, output expiry and
+CPU/model processing remain unchanged. This avoids an extra source
+render on cooperating direct input; it is not zero-copy inference,
+cross-context transport or a measured throughput improvement.
+
+The contract header matches the original project-owned Renderloom
+`include/synapse/gpu_frame_v1.h` byte-for-byte (SHA-256
+`3c4ab4b4aba6b5641276e3e57a10a8f323478dff796e2c3516870f2e845239b6`).
+The Sight port uses the project's own original interface and adapter
+source; no Renderloom implementation, external SDK, model or binary
+is imported. The canonical interface's semantics and wire layout are
+unchanged.
+
+The real libobs luminance test initially recorded zero accepted visits.
+After the port, both Mesa llvmpipe and physical NVIDIA RTX 2070 SUPER
+OpenGL runs passed with ten accepted visits; ordinary capture output
+matched byte-for-byte, with unavailable/malformed fallback, recovery,
+intermediate-filter protection, direct-input restoration, exact-revision
+precedence and decertification recovery. Actual provider application
+interoperability and performance remain unqualified.
+
+    ctest --test-dir build-public -R '^sight_preprocessors_gpu_frame_obs$' --output-on-failure
+
 Portrait Sketch offers an opt-in "Reuse certified unchanged input"
 setting for directly attached cooperating SDR sources on the staged
 path. A settled output can itself provide the filter revision
