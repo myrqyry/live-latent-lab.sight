@@ -6,9 +6,39 @@ official MediaPipe **1.2.3** manylinux x86_64 C library. The correct ABI
 is selected by the runtime's known file size; the CMake packager also
 requires the full SHA-256. Unknown builds are rejected, not guessed.
 
+## Installer-owned runtime pack
+
+For the qualified Linux x86_64 package build, set
+`SIGHT_MEDIAPIPE_WHEEL` to the pinned official publisher wheel.
+The Linux shared-CI caller downloads the exact version during build,
+without installing a Python package or asking the OBS user to fetch a
+library. CMake prepares a verified build-owned pack and stages the
+versioned C library next to the plugin, with the exact wheel LICENSE
+and NOTICE. All three members and the complete wheel are hash checked;
+a corrupt or unexpected existing pack fails configuration. The old
+local test-runtime staging option stays separate and disabled by default.
+
+A fresh OBS configuration automatically discovers the versioned sibling
+library. Users supply their model, not a runtime path. The staged face
+and Holistic regressions use an isolated configuration and no explicit
+MediaPipe runtime setting. Existing explicitly saved settings are
+preserved. Windows/macOS runtime packs and saved-path migration are
+not qualified by this change.
+
+**Privacy and release boundary:** the official wheel's LICENSE is Apache
+2.0 and its NOTICE contains third-party notices and a MediaPipe Tasks
+privacy notice dated June 5, 2026. The publisher states that input data
+is processed on-device but API usage/performance metrics are sent to
+Google, and identifies the app publisher's responsibility for informed
+consent where required. Do not claim zero telemetry or approve public
+binary release until privacy behavior, consent and redistribution
+requirements have been reviewed. The original notice ships intact.
+No SDK installation, model download or user-environment modification
+occurs during OBS operation.
+
 ## Getting the official runtime
 
-Download the **Linux x86_64 wheel** for
+For manual development or legacy installations only, download the **Linux x86_64 wheel** for
 [mediapipe 1.2.3 on PyPI](https://pypi.org/project/mediapipe/1.2.3/).
 This is a distribution of the C runtime plus Python bindings; Sight does
 not require you to install the Python package.

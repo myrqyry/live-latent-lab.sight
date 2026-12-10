@@ -20,7 +20,8 @@ separate from the experimental all-effects build.
   elbows/wrists/hands in the preview. This does not remove the background
   or guarantee correct subject identification. Unmodified raw tracking
   channels remain available to consumers.
-  Models and native runtime remain separately acquired. Production
+  Users select models; the Linux build can provision and stage the pinned
+  native runtime automatically. Production
   webcam performance and full GUI acceptance remain unverified.
 - **Default included effects:** Portrait Sketch, Subject Cutout, Depth
   Camera, optional native Preprocessors (OpenCV and local ONNX), Tracking (face/body/hand/holistic/object and optional RTMW), Privacy V2, Tracking Signal
@@ -89,7 +90,9 @@ See docs/object-tracking-mediapipe.md.
    independent gates; existing third-party licenses are unchanged.
 2. **Binary redistribution:** review provenance and redistribution terms
    for the tested legacy and official [MediaPipe 1.2.3](mediapipe-1.2.3.md)
-   C runtimes. Matching hashes establish binary compatibility, not permission
+   C runtimes. The official wheel pack now preserves its publisher LICENSE
+   and NOTICE, including the Google metrics disclosure; consent/privacy
+   review is still required. Matching hashes establish binary compatibility, not permission
    to redistribute either runtime.
    Third-party notices are staged, but notices alone do not grant every
    redistribution right.
@@ -128,6 +131,8 @@ See docs/object-tracking-mediapipe.md.
   nor reads an older runtime out of the developer's installed Sight plugin.
 - The staged module contains an explicit shader/preset/locale manifest and third-party notices.
   Test-only MediaPipe runtime staging is off unless explicitly requested for local use.
+  The Linux CI caller instead provisions the pinned official wheel and stages
+  its versioned library and notices; runtime paths are not an end-user requirement.
   The stage verifies no ONNX or Tasks model weights were accidentally bundled.
 - Sight's versioned Tracking Signal Bus reader can share real face/body/hand
   results with HyperShaderFX in the same OBS process without second inference;
@@ -148,3 +153,22 @@ the pinned OBS 32.2 SDK and intentionally uploads no binaries. Publisher
 provenance/rights for unbundled model assets, portable CUDA dependencies,
 second-host and ordinary webcam acceptance remain distinct from source
 readiness. Never publish the private development repository.
+
+
+## Runtime distribution release requirement (2026-12-10)
+
+Model selection remains user-owned. Runtime dependencies must be supplied
+by the installer or a managed, publisher-authorized acquisition flow, not
+manual end-user library paths or Python environment setup. Each enabled
+feature needs an inventory of pinned runtime artifacts and notices, loader
+closure, automatic discovery and isolated model-backed installed-package
+acceptance. Existing explicit settings are not silently rewritten.
+
+Current verified first slice: official Linux x86_64 MediaPipe 1.2.3
+runtime pack. ONNX Runtime, stable-diffusion.cpp and LiteRT have existing
+staging rules, but full portable loader closure and artifact coverage still
+need qualification. Neural rendering requires a managed worker runtime;
+GPU libraries need a redistributable driver/runtime compatibility strategy.
+Cubism remains local-only pending its independent SDK terms. Coordinate the
+same contract with Sound, plugin manager and shared CI. No binary publication
+is authorized by this work.

@@ -80,7 +80,18 @@ if [[ -e "$prefix/data/sight-neural-rendering.effect" ]]; then
   done
   echo "SIGHT_STAGE_NEURAL_SOURCE_INCLUDED=YES (external graph and weights not included)"
 fi
-if [[ -e "$prefix/bin/64bit/libmediapipe.so" ]]; then
+if grep -Eq '^SIGHT_MEDIAPIPE_WHEEL:FILEPATH=.+' "$build/CMakeCache.txt"; then
+  require_file "bin/64bit/libmediapipe-1.2.3.so"
+  require_file "data/licenses/mediapipe/LICENSE"
+  require_file "data/licenses/mediapipe/NOTICE"
+  (cd "$prefix" && sha256sum --check --status <<'HASHES'
+7ce8b23159d3fd4e8b727e35afbfb35f3d45d6bde1ec11cc01c316b3bf469f63  bin/64bit/libmediapipe-1.2.3.so
+8707eef0533987efc5b155d64761eeb6e20793f50b9bd1a68dad1cf4719d0ed8  data/licenses/mediapipe/LICENSE
+876344a1cd797b05b0bccf8dd2ebb54a0a1dbf83fc2b379d1f3725c8a02d9186  data/licenses/mediapipe/NOTICE
+HASHES
+  )
+  echo "SIGHT_STAGE_MEDIAPIPE_PACK=VERIFIED"
+elif [[ -e "$prefix/bin/64bit/libmediapipe.so" ]]; then
   require_file "data/licenses/mediapipe/LICENSE"
   echo "SIGHT_STAGE_MEDIAPIPE_INCLUDED=YES (redistribution rights still require review)"
 else

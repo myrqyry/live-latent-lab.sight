@@ -42,5 +42,34 @@ class AcquisitionTest(unittest.TestCase):
                     acquire.extract_verified(wheel, out, w, m, n)
                 self.assertFalse(out.exists())
 
+    def test_complete_runtime_pack_is_verified_reusable_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            wheel = root / "fixture.whl"
+            members = {acquire.MEMBER: b"ELF fixture",
+                       acquire.LICENSE_MEMBER: b"LICENSE fixture",
+                       acquire.NOTICE_MEMBER: b"NOTICE fixture"}
+            digest = lambda b: hashlib.sha256(b).hexdigest()
+            with zipfile.ZipFile(wheel, "w") as z:
+                for name, content in members.items():
+                    z.writestr(name, content)
+                z.writestr("../../not-extracted", b"no")
+            manifest = {name: (len(content), digest(content)) for name, content in members.items()}
+            pack = root / "pack"
+            args = (wheel, pack, digest(wheel.read_bytes()), manifest)
+            acquire.prepare_pack(*args)
+            self.assertEqual({p.name for p in pack.iterdir()},
+                             {"libmediapipe-1.2.3.so", "LICENSE", "NOTICE"})
+            self.assertEqual((pack / "NOTICE").read_bytes(), members[acquire.NOTICE_MEMBER])
+            acquire.prepare_pack(*args)
+            (pack / "NOTICE").write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                acquire.prepare_pack(*args)
+            self.assertEqual((pack / "NOTICE").read_bytes(), b"tampered")
+            self.assertFalse((root / "not-extracted").exists())
+            with self.assertRaises(ValueError):
+                acquire.prepare_pack(wheel, root / "bad", "0"*64, manifest)
+            self.assertFalse((root / "bad").exists())
+
 if __name__ == "__main__":
     unittest.main()

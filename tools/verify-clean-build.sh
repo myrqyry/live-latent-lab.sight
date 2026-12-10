@@ -16,11 +16,16 @@ if [[ -n "${SIGHT_OBS_SDK_ROOT:-}" ]]; then
   export LD_LIBRARY_PATH="$SIGHT_OBS_SDK_ROOT/lib:$SIGHT_OBS_SDK_ROOT/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 python3 "$root/tools/verify-dependency-provenance.py"
+# CI prepares a pinned wheel; no pip installation or user runtime paths.
+runtime_args=()
+if [[ -n "${SIGHT_CI_MEDIAPIPE_WHEEL:-}" ]]; then
+    runtime_args+=("-DSIGHT_MEDIAPIPE_WHEEL=$SIGHT_CI_MEDIAPIPE_WHEEL")
+fi
 cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   "-DSIGHT_EXPECTED_LIBOBS_MAJOR=$SIGHT_TEST_OBS_MAJOR" "-DSIGHT_EXPECTED_LIBOBS_MINOR=$SIGHT_TEST_OBS_MINOR" -DSIGHT_ENABLE_UNVERIFIED_EFFECTS=OFF \
   -DSIGHT_ENABLE_NATIVE_SD_GENERATOR=OFF -DSIGHT_ENABLE_NATIVE_SD_LIVE_FILTER=OFF \
   -DSIGHT_ENABLE_NEURAL_RENDERING=OFF -DSIGHT_ENABLE_RTMW=OFF \
-  -DSIGHT_STAGE_LOCAL_MEDIAPIPE=OFF
+  -DSIGHT_STAGE_LOCAL_MEDIAPIPE=OFF "${runtime_args[@]}"
 cmake --build "$build" --parallel 4
 # No per-user models, test media or SDKs supplied. Explicitly isolated OBS configuration.
 mkdir -p "$build/isolated-home" "$build/isolated-config" "$build/isolated-cache" "$build/isolated-data" "$build/isolated-tmp"

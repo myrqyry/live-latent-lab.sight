@@ -179,7 +179,27 @@ install(TARGETS live-latent-lab-sight
     LIBRARY DESTINATION bin/64bit)
 # Test fixtures are not redistribution inputs by default. Explicit local
 # staging of an ABI-verified runtime is a separate user choice.
+# Package-owned runtime, distinct from legacy test fixtures.
+set(SIGHT_MEDIAPIPE_WHEEL "" CACHE FILEPATH "Verified official Linux x86_64 MediaPipe 1.2.3 wheel for runtime packaging")
+if(SIGHT_MEDIAPIPE_WHEEL)
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        message(FATAL_ERROR "MediaPipe runtime pack is qualified only on Linux x86_64")
+    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(_sight_mp_pack "${CMAKE_CURRENT_BINARY_DIR}/mediapipe-runtime-pack")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/acquire_mediapipe.py"
+        "${SIGHT_MEDIAPIPE_WHEEL}" "${_sight_mp_pack}" --pack
+        RESULT_VARIABLE _sight_mp_result)
+    if(NOT _sight_mp_result EQUAL 0)
+        message(FATAL_ERROR "MediaPipe runtime provisioning failed")
+    endif()
+    install(FILES "${_sight_mp_pack}/libmediapipe-1.2.3.so" DESTINATION bin/64bit)
+    install(FILES "${_sight_mp_pack}/LICENSE" "${_sight_mp_pack}/NOTICE" DESTINATION data/licenses/mediapipe)
+endif()
 option(SIGHT_STAGE_LOCAL_MEDIAPIPE "Stage a separately acquired local MediaPipe runtime (not redistribution approval)" OFF)
+if(SIGHT_STAGE_LOCAL_MEDIAPIPE AND SIGHT_MEDIAPIPE_WHEEL)
+    message(FATAL_ERROR "Choose the official wheel pack or legacy local staging, not both")
+endif()
 if(SIGHT_STAGE_LOCAL_MEDIAPIPE AND NOT SIGHT_MEDIAPIPE_LIB)
     message(FATAL_ERROR "SIGHT_STAGE_LOCAL_MEDIAPIPE requires SIGHT_MEDIAPIPE_LIB")
 endif()
@@ -1520,6 +1540,24 @@ if(SIGHT_ANIMEGAN_MODEL)
             message(STATUS "xvfb-run unavailable; OBS render smoke not registered")
         endif()
     endif()
+endif()
+# Acceptance of an installed package, not the developer runtime path.
+if(SIGHT_MEDIAPIPE_WHEEL AND SIGHT_XVFB_RUN AND TARGET sight_obs_effect_render_smoke
+   AND SIGHT_IMAGE_SOURCE_MODULE AND SIGHT_MEDIAPIPE_TEST_IMAGE)
+    foreach(kind IN ITEMS face holistic)
+        if(kind STREQUAL "face")
+            set(_pack_model "${SIGHT_MEDIAPIPE_FACE_MODEL}")
+        else()
+            set(_pack_model "${SIGHT_HOLISTIC_MODEL}")
+        endif()
+        if(EXISTS "${_pack_model}")
+            add_test(NAME sight_staged_tracking_runtime_${kind}
+                COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/verify-staged-tracking-runtime.sh"
+                    "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_FILE:sight_obs_effect_render_smoke>"
+                    "${SIGHT_IMAGE_SOURCE_MODULE}" "${SIGHT_MEDIAPIPE_TEST_IMAGE}" "${_pack_model}" "${kind}")
+            set_tests_properties(sight_staged_tracking_runtime_${kind} PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+        endif()
+    endforeach()
 endif()
 # Real receiver publication cadence on static image sources. Model/fixture
 # paths stay explicit and every registered case runs the current module.
