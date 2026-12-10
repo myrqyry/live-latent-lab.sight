@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -96,11 +97,25 @@ public:
 
     ImageData generate(const GenerationParams& params) override {
         ImageData output{};
+        // The upstream preview callback is process-global. Even requests
+        // without previews must exclude other generations in this adapter.
+        std::unique_lock generation_lock(generation_slot_,std::try_to_lock);
+        if(!generation_lock.owns_lock()){
+            fail("Another diffusion generation is active",EngineError::DEVICE_ERROR);return output;
+        }
         cancelled_=false;callback_failed_=false;
         if (!validate(params)) return output;
         if (!ctx_) {fail("Diffusion engine is not initialized",EngineError::INVALID_CONFIG);return output;}
         const bool has_init=params.init_image||params.init_view.has_value();
         const bool has_control=params.control_image||params.control_view.has_value();
+        if(params.preview_interval<0||params.preview_interval>50||
+           (params.preview_interval&&!progress_observer_)){
+            fail("Decoded previews require a progress observer and interval 1–50",EngineError::INVALID_PARAMS);return output;
+        }
+        if(params.preview_interval&&!capabilities().supports_decoded_preview){
+            fail("Decoded previews are not qualified for this context",EngineError::UNSUPPORTED);return output;
+        }
+
         Options options(sd_img_gen_opt_create(), &sd_opt_free);
         if (!options) { fail("Unable to allocate image options"); return output; }
         if (!set(options.get(), "prompt", params.prompt) ||
@@ -158,6 +173,17 @@ public:
             fail(upstream_error("Invalid LoRA"));return output;
         }
 
+        // Keep the borrowed callback target valid only during this request.
+        struct PreviewRegistration {
+            bool active=false;
+            ~PreviewRegistration(){if(active)sd_set_preview_callback(nullptr,"none",0,false,false,nullptr);}
+        } preview;
+        if(params.preview_interval){
+            if(sd_set_preview_callback(&preview_trampoline,"tae",params.preview_interval,true,false,this)!=SD_STATUS_OK){
+                fail(upstream_error("Unable to register decoded preview"));return output;
+            }
+            preview.active=true;
+        }
         sd_result_t* raw = nullptr;
         generation_started_=std::chrono::steady_clock::now();
         const auto status=sd_generate_image(ctx_, options.get(), &raw);
@@ -223,6 +249,7 @@ public:
         framework::EngineCapabilities c;
         c.supports_cancellation=true;
         c.max_controlnets=ctx_&&sd_ctx_has_control_net(ctx_)?1u:0u;
+        c.supports_decoded_preview=ctx_&&model_version()=="SD 1.x";
         c.supports_multi_lora=ctx_&&model_version()=="SD 1.x";
         c.max_loras=c.supports_multi_lora?max_runtime_loras:0;
         return c;
@@ -350,6 +377,28 @@ private:
             self->cancel_current_generation();
         }
     }
+    static void preview_trampoline(int step,int count,const sd_tensor_t* const* frames,bool noisy,void* data) noexcept {
+        auto* self=static_cast<StableDiffusionBackend*>(data);
+        if(!self||self->cancelled_||self->callback_failed_||!self->progress_observer_||noisy||count!=1||!frames)return;
+        const auto* tensor=frames[0];
+        if(!tensor||sd_tensor_type(tensor)!=SD_TENSOR_U8||sd_tensor_rank(tensor)!=3)return;
+        const auto c=sd_tensor_dim(tensor,0),w=sd_tensor_dim(tensor,1),h=sd_tensor_dim(tensor,2);
+        size_t bytes=0;
+        if((c!=3&&c!=4)||w<=0||h<=0||w>16384||h>16384||
+            !checked_size(uint32_t(w),uint32_t(h),uint32_t(c),bytes)||bytes!=sd_tensor_byte_size(tensor))return;
+        framework::ImageView view{static_cast<const uint8_t*>(sd_tensor_data(tensor)),bytes,uint32_t(w),uint32_t(h),0,
+            c==3?framework::PixelFormat::RGB8:framework::PixelFormat::RGBA8};
+        if(!view.valid())return;
+        const auto info=sd_get_preview_info();
+        try {
+            const float elapsed=std::chrono::duration<float>(std::chrono::steady_clock::now()-self->generation_started_).count();
+            if(!self->progress_observer_({static_cast<int>(std::min<int64_t>(std::abs(int64_t(step)),std::numeric_limits<int>::max())),info.total_steps,elapsed,view}))
+                self->cancel_current_generation();
+        }catch(...){
+            self->callback_failed_=true;self->cancel_current_generation();
+        }
+    }
+    inline static std::mutex generation_slot_;
     sd_ctx_t* ctx_ = nullptr;
     std::string lora_path_;
     std::string last_error_;

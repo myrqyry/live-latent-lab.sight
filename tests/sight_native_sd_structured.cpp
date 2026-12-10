@@ -47,6 +47,34 @@ int main(int argc,char**argv){
     CHECK(engine.generate_result(p).error==lll::framework::EngineError::INTERNAL_ERROR);
     CHECK(engine.set_progress_observer({}));
     CHECK(engine.generate_result(p).value.data==baseline.data);
+    auto preview_request=p;
+    preview_request.steps=8;preview_request.strength=.85f;
+    const auto without_preview=engine.generate_result(preview_request);
+    CHECK(without_preview.ok());
+    CHECK(engine.capabilities().supports_decoded_preview);
+    preview_request.preview_interval=1;
+    int preview_count=0;bool intermediate=false,competing_rejected=false;
+    Backend competing;
+    CHECK(engine.set_progress_observer([&](const lll::framework::ProgressInfo& info){
+        if(info.preview){
+            if(!info.preview->valid()||info.preview->width!=128||info.preview->height!=128||
+               info.step<=0||info.total_steps<info.step)throw std::runtime_error("invalid preview");
+            ++preview_count;intermediate|=info.step<info.total_steps;
+            if(preview_count==1)competing_rejected=competing.generate_result(p).error==lll::framework::EngineError::DEVICE_ERROR;
+        }
+        return true;
+    }));
+    const auto with_preview=engine.generate_result(preview_request);
+    CHECK(with_preview.ok()&&with_preview.value.data==without_preview.value.data&&preview_count>1&&intermediate&&competing_rejected);
+    CHECK(engine.set_progress_observer([&](const lll::framework::ProgressInfo& info){return !info.preview;}));
+    CHECK(engine.generate_result(preview_request).error==lll::framework::EngineError::CANCELLED);
+    CHECK(engine.set_progress_observer({}));
+    CHECK(engine.generate_result(preview_request).error==lll::framework::EngineError::INVALID_PARAMS);
+    int stray=0;
+    CHECK(engine.set_progress_observer([&](const lll::framework::ProgressInfo& info){if(info.preview)++stray;return true;}));
+    CHECK(engine.generate_result(p).value.data==baseline.data&&stray==0);
+    CHECK(engine.set_progress_observer({}));
+    std::printf("SD_DECODED_PREVIEW count=%d final_exact=1 cancel=1 restored=1\n",preview_count);
     if(argc==5){
         using lll::framework::EngineError;
         using lll::framework::LoRASpec;

@@ -140,7 +140,7 @@ int main(int argc, char** argv) {
                             "vae_path", "taesd_path", "clip_l_path", "llm_path", "lora_path", "runtime_lora_stack", "lora_weight", "lora_path_2", "lora_weight_2", "prompt",
                             "sampler_name", "scheduler_name", "cache_mode", "distilled_guidance",
                             "feedback_guide","controlnet_path","guide_depth_model","continuous_denoise",
-                            "rotation_deg","seed_stride","refresh_interval","stop_generation","motion_schedule","prompt_schedule","preview_ms","frame_limit","exposure_strength","vram_limit_mb"}) {
+                            "rotation_deg","seed_stride","refresh_interval","stop_generation","motion_schedule","prompt_schedule","preview_ms","step_preview_interval","frame_limit","exposure_strength","vram_limit_mb"}) {
         if (!obs_properties_get(props, key)) {
             std::fprintf(stderr, "Missing OBS generator property: %s\n", key);
             obs_properties_destroy(props); obs_shutdown(); return 7;
@@ -157,6 +157,7 @@ int main(int argc, char** argv) {
         obs_data_get_int(settings, "height") == 512 &&
         obs_data_get_int(settings, "seed") == -1&&
         obs_data_get_int(settings,"frame_limit")==0&&obs_data_get_double(settings,"exposure_strength")==0.&&
+        obs_data_get_int(settings,"step_preview_interval")==0&&
         !obs_data_get_bool(settings,"runtime_lora_stack")&&obs_data_get_double(settings,"lora_weight")==1.&&obs_data_get_double(settings,"lora_weight_2")==1.;
     bool passed=valid_defaults&&preview(source).available;
     obs_data_set_string(settings,"device","cpu");
@@ -223,6 +224,12 @@ int main(int argc, char** argv) {
             obs_data_set_string(settings,"motion_schedule","0: zoom=1, pan_x=0, denoise=.2\n2: zoom=1.02, pan_x=4, denoise=.4");
             obs_data_set_string(settings,"prompt_schedule","1: illustration of an ocean coast, waves and clouds");
         }
+        const bool step_preview=std::getenv("SIGHT_SD_FEEDBACK_STEP_PREVIEW")!=nullptr;
+        if(step_preview){
+            obs_data_set_int(settings,"step_preview_interval",1);
+            obs_data_set_int(settings,"steps",16);
+            obs_data_set_double(settings,"denoising_strength",.85);
+        }
         const char*lora1=std::getenv("SIGHT_SD_FEEDBACK_LORA1");
         const char*lora2=std::getenv("SIGHT_SD_FEEDBACK_LORA2");
         if(lora1&&lora2){
@@ -255,6 +262,7 @@ int main(int argc, char** argv) {
         int64_t mid_frame=0;int64_t distinct=0;uint64_t last_hash=0;
         for(int i=0;i<4500;++i){
             const auto current=stats(source);
+            if(step_preview){std::vector<uint8_t> intermediate;draw(source,intermediate);}
             if(current.frames>0&&(smooth||current.frames>seen)){
                 if(!draw(source,latest)||!valid_rgb(latest))break;
                 auto hash=checksum(latest);
@@ -305,6 +313,20 @@ int main(int argc, char** argv) {
         for(int i=0;i<1000&&stats(source).loaded;++i)std::this_thread::sleep_for(std::chrono::milliseconds(20));
         const auto after=stats(source);
         const bool stopped_cleanly=!after.loaded&&!after.running&&after.frames==stopped.frames;
+        if(step_preview){
+            calldata_t args;calldata_init(&args);
+            const bool available=proc_handler_call(obs_source_get_proc_handler(source),"sight_generator_step_preview_stats_v1",&args);
+            const auto count=calldata_int(&args,"draws");
+            const bool active=calldata_bool(&args,"active");calldata_free(&args);
+            std::vector<uint8_t> final_pixels;
+            const bool final_draw=draw(source,final_pixels)&&valid_rgb(final_pixels);
+            calldata_init(&args);
+            proc_handler_call(obs_source_get_proc_handler(source),"sight_generator_step_preview_stats_v1",&args);
+            const bool quiet=calldata_int(&args,"draws")==count;calldata_free(&args);
+            passed &= available&&count>0&&!active&&final_draw&&quiet;
+            std::printf("SD_STEP_PREVIEW draws=%lld active=%d quiet=%d pass=%d\n",(long long)count,int(active),int(quiet),int(available&&count>0&&!active&&final_draw&&quiet));
+        }
+
         if(smooth){
             bool final_draw=draw(source,latest)&&valid_rgb(latest)&&preview(source).phase==1.f;
             std::printf("preview_midpoint=%d settled=%d draws=%lld stop_exact=%d mid_hash=%016llx settled_hash=%016llx\n",

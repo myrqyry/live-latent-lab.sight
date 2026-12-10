@@ -32,7 +32,7 @@ struct LoRASpec { std::string path; float weight=1.f; };
 struct EngineCapabilities {
     uint32_t max_width=0,max_height=0,resolution_multiple=0; // unknown
     uint32_t max_controlnets=0,max_loras=0;
-    bool supports_taesd_preview=false,supports_cancellation=false;
+    bool supports_taesd_preview=false,supports_decoded_preview=false,supports_cancellation=false;
     bool supports_transitions=false,supports_multi_lora=false;
     std::vector<std::string> samplers,schedulers;
 };
@@ -86,6 +86,7 @@ public:
         std::optional<ImageView> init_view,control_view;
         // Absent preserves configured default; explicit empty disables it.
         std::optional<std::vector<LoRASpec>> loras;
+        int preview_interval=0; // zero disables decoded step previews
         
         // Backend specific (defaults to -1/default)
         int sample_method = -1; // Legacy OBS scene ID; -1 uses model defaults

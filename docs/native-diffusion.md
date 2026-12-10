@@ -133,3 +133,32 @@ Set local SIGHT_SD_TEST_LORA1 and SIGHT_SD_TEST_LORA2 CMake cache paths
 to compatible adapters alongside the existing model and TAESD paths.
 No model or adapter weights are included in the source or distribution.
 Adapter file licenses remain separate from the plugin license.
+
+
+## Decoded denoising previews (SD 1.x)
+
+Set Generator's **Denoising preview interval (steps, 0 = off)** to a
+positive interval (1–50) to display real decoded intermediate sampling
+images. This adds decoder work and displays the previews in the OBS
+source, including program output. The default remains off. Only the
+completed image enters recursive feedback, exposure processing or export.
+
+The pinned engine exposes a process-global preview callback. The adapter
+serializes generations across its instances, including requests without
+previews, and unregisters the callback on every exit. The synchronous
+observer may cancel generation; preview data is borrowed only during the
+callback. The OBS worker copies the latest image into a bounded mailbox,
+and the graphics lane uploads it to a separate texture. Request and epoch
+checks prevent cancelled or obsolete previews from replacing output.
+
+Real CUDA acceptance decoded six previews, rejected a competing generation,
+confirmed byte-identical final output with and without previews, cancelled
+from a preview callback, and verified recovery without stray previews.
+A three-frame real OBS run recorded 69 intermediate draws, stopped drawing
+previews after completion, and exported three distinct completed frames
+with byte-exact final output. Timing overhead and other model families
+remain unqualified.
+
+Reproduce with the existing local SD1 checkpoint and TAESD configured:
+
+    ctest --test-dir build-public -R 'sight_native_sd_(structured_cuda|step_preview_real_obs)' --output-on-failure

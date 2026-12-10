@@ -112,6 +112,14 @@ struct image_gen_data {
     gs_texture_t *previous_texture=nullptr;
     gs_effect_t *preview_effect=nullptr;
     gs_texture_t *preview_flow_texture=nullptr;
+    // Intermediate images never replace the completed feedback texture.
+    gs_texture_t *step_texture=nullptr;
+    std::mutex step_mutex;
+    std::vector<uint8_t> step_pixels;
+    uint32_t step_width=0,step_height=0;
+    uint64_t step_pending_request=0,step_uploaded_request=0,step_uploaded_epoch=0,step_pending_epoch=0;
+    std::atomic<uint64_t> step_active_request{0},step_draws{0};
+    std::atomic<int> step_preview_interval{0};
     sight::sd::PreviewFlowResult pending_flow{};
     float displayed_flow_coverage=0;
     std::atomic<bool> preview_flow{false};
@@ -250,7 +258,7 @@ static void worker_func(image_gen_data *d) {
     sight::sd::ExposureAnchor exposure;
     std::string anchor_prompt;
     sight::sd::PreviewFlow preview_flow_estimator;
-    uint64_t run=0,frame=0;
+    uint64_t run=0,frame=0,step_request_sequence=0;
     int64_t base_seed=42;
     sight::sd::AnimationSchedule schedule;
     std::string parsed_motion,parsed_prompts;
@@ -401,8 +409,35 @@ static void worker_func(image_gen_data *d) {
                 p.control_view=lll::framework::ImageView{guide.data(),guide.size(),p.width,p.height,0,lll::framework::PixelFormat::RGB8};p.control_strength=animation.control_strength;
             }
             set_status(d,recursive?"Generating feedback frame":"Generating initial image");
-            backend.set_progress_observer([&](const auto&){return !stale(id);});
-            auto generated=backend.generate_result(p);backend.set_progress_observer({});
+            p.preview_interval=d->step_preview_interval.load();
+            const auto request=++step_request_sequence;
+            // RAII clears visibility even when generation throws or is cancelled.
+            struct StepScope {
+                std::atomic<uint64_t>& active;
+                ~StepScope(){active=0;}
+            } step_scope{d->step_active_request};
+            if(p.preview_interval)d->step_active_request=request;
+            if(!backend.set_progress_observer([&](const lll::framework::ProgressInfo& info){
+                if(stale(id))return false;
+                if(info.preview&&d->step_preview_interval.load()){
+                    const auto& view=*info.preview;
+                    if(view.valid()&&view.width==p.width&&view.height==p.height){
+                        std::unique_lock lock(d->step_mutex,std::try_to_lock);
+                        if(lock.owns_lock()){
+                            d->step_pixels.resize(size_t(view.width)*view.height*4);
+                            for(uint32_t y=0;y<view.height;++y)for(uint32_t x=0;x<view.width;++x){
+                                auto*dst=d->step_pixels.data()+(size_t(y)*view.width+x)*4;
+                                const auto*src=view.pixel(x,y);
+                                dst[0]=src[0];dst[1]=src[1];dst[2]=src[2];dst[3]=255;
+                            }
+                            d->step_width=view.width;d->step_height=view.height;
+                            d->step_pending_epoch=id;d->step_pending_request=request;
+                        }
+                    }
+                }
+                return !stale(id);
+            }))throw std::runtime_error(backend.last_error());
+            auto generated=backend.generate_result(p);d->step_active_request=0;backend.set_progress_observer({});
             if(stale(id))continue;
             if(!generated.ok())throw std::runtime_error(generated.message);
             auto output=std::move(generated.value);
@@ -526,6 +561,11 @@ static void *create(obs_data_t *settings, obs_source_t *context) {
         calldata_set_float(args,"phase",d->preview_progress.load());
         calldata_set_bool(args,"available",d->preview_effect!=nullptr);
     },data);
+    proc_handler_add(proc,"void sight_generator_step_preview_stats_v1(out int draws,out bool active)",[](void*ctx,calldata_t*args){
+        auto*d=static_cast<image_gen_data*>(ctx);
+        calldata_set_int(args,"draws",d->step_draws.load());
+        calldata_set_bool(args,"active",d->step_active_request.load()!=0);
+    },data);
     proc_handler_add(proc,"void sight_generator_preview_flow_stats_v1(out int draws,out float coverage)",[](void*ctx,calldata_t*args){
         auto*d=static_cast<image_gen_data*>(ctx);
         calldata_set_int(args,"draws",d->flow_draws.load());
@@ -544,6 +584,7 @@ static void destroy(void *data) {
     obs_enter_graphics();
     if (d->texture) gs_texture_destroy(d->texture);
     if(d->previous_texture)gs_texture_destroy(d->previous_texture);
+    if(d->step_texture)gs_texture_destroy(d->step_texture);
     if(d->preview_effect)gs_effect_destroy(d->preview_effect);
     if(d->preview_flow_texture)gs_texture_destroy(d->preview_flow_texture);
     obs_leave_graphics();
@@ -637,6 +678,7 @@ static void update(void *data, obs_data_t *settings) {
     j.depth_model=obs_data_get_string(settings,"guide_depth_model");
     j.motion_schedule=obs_data_get_string(settings,"motion_schedule");
     j.prompt_schedule=obs_data_get_string(settings,"prompt_schedule");
+    d->step_preview_interval=int(std::clamp<int64_t>(obs_data_get_int(settings,"step_preview_interval"),0,50));
     d->preview_ms=unsigned(std::clamp<int64_t>(obs_data_get_int(settings,"preview_ms"),0,2000));
 #ifdef SIGHT_HAVE_DENSE_FLOW
     d->preview_flow=obs_data_get_bool(settings,"preview_flow");
@@ -704,6 +746,8 @@ static obs_properties_t *get_properties(void *data) {
     obs_properties_add_text(props, S_NEGATIVE_PROMPT, "Negative Prompt", OBS_TEXT_DEFAULT);
     obs_properties_add_path(props, S_INIT_IMAGE, "Init Image (Optional)", OBS_PATH_FILE, "*.png *.jpg *.jpeg", NULL);
     
+    auto*step_preview=obs_properties_add_int_slider(props,"step_preview_interval","Denoising preview interval (steps, 0 = off)",0,50,1);
+    obs_property_set_long_description(step_preview,"SD 1.x only. Show decoded intermediate sampling images. Adds decoder work; final image and feedback use completed frames only. These previews are visible in the OBS source, including program output.");
     obs_properties_add_int(props, S_WIDTH, "Width", 128, 1024, 64);
     obs_properties_add_int(props, S_HEIGHT, "Height", 128, 1024, 64);
     obs_properties_add_int(props, S_STEPS, "Steps", 1, 50, 1);
@@ -792,6 +836,7 @@ static void get_defaults(obs_data_t* settings) {
     obs_data_set_default_string(settings,"feedback_guide","off");
     obs_data_set_default_double(settings,"control_strength",.65);
     obs_data_set_default_int(settings,"preview_ms",0);
+    obs_data_set_default_int(settings,"step_preview_interval",0);
     obs_data_set_default_int(settings,"frame_limit",0);
     obs_data_set_default_double(settings,"exposure_strength",0.);
 }
@@ -802,6 +847,21 @@ static uint32_t get_height(void *data) { return ((image_gen_data*)data)->height;
 static void video_render(void *data, gs_effect_t *) {
     auto*d=static_cast<image_gen_data*>(data);
     const auto now=os_gettime_ns();
+    const auto request=d->step_active_request.load();
+    if(request&&d->step_preview_interval.load()&&d->trigger_generation.load()){
+        std::unique_lock lock(d->step_mutex,std::try_to_lock);
+        if(lock.owns_lock()&&d->step_pending_request==request&&d->step_pending_epoch==d->epoch.load()){
+            if(d->step_texture&&(gs_texture_get_width(d->step_texture)!=d->step_width||gs_texture_get_height(d->step_texture)!=d->step_height)){
+                gs_texture_destroy(d->step_texture);d->step_texture=nullptr;
+            }
+            if(!d->step_texture)d->step_texture=gs_texture_create(d->step_width,d->step_height,GS_RGBA,1,nullptr,GS_DYNAMIC);
+            if(d->step_texture){
+                gs_texture_set_image(d->step_texture,d->step_pixels.data(),d->step_width*4,false);
+                d->step_uploaded_request=request;d->step_uploaded_epoch=d->step_pending_epoch;
+                d->step_pending_request=0;
+            }
+        }
+    }
     {
         std::unique_lock lock(d->curr_mutex,std::try_to_lock);
         if(lock.owns_lock()&&d->new_texture_ready){
@@ -834,6 +894,22 @@ static void video_render(void *data, gs_effect_t *) {
                 d->blend_started=now;d->displayed_key=key;d->new_texture_ready=false;
             }
         }
+    }
+    if(request&&d->step_active_request.load()==request&&d->step_preview_interval.load()&&d->trigger_generation.load()&&
+       d->step_texture&&d->step_uploaded_request==request&&d->step_uploaded_epoch==d->epoch.load()){
+        if(auto*active=gs_get_effect()){
+            if(auto*image=gs_effect_get_param_by_name(active,"image")){
+                gs_effect_set_texture(image,d->step_texture);
+                gs_draw_sprite(d->step_texture,0,d->width,d->height);
+                ++d->step_draws;
+            }
+        }else{
+            auto*base=obs_get_base_effect(OBS_EFFECT_DEFAULT);
+            gs_effect_set_texture(gs_effect_get_param_by_name(base,"image"),d->step_texture);
+            while(gs_effect_loop(base,"Draw"))gs_draw_sprite(d->step_texture,0,d->width,d->height);
+            ++d->step_draws;
+        }
+        d->preview_progress=1;d->drawn_flow_coverage=0;return;
     }
     if(!d->texture)return;
     const bool smooth=d->preview_effect&&d->previous_texture&&d->preview_ms&&

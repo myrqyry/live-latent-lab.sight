@@ -1,5 +1,9 @@
 # Candidate status
 
+## Intermediate denoising previews — 2026-12-10
+
+Ported opt-in SD1.x decoded sampling previews with scoped process-global callback registration, exclusive generation admission, cooperative cancellation and a separate OBS display mailbox. The regression failed to compile before implementation. Nine focused CTests passed (37.19 s), including real CUDA structured inference, six decoded previews, byte-exact final output, competing-request refusal, callback cancellation and recovery, and a three-frame OBS run with 69 intermediate draws and byte-exact final export. Existing LoRA, recursive and live diffusion regressions passed. Preview is visible in program when enabled; no intermediate image enters feedback or export. No new external assets or runtime binary imported. Full 184-test suite, preview performance and other model families remain unqualified. See [decoded previews](docs/native-diffusion.md#decoded-denoising-previews-sd-1x).
+
 ## Live two-adapter LoRA mixing — 2026-12-10
 
 Ported opt-in SD1.x Generator mixing with two independent weighted adapters, per-generation validation and retained base context. The typed-stack test failed to compile before implementation. Seven focused CTests passed (27.89 s), including real CUDA adapter mixing, rejection and byte-exact baseline recovery, and a five-frame OBS run with a live weight edit from 0.70 to 0.25 on one context. The legacy default remains unchanged. No checkpoint, adapter, SDK or runtime binary imported. The complete 183-test configuration was not rerun; cross-platform support and other model families remain unqualified. See [live LoRA mixing](docs/native-diffusion.md#live-lora-mixing-sd-1x).
