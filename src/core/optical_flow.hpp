@@ -15,6 +15,7 @@
  * This is a fast approximation suitable for real-time OBS use.
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -133,7 +134,7 @@ private:
     void to_grayscale(const uint8_t* rgba, uint8_t* gray, int width, int height);
     
     // Compute SAD between two blocks
-    int compute_sad(const uint8_t* prev, const uint8_t* curr, int width,
+    int compute_sad(const uint8_t* prev, const uint8_t* curr, int width, int height,
                     int bx, int by, int dx, int dy);
     
     // Search for best match in search window

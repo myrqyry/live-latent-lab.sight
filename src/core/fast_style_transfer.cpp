@@ -1,4 +1,5 @@
 #include "fast_style_transfer.hpp"
+#include "style_rgb_resize.hpp"
 #include <onnxruntime_cxx_api.h>
 #include <algorithm>
 #include <iostream>
@@ -80,58 +81,10 @@ bool FastStyleTransfer::load(const std::string& model_path) {
     }
 }
 
-// Helper: Resize Bilinear (Standard implementation)
-static void resize_bilinear_rgb(const uint8_t* src, int sys_w, int sys_h, 
-                                float* dst_r, float* dst_g, float* dst_b, int dst_w, int dst_h) {
-                                
-    float x_ratio = (float)(sys_w > 1 ? sys_w - 1 : 0) / (dst_w > 1 ? dst_w - 1 : 1);
-    float y_ratio = (float)(sys_h > 1 ? sys_h - 1 : 0) / (dst_h > 1 ? dst_h - 1 : 1);
-    
-    for (int y = 0; y < dst_h; y++) {
-        for (int x = 0; x < dst_w; x++) {
-            float gx = x * x_ratio;
-            float gy = y * y_ratio;
-            int gxi = (int)gx;
-            int gyi = (int)gy;
-            
-            float tx = gx - gxi;
-            float ty = gy - gyi;
-            
-            int idx00 = (gyi * sys_w + gxi) * 3;
-            int idx10 = (gyi * sys_w + (gxi + 1)) * 3;
-            int idx01 = ((gyi + 1) * sys_w + gxi) * 3;
-            int idx11 = ((gyi + 1) * sys_w + (gxi + 1)) * 3;
-            
-            // Channel 0 (Red) - assuming standard packing, but wait
-            // ONNX models often expect RGB or BGR.
-            // FastNeuralStyle (mosaic-9) expects: Float32 [1, 3, H, W]
-            // We'll write to planar destination directly
-            
-            int dst_idx = (y * dst_w + x);
-            
-            // Helper for 3 channels
-            for(int c=0; c<3; c++) {
-                 float c00 = src[idx00 + c];
-                 float c10 = src[idx10 + c];
-                 float c01 = src[idx01 + c];
-                 float c11 = src[idx11 + c];
-                 
-                 float interpolated = (1 - tx) * (1 - ty) * c00 + 
-                                       tx * (1 - ty) * c10 + 
-                                       (1 - tx) * ty * c01 + 
-                                       tx * ty * c11;
-                 
-                 if (c==0) dst_r[dst_idx] = interpolated;
-                 if (c==1) dst_g[dst_idx] = interpolated;
-                 if (c==2) dst_b[dst_idx] = interpolated;
-            }
-        }
-    }
-}
-
 bool FastStyleTransfer::process(const uint8_t* input_rgb, int width, int height, 
                                 uint8_t* output_rgb, int out_width, int out_height) {
-    if (!is_ready() || !input_rgb || !output_rgb) return false;
+    if (!is_ready() || !input_rgb || !output_rgb ||
+        width <= 0 || height <= 0 || out_width <= 0 || out_height <= 0) return false;
 
     try {
         // Prepare Input

@@ -81,7 +81,7 @@ void OpticalFlow::to_grayscale(const uint8_t* rgba, uint8_t* gray, int width, in
     }
 }
 
-int OpticalFlow::compute_sad(const uint8_t* prev, const uint8_t* curr, int width,
+int OpticalFlow::compute_sad(const uint8_t* prev, const uint8_t* curr, int width, int height,
                               int bx, int by, int dx, int dy) {
     const int bs = config_.block_size;
     int sad = 0;
@@ -90,11 +90,12 @@ int OpticalFlow::compute_sad(const uint8_t* prev, const uint8_t* curr, int width
         for (int x = 0; x < bs; ++x) {
             int px = bx + x;
             int py = by + y;
+            if (px >= width || py >= height) continue;
             int sx = px + dx;
             int sy = py + dy;
             
             // Bounds checking (treat out of bounds as high cost)
-            if (sx < 0 || sx >= width || sy < 0) {
+            if (sx < 0 || sx >= width || sy < 0 || sy >= height) {
                 sad += 255;
                 continue;
             }
@@ -120,8 +121,10 @@ void OpticalFlow::search_block(const uint8_t* prev, const uint8_t* curr,
     // Full search in search range
     for (int dy = -sr; dy <= sr; ++dy) {
         for (int dx = -sr; dx <= sr; ++dx) {
-            int sad = compute_sad(prev, curr, width, bx, by, dx, dy);
-            if (sad < best_sad) {
+            int sad = compute_sad(prev, curr, width, height, bx, by, dx, dy);
+            // Prefer the smallest displacement when texture is ambiguous.
+            if (sad < best_sad || (sad == best_sad &&
+                std::abs(dx) + std::abs(dy) < std::abs(best_dx) + std::abs(best_dy))) {
                 best_sad = sad;
                 best_dx = dx;
                 best_dy = dy;
@@ -197,7 +200,8 @@ void OpticalFlow::interpolate_flow(int width, int height) {
 }
 
 bool OpticalFlow::compute(const uint8_t* prev, const uint8_t* curr, int width, int height) {
-    if (!prev || !curr || width <= 0 || height <= 0) {
+    if (!prev || !curr || width <= 0 || height <= 0 ||
+        config_.block_size <= 0 || config_.search_range < 0) {
         return false;
     }
     
@@ -209,8 +213,10 @@ bool OpticalFlow::compute(const uint8_t* prev, const uint8_t* curr, int width, i
     block_dy_.resize(blocks_x_ * blocks_y_);
     
     // Save previous flow for temporal smoothing
-    if (ready_) {
+    if (ready_ && flow_.width == width && flow_.height == height) {
         flow_prev_ = flow_;
+    } else {
+        ready_ = false;
     }
     
     // Compute block-level flow

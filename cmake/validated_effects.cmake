@@ -641,6 +641,14 @@ target_include_directories(sight_hand_frame_dedup_test PRIVATE src)
 target_compile_options(sight_hand_frame_dedup_test PRIVATE -UNDEBUG)
 add_test(NAME sight_hand_frame_dedup_unit COMMAND sight_hand_frame_dedup_test)
 
+add_executable(sight_legacy_optical_flow_test
+    tests/legacy_optical_flow_test.cpp src/core/optical_flow.cpp)
+target_include_directories(sight_legacy_optical_flow_test PRIVATE src)
+add_test(NAME sight_legacy_optical_flow_unit COMMAND sight_legacy_optical_flow_test)
+add_executable(sight_style_rgb_resize_test tests/style_rgb_resize_test.cpp)
+target_include_directories(sight_style_rgb_resize_test PRIVATE src)
+add_test(NAME sight_style_rgb_resize_unit COMMAND sight_style_rgb_resize_test)
+
 add_executable(sight_face_quality_test tests/face_quality_test.cpp)
 target_include_directories(sight_face_quality_test PRIVATE src)
 target_compile_options(sight_face_quality_test PRIVATE -UNDEBUG)
