@@ -1,5 +1,9 @@
 # Candidate status
 
+## Expressive native Live2D parameter mixing — 2026-12-10
+
+Ported original project-owned face/body/audio mapping, bounded acoustic articulation, worker-owned audio capture and explicit lip-sync precedence. Public immutable tracking reads retained. The intake regression failed to compile before implementation. Five focused CTests passed (7.37 s), including real SDK-local Cubism 6.0.1 Haru body/brow rendering and Mao audio-driven mouth rendering, with loss, mute, removal and independent-instance checks. Nine further VRM/tracking regressions passed (4.93 s); the configured build succeeded. Synthetic acoustic vowel and precedence tests passed; natural speech articulation is not qualified. No proprietary SDK files, sample avatars, portable-avatar implementation or enabled binary added to the repository. The SDK-enabled build is local development only; redistribution remains separately gated. The complete configured suite was not rerun. See [Live2D mixing](docs/live2d-native.md#face-body-and-audio-mixing).
+
 ## Composite thin/thick ControlNet guide — 2026-12-10
 
 Ported opt-in edge mixing into the public OpenCV feedback path, retaining existing Canny, tile and model-backed depth guidance. Validated blend endpoints, radius zero, invalid thresholds, nonfinite mix, input alias rejection and workspace reuse. Regression failed to compile before implementation; six focused CTests passed (41.10 s), including actual SD1.x CPU Canny ControlNet in OBS and recursive CUDA generation. CPU was selected explicitly because available GPU VRAM was below the existing 6000 MiB guided cold-admission threshold; no fallback or guard relaxation. This is a single ControlNet, not simultaneous multi-model conditioning. No new model files, dependency or binary imported. CUDA guided execution and the complete 185-test configuration remain unqualified. See [composite guidance](docs/native-diffusion.md#composite-edge-controlnet-conditioning).
@@ -128,11 +132,10 @@ Only original source, tests and documentation were ported; no new model,
 SDK, runtime binary or third-party dependency was introduced. Existing
 redistribution restrictions remain unchanged.
 
-Outstanding port scope: expanded autoframing (object/matte and preview UI),
-and avatar parameter mixing. These
-are not qualified public features. The landmark-based autoframing slice
-is qualified above; object/matte contracts are still absent. Native diffusion and its
-controls need a separately configured and tested runtime.
+Outstanding port scope: expanded autoframing (object/matte and preview UI).
+The landmark-based autoframing slice is qualified above; object/matte
+contracts are still absent. Native diffusion has separate optional-runtime
+qualification above.
 
 ## Depth of field, noise-tolerant tracking and legacy vision fixes
 

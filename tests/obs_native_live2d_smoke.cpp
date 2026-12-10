@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <filesystem>
+#include <util/platform.h>
 using Frame=std::vector<uint8_t>;
 constexpr unsigned W=512,H=768;
 static Frame draw(obs_source_t* source){
@@ -43,6 +44,15 @@ static bool transparent(const Frame& f){return f.size()==W*H*4&&f[3]==0&&f[W*4-1
 static bool solid_color(const Frame& f){size_t n=0;for(size_t i=0;i<f.size();i+=4)n+=f[i+3]>200&&(std::abs(int(f[i])-int(f[i+2]))>15);return n>500;}
 int main(int argc,char** argv){
     if(argc!=4||!obs_startup("en-US",nullptr,nullptr))return 2;
+    obs_audio_info audio_info{};audio_info.samples_per_sec=48000;audio_info.speakers=SPEAKERS_STEREO;
+    if(!obs_reset_audio(&audio_info)){obs_shutdown();return 5;}
+    obs_source_info tone_info{};
+    tone_info.id="sight_live2d_test_audio";tone_info.type=OBS_SOURCE_TYPE_INPUT;tone_info.output_flags=OBS_SOURCE_AUDIO;
+    tone_info.get_name=[](void*)->const char*{return "Live2D smoke audio";};
+    tone_info.create=[](obs_data_t*,obs_source_t* source)->void*{return source;};
+    tone_info.destroy=[](void*){};
+    obs_register_source(&tone_info);
+    auto* tone=obs_source_create(tone_info.id,"Live2D audio fixture",nullptr,nullptr);
     obs_video_info v{};v.graphics_module="libobs-opengl";v.fps_num=30;v.fps_den=1;
     v.base_width=W;v.base_height=H;v.output_width=W;v.output_height=H;v.output_format=VIDEO_FORMAT_RGBA;v.scale_type=OBS_SCALE_DISABLE;
     if(obs_reset_video(&v)!=OBS_VIDEO_SUCCESS){obs_shutdown();return 3;}
@@ -67,7 +77,7 @@ int main(int argc,char** argv){
             return f.size()==W*H*4&&visible(f)==0&&status.find("offscreen compositing")!=std::string::npos;
         });
         std::cout<<"SIGHT_NATIVE_LIVE2D_UNSUPPORTED rejected="<<rejected<<std::endl;
-        if(a)obs_source_release(a);if(b)obs_source_release(b);obs_shutdown();return !rejected;
+        if(a)obs_source_release(a);if(b)obs_source_release(b);if(tone)obs_source_release(tone);obs_shutdown();return !rejected;
     }
     bool loaded=registered&&wait(a,neutral,[&](const Frame& f){return transparent(f)&&solid_color(f)&&visible(f)>3000&&visible(f)<W*H*9/10;});
     bool second=loaded&&wait(b,other,[&](const Frame& f){return transparent(f)&&visible(f)>3000;});
@@ -98,10 +108,10 @@ int main(int argc,char** argv){
         c=obs_data_create();obs_data_set_string(c,"model_path",argv[2]);obs_source_update(a,c);obs_data_release(c);
         reload=wait(a,missing,[&](const Frame& f){return transparent(f)&&visible(f)>3000;});
     }
-    bool authored=true,expression=true,cleared=true,choices=true;
-    size_t motion_pixels=0,expression_pixels=0;
+    bool authored=true,expression=true,cleared=true,choices=true,body_tracking=true,body_loss=true,brows=true,brow_loss=true,audio_motion=true,audio_loss=true,audio_independent=true,audio_muted=true,audio_removed=true,face_only=true;
+    size_t motion_pixels=0,expression_pixels=0,body_pixels=0,brow_pixels=0,audio_pixels=0;
     if(filename=="Haru.model3.json"){
-        authored=expression=cleared=choices=false;
+        authored=expression=cleared=choices=body_tracking=body_loss=brows=brow_loss=false;
         if(reload){
             // Properties are a snapshot, refreshed when reopened; verify the
             // choices describe successfully parsed authored resources.
@@ -113,9 +123,28 @@ int main(int argc,char** argv){
                     if(std::string(obs_property_list_item_string(list,i))==val)return true;
                 return false;
             };
-            choices=has("motion_group","Idle")&&has("motion_group","TapBody")&&has("expression","F03");
+            choices=has("motion_group","Idle")&&has("motion_group","TapBody")&&has("expression","F03")&&has("body_channel","")&&tone&&has("audio_source_uuid",obs_source_get_uuid(tone));
             if(props)obs_properties_destroy(props);
             Frame stable=draw(a);
+            // Exercise the configured source and real mesh renderer, not just mapping helpers.
+            auto* body_config=obs_data_create();obs_data_set_string(body_config,"body_channel","live2d-body");
+            obs_data_set_double(body_config,"ease_ms",0);
+            obs_source_update(a,body_config);obs_data_release(body_config);
+            sight::TrackingData body;body.world_landmarks.resize(33,{0,0,0,0});
+            body.world_landmarks[11]={.2f,-.5f,.12f,1};body.world_landmarks[12]={-.2f,-.3f,-.12f,1};
+            body.world_landmarks[23]={.1f,0,0,1};body.world_landmarks[24]={-.1f,0,0,1};
+            sight::TrackingSignalBus::publish("live2d-body",owner,sight::TrackingKind::Body,body,W,H);
+            // Body must change the real Haru render without a face publication.
+            body_tracking=wait(a,pose,[&](const Frame& f){body_pixels=changed(stable,f);return body_pixels>500&&visible(f)>3000;});
+            sight::TrackingSignalBus::withdraw("live2d-body",owner);
+            body_loss=wait(a,pose,[&](const Frame& f){return changed(stable,f)<10;});
+            sight::TrackingData brow_face;brow_face.landmarks.resize(478);
+            brow_face.blendshape_names={"browInnerUp","browOuterUpLeft","browOuterUpRight"};
+            brow_face.blendshapes={.9f,.95f,.8f};
+            sight::TrackingSignalBus::publish("live2d-a",owner,sight::TrackingKind::Face,brow_face,W,H);
+            brows=wait(a,pose,[&](const Frame& f){brow_pixels=changed(stable,f);return brow_pixels>10&&visible(f)>3000;});
+            sight::TrackingSignalBus::withdraw("live2d-a",owner);
+            brow_loss=wait(a,pose,[&](const Frame& f){return changed(stable,f)<10;});
             auto* c=obs_data_create();obs_data_set_string(c,"expression","F03");
             obs_source_update(a,c);obs_data_release(c);
             expression=wait(a,pose,[&](const Frame& f){expression_pixels=changed(stable,f);return expression_pixels>10&&visible(f)>3000;});
@@ -135,9 +164,61 @@ int main(int argc,char** argv){
         std::cout<<"SIGHT_LIVE2D_AUTHORED choices="<<choices<<" motion="<<authored<<" motion_pixels="<<motion_pixels
                  <<" expression="<<expression<<" expression_pixels="<<expression_pixels<<" cleared="<<cleared<<std::endl;
     }
+    // Mao has a visible independent mouth-opening binding in the neutral fixture.
+    // Haru exercises authored clips and face/body motion above; its neutral-mouth
+    // binding does not produce detectable pixel movement in this fixture.
+    if(filename=="Mao.model3.json"){
+        audio_motion=audio_loss=audio_independent=audio_muted=audio_removed=face_only=false;
+    }
+    if(filename=="Mao.model3.json"&&reload&&tone){
+        Frame stable=draw(a);
+        auto* audio_config=obs_data_create();
+        obs_data_set_string(audio_config,"audio_source_uuid",obs_source_get_uuid(tone));
+        obs_data_set_int(audio_config,"lip_sync_mode",1);
+        obs_data_set_double(audio_config,"lip_gain",4);obs_data_set_double(audio_config,"ease_ms",0);
+        obs_source_update(a,audio_config);obs_data_release(audio_config);
+        auto pump=[&](float amp){
+            float samples[480];for(unsigned i=0;i<480;++i)samples[i]=amp*std::sin(float(i)*.13f);
+            obs_source_audio packet{};packet.data[0]=reinterpret_cast<const uint8_t*>(samples);
+            packet.data[1]=packet.data[0];packet.frames=480;packet.speakers=SPEAKERS_STEREO;
+            packet.format=AUDIO_FORMAT_FLOAT_PLANAR;packet.samples_per_sec=48000;packet.timestamp=os_gettime_ns();
+            obs_source_output_audio(tone,&packet);
+        };
+        auto move=[&](){
+            for(int i=0;i<100;++i){
+                pump(.6f);pose=draw(a);
+                const auto delta=changed(stable,pose);audio_pixels=std::max(audio_pixels,delta);
+                if(delta>40&&visible(pose)>3000)return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            return false;
+        };
+        audio_motion=move();
+        audio_independent=changed(draw(b),other)==0;
+        audio_loss=wait(a,missing,[&](const Frame& f){return changed(stable,f)<10;});
+        obs_source_set_muted(tone,true);
+        for(int i=0;i<20;++i){pump(.6f);pose=draw(a);std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+        audio_muted=changed(stable,pose)<10;
+        obs_source_set_muted(tone,false);
+        audio_config=obs_data_create();obs_data_set_int(audio_config,"lip_sync_mode",0);
+        obs_source_update(a,audio_config);obs_data_release(audio_config);
+        for(int i=0;i<20;++i){pump(.6f);pose=draw(a);std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+        face_only=changed(stable,pose)<10;
+        audio_config=obs_data_create();obs_data_set_int(audio_config,"lip_sync_mode",2);
+        obs_source_update(a,audio_config);obs_data_release(audio_config);
+        const bool active=move();
+        obs_source_remove(tone);
+        audio_removed=active&&wait(a,missing,[&](const Frame& f){return changed(stable,f)<10;});
+        audio_config=obs_data_create();obs_data_set_string(audio_config,"audio_source_uuid","");
+        obs_source_update(a,audio_config);obs_data_release(audio_config);
+    }
+    std::cout<<"SIGHT_LIVE2D_MODALITIES body="<<body_tracking<<" body_pixels="<<body_pixels<<" body_loss="<<body_loss
+        <<" brows="<<brows<<" brow_pixels="<<brow_pixels<<" brow_loss="<<brow_loss<<std::endl;
+    std::cout<<"SIGHT_LIVE2D_AUDIO motion="<<audio_motion<<" pixels="<<audio_pixels<<" loss="<<audio_loss
+        <<" independent="<<audio_independent<<" muted="<<audio_muted<<" removed="<<audio_removed<<" face_only="<<face_only<<std::endl;
     std::cout<<"SIGHT_NATIVE_LIVE2D registered="<<registered<<" loaded="<<loaded<<" pixels="<<visible(neutral)
         <<" second="<<second<<" tracked="<<tracking<<" changed="<<delta<<" independent="<<independent
         <<" loss="<<loss<<" resize="<<resize<<" invalid="<<invalid<<" reload="<<reload<<std::endl;
-    if(a)obs_source_release(a);if(b)obs_source_release(b);obs_shutdown();
-    return !(registered&&loaded&&second&&tracking&&independent&&loss&&resize&&invalid&&reload&&authored&&expression&&cleared&&choices);
+    if(a)obs_source_release(a);if(b)obs_source_release(b);if(tone)obs_source_release(tone);obs_shutdown();
+    return !(registered&&loaded&&second&&tracking&&independent&&loss&&resize&&invalid&&reload&&authored&&expression&&cleared&&choices&&body_tracking&&body_loss&&brows&&brow_loss&&audio_motion&&audio_loss&&audio_independent&&audio_muted&&audio_removed&&face_only);
 }

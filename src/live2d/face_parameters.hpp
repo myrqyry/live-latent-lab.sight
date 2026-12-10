@@ -12,4 +12,6 @@ std::string_view standard_parameter(std::string_view id);
 // Explicit lip IDs come from the package, not guessed from numeric order.
 Values face_parameters(const TrackingSignal*,const std::vector<Parameter>&,
                        const std::vector<std::string>& lip_ids={});
+Values body_parameters(const TrackingSignal*,const std::vector<Parameter>&);
+Values audio_parameters(float,const std::vector<Parameter>&,const std::vector<std::string>& lip_ids={});
 }

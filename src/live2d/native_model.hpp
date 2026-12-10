@@ -1,6 +1,6 @@
 #pragma once
 #include "model_package.hpp"
-#include "face_parameters.hpp"
+#include "frame_inputs.hpp"
 #include "animation.hpp"
 #include <Live2DCubismCore.h>
 #include <memory>
@@ -55,6 +55,7 @@ struct NativeModel {
     csmVector2 canvas{},origin{};
     float pixels_per_unit=0;
     double elapsed=0;
+    void animate(const FrameInputs& inputs,float dt,bool idle,float ease_ms,const std::string& motion_group,const std::string& expression);
     void animate(const TrackingSignal* face,float dt,bool idle,float ease_ms,const std::string& motion_group,const std::string& expression);
 };
 std::unique_ptr<NativeModel> load_native(const std::filesystem::path&,std::string& error);

@@ -735,7 +735,11 @@ if(SIGHT_CUBISM_SDK_ROOT AND SIGHT_XVFB_RUN)
     add_test(NAME sight_native_live2d_obs_render COMMAND "${SIGHT_XVFB_RUN}" -a
         "$<TARGET_FILE:sight_obs_native_live2d_smoke>" "$<TARGET_FILE:live-latent-lab-sight>"
         "${SIGHT_CUBISM_SDK_ROOT}/Samples/Resources/Haru/Haru.model3.json" "${CMAKE_CURRENT_SOURCE_DIR}/data")
-    set_tests_properties(sight_native_live2d_obs_render PROPERTIES TIMEOUT 60)
+    add_test(NAME sight_native_live2d_obs_audio COMMAND "${SIGHT_XVFB_RUN}" -a
+        "$<TARGET_FILE:sight_obs_native_live2d_smoke>" "$<TARGET_FILE:live-latent-lab-sight>"
+        "${SIGHT_CUBISM_SDK_ROOT}/Samples/Resources/Mao/Mao.model3.json" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_native_live2d_obs_render sight_native_live2d_obs_audio PROPERTIES TIMEOUT 60
+        ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:live-latent-lab-sight>;LD_LIBRARY_PATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}/semantic-test-runtime")
 endif()
 add_executable(sight_value_modulation_test
     tests/value_modulation_test.cpp src/core/value_modulation.cpp

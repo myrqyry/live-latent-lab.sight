@@ -189,8 +189,11 @@ void NativeModel::apply_pose(const Values& authored){
     }
 }
 void NativeModel::animate(const TrackingSignal* face,float dt,bool idle,float ease_ms,const std::string& motion_group,const std::string& expression){
+    animate(FrameInputs{face,nullptr},dt,idle,ease_ms,motion_group,expression);
+}
+void NativeModel::animate(const FrameInputs& inputs,float dt,bool idle,float ease_ms,const std::string& motion_group,const std::string& expression){
     dt=std::clamp(dt,0.f,.1f);elapsed+=dt;
-    const auto values=face_parameters(face,rig,package.lip_ids);
+    const auto values=frame_parameters(inputs,rig,package.lip_ids);
     const std::string selected=idle?motion_group:"";
     if(selected!=active_motion){active_motion=selected;motion_elapsed=0;}
     motion_elapsed+=dt;
