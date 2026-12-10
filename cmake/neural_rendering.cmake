@@ -21,6 +21,15 @@ if(SIGHT_ENABLE_NEURAL_RENDERING)
         data/neural-rendering/worker.py
         DESTINATION data/neural-rendering)
     target_compile_definitions(live-latent-lab-sight PRIVATE SIGHT_HAVE_NEURAL_RENDERING)
+    option(SIGHT_ENABLE_NEURAL_PREVIEW "Enable Qt neural grading comparison" ON)
+    if(SIGHT_ENABLE_NEURAL_PREVIEW)
+        find_package(Qt6 QUIET COMPONENTS Widgets)
+        if(TARGET Qt6::Widgets)
+            target_link_libraries(live-latent-lab-sight PRIVATE Qt6::Widgets ${CMAKE_DL_LIBS})
+            target_compile_definitions(live-latent-lab-sight PRIVATE SIGHT_HAVE_NEURAL_PREVIEW)
+            set(SIGHT_HAVE_NEURAL_PREVIEW TRUE)
+        endif()
+    endif()
     foreach(_smoke_target IN ITEMS sight_obs_effect_render_smoke sight_privacy_text_obs_smoke)
         if(TARGET ${_smoke_target})
             target_compile_definitions(${_smoke_target} PRIVATE SIGHT_SMOKE_EXPECT_NEURAL_RENDERING)
@@ -56,6 +65,16 @@ if(SIGHT_ENABLE_NEURAL_RENDERING)
         target_link_libraries(sight_neural_rendering_obs_test PRIVATE "${SIGHT_OBS_LIBRARY}" pthread ${CMAKE_DL_LIBS})
         add_library(sight_render_pressure_fixture SHARED tests/render-pressure-fixture.cpp)
         target_link_libraries(sight_render_pressure_fixture PRIVATE ${CMAKE_DL_LIBS})
+        if(SIGHT_HAVE_NEURAL_PREVIEW)
+            target_link_libraries(sight_neural_rendering_obs_test PRIVATE Qt6::Widgets)
+            target_compile_definitions(sight_neural_rendering_obs_test PRIVATE SIGHT_HAVE_NEURAL_PREVIEW)
+            add_test(NAME sight_neural_preview_registration
+                COMMAND "${CMAKE_COMMAND}" -E env "SIGHT_NR_REGISTRATION_ONLY=1" "SIGHT_NR_PREVIEW_REGISTRATION=1"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_neural_rendering_obs_test>"
+                "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+            set_tests_properties(sight_neural_preview_registration PROPERTIES TIMEOUT 30)
+        endif()
         add_test(NAME sight_neural_rendering_registration
             COMMAND "${CMAKE_COMMAND}" -E env "SIGHT_NR_REGISTRATION_ONLY=1"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
@@ -64,6 +83,18 @@ if(SIGHT_ENABLE_NEURAL_RENDERING)
         set_tests_properties(sight_neural_rendering_registration PROPERTIES TIMEOUT 30)
         set(SIGHT_NR_TEST_CONFIG "" CACHE FILEPATH "Trusted local Small31 worker test configuration")
         if(SIGHT_NR_TEST_CONFIG)
+            if(SIGHT_HAVE_NEURAL_PREVIEW)
+                foreach(mode IN ITEMS grading dock)
+                    string(TOUPPER "${mode}" mode_upper)
+                    add_test(NAME sight_neural_${mode}_obs
+                        COMMAND "${CMAKE_COMMAND}" -E env "SIGHT_NR_CONFIG=${SIGHT_NR_TEST_CONFIG}"
+                        "SIGHT_NR_${mode_upper}_ONLY=1" "LIBGL_ALWAYS_SOFTWARE=1"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                        "$<TARGET_FILE:sight_neural_rendering_obs_test>"
+                        "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                    set_tests_properties(sight_neural_${mode}_obs PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+                endforeach()
+            endif()
             foreach(mode IN ITEMS pressure counter_pressure adaptive_resolution)
                 string(TOUPPER "${mode}" mode_upper)
                 set(extra "")

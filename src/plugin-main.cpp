@@ -182,11 +182,27 @@ bool obs_module_load(void)
 #ifdef SIGHT_WITH_SETTINGS_PAGE
 void register_sight_settings();
 void unregister_sight_settings();
-void obs_module_post_load(void){register_sight_settings();}
+#endif
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+void register_neural_grading_dock();
+void unregister_neural_grading_dock();
+#endif
+#if defined(SIGHT_WITH_SETTINGS_PAGE) || defined(SIGHT_HAVE_NEURAL_PREVIEW)
+void obs_module_post_load(void){
+#ifdef SIGHT_WITH_SETTINGS_PAGE
+    register_sight_settings();
+#endif
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+    register_neural_grading_dock();
+#endif
+}
 #endif
 
 void obs_module_unload(void)
 {
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+    unregister_neural_grading_dock();
+#endif
 #ifdef SIGHT_WITH_SETTINGS_PAGE
     unregister_sight_settings();
 #endif

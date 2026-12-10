@@ -20,6 +20,29 @@
 #include <mutex>
 #include <utility>
 
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+#include "core/stage_ticket.hpp"
+#include <QApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QImage>
+#include <QLabel>
+#include <QPainter>
+#include <QPushButton>
+#include <QSlider>
+#include <QComboBox>
+#include <QThread>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QPointer>
+#include <QSignalBlocker>
+#include <QShowEvent>
+#include <QHideEvent>
+#include <QCheckBox>
+#include <dlfcn.h>
+#include <unordered_map>
+#endif
+
 namespace {
 using Clock=std::chrono::steady_clock;
 struct Request {
@@ -101,7 +124,32 @@ struct Filter {
     float motion_coverage=0.f;
     Request displayed;
     uint32_t stage_w=0,stage_h=0;
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+    bool grading_open=false; // UI thread
+    uint64_t grading_serial=0;
+    std::atomic<uint64_t> grading_request{0};
+    std::atomic<int64_t> grading_completed{0};
+    std::mutex grading_mutex;
+    struct GradingPair { QImage original,enhanced; };
+    GradingPair grading_result;
+    sight::StageTicket grading_ticket;
+    gs_texrender_t* grading_render=nullptr;
+    gs_stagesurf_t* grading_stage[2]{};
+    uint64_t grading_generation=0;
+    uint32_t grading_w=0,grading_h=0;
+#endif
 };
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+// Registry holds weak identities only. A UI operation must acquire a source
+// reference before looking up its instance; never retain a filter in a dock.
+std::mutex grading_registry_mutex;
+std::unordered_map<obs_source_t*,Filter*> grading_registry;
+Filter* grading_instance(obs_source_t*source){
+    std::lock_guard lock(grading_registry_mutex);
+    const auto i=grading_registry.find(source);
+    return i==grading_registry.end()?nullptr:i->second;
+}
+#endif
 bool compatible(const Request&a,const Request&b){
     return a.generation==b.generation&&
         a.source_w==b.source_w&&a.source_h==b.source_h&&a.precision==b.precision&&a.sync==b.sync&&
@@ -403,10 +451,255 @@ void* create(obs_data_t*s,obs_source_t*source){
     }
     obs_leave_graphics();
     f->worker=std::thread(worker,f);
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+    {std::lock_guard lock(grading_registry_mutex);grading_registry.emplace(source,f);}
+    proc_handler_add(obs_source_get_proc_handler(source),
+        "void sight_neural_rendering_preview_stats_v1(out int completed, out int pending)",
+        [](void*data,calldata_t*d){auto*f=static_cast<Filter*>(data);calldata_set_int(d,"completed",f->grading_completed.load());
+            calldata_set_int(d,"pending",f->grading_request.load()?1:0);},f);
+#endif
     return f;
 }
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+QImage grading_image(const Filter::GradingPair&pair,int mode,int split){
+    if(pair.original.isNull()||pair.enhanced.isNull())return {};
+    QImage result=pair.enhanced.copy();
+    if(mode==0){
+        QPainter painter(&result);
+        const int x=result.width()*split/100;
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.drawImage(QRect(0,0,x,result.height()),pair.original,QRect(0,0,x,result.height()));
+    }else if(mode==1)result=pair.original;
+    else if(mode==3){
+        for(int y=0;y<result.height();++y){
+            auto*d=result.scanLine(y);const auto*a=pair.original.constScanLine(y);const auto*b=pair.enhanced.constScanLine(y);
+            for(int x=0;x<result.width();++x){
+                const int i=x*4;const int v=std::min(255,4*std::max({std::abs(int(a[i])-b[i]),std::abs(int(a[i+1])-b[i+1]),std::abs(int(a[i+2])-b[i+2])}));
+                d[i]=v;d[i+1]=v/3;d[i+2]=0;d[i+3]=255;
+            }
+        }
+    }
+    return result;
+}
+// Only the UI consumes this private snapshot. No scene settings are changed.
+bool grading_dialog(obs_properties_t*,obs_property_t*,void* data){
+    auto*f=static_cast<Filter*>(data);
+    auto*app=qobject_cast<QApplication*>(QCoreApplication::instance());
+    if(!f||!app||app->thread()!=QThread::currentThread()||f->grading_open)return false;
+    auto*retained=obs_source_get_ref(f->source);
+    if(!retained)return false;
+    f->grading_open=true;
+    QDialog dialog;
+    dialog.setObjectName("sightNeuralGrading");
+    dialog.setWindowTitle("lll.sight · Neural grading comparison");
+    dialog.setWindowModality(Qt::ApplicationModal);
+    dialog.resize(720,540);
+    auto*layout=new QVBoxLayout(&dialog);
+    auto*status=new QLabel("Waiting for an enhanced source frame…",&dialog);
+    status->setObjectName("sightGradingStatus");status->setWordWrap(true);
+    auto*canvas=new QLabel(&dialog);canvas->setObjectName("sightGradingImage");
+    canvas->setAlignment(Qt::AlignCenter);canvas->setMinimumSize(320,180);
+    auto*mode=new QComboBox(&dialog);mode->setObjectName("sightGradingMode");
+    mode->addItems({"Split · original / enhanced","Original","Enhanced","Difference · 4× RGB magnitude"});
+    auto*split=new QSlider(Qt::Horizontal,&dialog);split->setObjectName("sightGradingSplit");
+    split->setRange(0,100);split->setValue(50);split->setAccessibleName("Original portion");
+    auto*refresh=new QPushButton("Refresh snapshot",&dialog);refresh->setObjectName("sightGradingRefresh");
+    auto*buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);
+    layout->addWidget(status);layout->addWidget(canvas,1);layout->addWidget(mode);layout->addWidget(split);
+    layout->addWidget(refresh);layout->addWidget(buttons);
+    Filter::GradingPair pair;
+    auto paint=[&](){
+        const auto result=grading_image(pair,mode->currentIndex(),split->value());
+        if(!result.isNull())canvas->setPixmap(QPixmap::fromImage(result).scaled(canvas->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+    };
+    QTimer timer;timer.setInterval(75);int attempts=0;
+    auto cancel=[&](){std::lock_guard lock(f->grading_mutex);f->grading_request=0;f->grading_result={};};
+    auto request=[&](){
+        std::lock_guard lock(f->grading_mutex);
+        pair={};canvas->clear();status->setText("Waiting for an enhanced source frame…");
+        f->grading_result={};f->grading_request=++f->grading_serial;attempts=0;timer.start();
+    };
+    QObject::connect(&timer,&QTimer::timeout,&dialog,[&](){
+        {std::unique_lock lock(f->grading_mutex,std::try_to_lock);
+            if(lock&&!f->grading_result.original.isNull())pair=std::move(f->grading_result);}
+        if(!pair.original.isNull()){timer.stop();status->setText("Frozen comparison · same input frame · preview only");paint();}
+        else if(++attempts>=120){timer.stop();cancel();status->setText("No enhanced frame received. Enable the filter on a rendered SDR source and refresh.");}
+    });
+    QObject::connect(mode,&QComboBox::currentIndexChanged,&dialog,[&](int index){split->setEnabled(index==0);paint();});
+    QObject::connect(split,&QSlider::valueChanged,&dialog,[&](int){paint();});
+    QObject::connect(refresh,&QPushButton::clicked,&dialog,request);
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    request();dialog.exec();timer.stop();cancel();f->grading_open=false;obs_source_release(retained);return false;
+}
+// UI timer issues at most one outstanding pair request. Hidden/paused docks
+// cancel immediately; no source is activated or duplicated to feed a preview.
+class GradingDock final:public QWidget{
+    QComboBox*picker;QComboBox*mode;QSlider*split;QLabel*status;QLabel*canvas;
+    QCheckBox*live;QTimer timer;Filter::GradingPair pair;
+    std::vector<obs_weak_source_t*> entries;
+    int selected=-1;
+    Clock::time_point last_pair{};
+    template<class Fn> void with_filter(Fn fn){
+        if(selected<0||size_t(selected)>=entries.size())return;
+        auto*source=obs_weak_source_get_source(entries[selected]);
+        if(!source)return;
+        if(auto*f=grading_instance(source))fn(f);
+        obs_source_release(source);
+    }
+    void cancel(){
+        with_filter([](Filter*f){
+            if(f->grading_open)return;
+            std::lock_guard lock(f->grading_mutex);f->grading_request=0;f->grading_result={};
+        });
+    }
+    void paint_pair(){
+        auto image=grading_image(pair,mode->currentIndex(),split->value());
+        if(!image.isNull())canvas->setPixmap(QPixmap::fromImage(image).scaled(canvas->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+    }
+    void clear_entries(){for(auto*w:entries)obs_weak_source_release(w);entries.clear();}
+    void scan(){
+        std::string previous;
+        with_filter([&](Filter*f){previous=obs_source_get_uuid(f->source);});
+        cancel();selected=-1;clear_entries();pair={};canvas->clear();last_pair={};
+        QSignalBlocker block(picker);
+        picker->clear();picker->addItem("Choose a neural rendering filter");
+        std::vector<obs_weak_source_t*> candidates;
+        {std::lock_guard lock(grading_registry_mutex);
+            for(const auto&item:grading_registry)candidates.push_back(obs_source_get_weak_source(item.first));}
+        for(auto*w:candidates){
+            auto*source=obs_weak_source_get_source(w);
+            auto*parent=source?obs_filter_get_parent(source):nullptr;
+            if(source&&parent&&!obs_source_removed(source)&&!obs_source_removed(parent)){
+                picker->addItem(QString::fromUtf8(obs_source_get_name(parent))+" / "+QString::fromUtf8(obs_source_get_name(source)));
+                entries.push_back(w);
+                if(previous==obs_source_get_uuid(source))selected=int(entries.size())-1;
+            }else obs_weak_source_release(w);
+            if(source)obs_source_release(source);
+        }
+        picker->setCurrentIndex(selected+1);
+        status->setText(selected<0?"Choose a filter on an active source.":"Waiting for an enhanced frame…");
+    }
+    void tick(){
+        if(!isVisible()||!live->isChecked()||selected<0)return;
+        bool available=false;
+        with_filter([&](Filter*f){
+            if(f->grading_open){available=true;status->setText("Snapshot inspector is open · live preview paused");return;}
+            if(!obs_filter_get_parent(f->source)||obs_source_removed(f->source)||!obs_source_enabled(f->source)){cancel();return;}
+            available=true;
+            {
+                std::unique_lock lock(f->grading_mutex,std::try_to_lock);
+                if(!lock)return;
+                if(!f->grading_result.original.isNull()){
+                    pair=std::move(f->grading_result);last_pair=Clock::now();
+                }
+                if(!f->grading_request)f->grading_request=++f->grading_serial;
+            }
+            if(last_pair!=Clock::time_point{}&&Clock::now()-last_pair<std::chrono::seconds(2)){
+                status->setText("Live comparison · preview only");paint_pair();
+            }else{
+                pair={};canvas->clear();status->setText("Waiting for an enhanced frame…");
+            }
+        });
+        if(!available){pair={};canvas->clear();status->setText("Filter unavailable · refresh sources");}
+    }
+public:
+    GradingDock(){
+        setObjectName("sightNeuralGradingDock");
+        auto*layout=new QVBoxLayout(this);
+        layout->setContentsMargins(6,6,6,6);
+        picker=new QComboBox(this);picker->setObjectName("sightGradingSource");
+        auto*refresh=new QPushButton("Refresh sources",this);
+        live=new QCheckBox("Live preview (up to 4 Hz)",this);live->setChecked(true);
+        status=new QLabel(this);status->setObjectName("sightGradingStatus");status->setWordWrap(true);
+        canvas=new QLabel(this);canvas->setObjectName("sightGradingImage");canvas->setAlignment(Qt::AlignCenter);
+        canvas->setMinimumSize(180,100);canvas->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);
+        mode=new QComboBox(this);mode->setObjectName("sightGradingMode");
+        mode->addItems({"Split · original / enhanced","Original","Enhanced","Difference · 4× RGB magnitude"});
+        split=new QSlider(Qt::Horizontal,this);split->setObjectName("sightGradingSplit");split->setRange(0,100);split->setValue(50);split->setAccessibleName("Original portion");
+        layout->addWidget(picker);layout->addWidget(refresh);layout->addWidget(live);layout->addWidget(status);
+        layout->addWidget(canvas,1);layout->addWidget(mode);layout->addWidget(split);
+        timer.setInterval(250);
+        connect(&timer,&QTimer::timeout,this,[this]{tick();});
+        connect(refresh,&QPushButton::clicked,this,[this]{scan();});
+        connect(picker,&QComboBox::currentIndexChanged,this,[this](int i){cancel();selected=i-1;pair={};canvas->clear();last_pair={};tick();});
+        connect(live,&QCheckBox::toggled,this,[this](bool on){if(!on){cancel();status->setText("Paused · frozen comparison");}else tick();});
+        connect(mode,&QComboBox::currentIndexChanged,this,[this](int i){split->setEnabled(i==0);paint_pair();});
+        connect(split,&QSlider::valueChanged,this,[this]{paint_pair();});
+    }
+    ~GradingDock()override{timer.stop();cancel();clear_entries();}
+protected:
+    void showEvent(QShowEvent*e)override{QWidget::showEvent(e);scan();timer.start();}
+    void hideEvent(QHideEvent*e)override{timer.stop();cancel();QWidget::hideEvent(e);}
+};
+void grading_release(Filter*f){
+    f->grading_ticket.clear();
+    if(f->grading_render){gs_texrender_destroy(f->grading_render);f->grading_render=nullptr;}
+    for(auto&stage:f->grading_stage){if(stage)gs_stagesurface_destroy(stage);stage=nullptr;}
+    f->grading_w=f->grading_h=0;
+}
+void grading_tick(Filter*f,uint32_t w,uint32_t h){
+    const auto request=f->grading_request.load();
+    if(!request){if(f->grading_render)grading_release(f);return;}
+    if(f->grading_generation!=f->generation.load())f->grading_ticket.clear();
+    const auto action=f->grading_ticket.action(obs_get_video_frame_time(),request,w,h,Clock::now());
+    if(action==sight::StageAction::Discard){f->grading_ticket.clear();return;}
+    if(action!=sight::StageAction::Read)return;
+    std::unique_lock lock(f->grading_mutex,std::try_to_lock);
+    if(!lock)return;
+    f->grading_ticket.clear();
+    if(f->grading_request!=request)return;
+    QImage images[2];
+    for(int i=0;i<2;++i){
+        uint8_t*bytes=nullptr;uint32_t pitch=0;
+        if(!gs_stagesurface_map(f->grading_stage[i],&bytes,&pitch))return;
+        if(bytes&&pitch>=f->grading_w*4)
+            images[i]=QImage(bytes,int(f->grading_w),int(f->grading_h),int(pitch),QImage::Format_RGBA8888).copy();
+        gs_stagesurface_unmap(f->grading_stage[i]);
+        if(images[i].isNull())return;
+    }
+    f->grading_result={std::move(images[0]),std::move(images[1])};f->grading_request=0;++f->grading_completed;
+}
+// Reuse the already-rendered libobs filter input, or the exact locked texture.
+// Two offscreen passes never change the program render's uniforms permanently.
+template<class Bind>
+void grading_offer(Filter*f,uint32_t w,uint32_t h,gs_texture_t*locked,float live_strength,uint64_t generation,Bind bind){
+    const auto request=f->grading_request.load();
+    if(!request||f->grading_ticket.pending)return;
+    const auto edge=std::max(w,h),limit=std::min(640u,edge);
+    const auto pw=std::max(1u,uint32_t(uint64_t(w)*limit/edge)),ph=std::max(1u,uint32_t(uint64_t(h)*limit/edge));
+    if(!f->grading_render||pw!=f->grading_w||ph!=f->grading_h){
+        grading_release(f);f->grading_render=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
+        for(auto&stage:f->grading_stage)stage=gs_stagesurface_create(pw,ph,GS_RGBA);
+        f->grading_w=pw;f->grading_h=ph;
+    }
+    if(!f->grading_render||!f->grading_stage[0]||!f->grading_stage[1])return;
+    bool success=true;
+    for(int i=0;i<2;++i){
+        gs_texrender_reset(f->grading_render);
+        if(!gs_texrender_begin(f->grading_render,pw,ph)){success=false;break;}
+        gs_projection_push();gs_matrix_push();gs_matrix_identity();gs_ortho(0,float(w),0,float(h),-100,100);
+        gs_blend_state_push();gs_blend_function(GS_BLEND_ONE,GS_BLEND_ZERO);
+        bind(i?live_strength:0.f);
+        if(locked){
+            gs_effect_set_texture(gs_effect_get_param_by_name(f->effect,"image"),locked);
+            while(gs_effect_loop(f->effect,"Draw"))gs_draw_sprite(locked,0,w,h);
+        }else obs_source_process_filter_end(f->source,f->effect,w,h);
+        gs_blend_state_pop();gs_matrix_pop();gs_projection_pop();gs_texrender_end(f->grading_render);
+        auto*tex=gs_texrender_get_texture(f->grading_render);
+        if(!tex){success=false;break;}
+        gs_stage_texture(f->grading_stage[i],tex);
+    }
+    if(success){
+        f->grading_generation=generation;
+        f->grading_ticket.begin(obs_get_video_frame_time(),request,w,h,pw,ph,Clock::now());
+    }
+}
+#endif
 void destroy(void*data){
     auto*f=static_cast<Filter*>(data);if(!f)return;
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+    {std::lock_guard lock(grading_registry_mutex);grading_registry.erase(f->source);}
+#endif
     {std::lock_guard lock(f->input_mutex);f->stop=true;}
     f->wake.notify_all();
     if(f->worker.joinable())f->worker.join();
@@ -421,12 +714,18 @@ void destroy(void*data){
     if(f->reference_texture)gs_texture_destroy(f->reference_texture);
     if(f->flow_texture)gs_texture_destroy(f->flow_texture);
     if(f->depth_texture)gs_texture_destroy(f->depth_texture);
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+    grading_release(f);
+#endif
     if(f->effect)gs_effect_destroy(f->effect);
     obs_leave_graphics();
     delete f;
 }
-obs_properties_t*properties(void*){
+obs_properties_t*properties(void*data){
     auto*p=obs_properties_create();
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+    obs_properties_add_button2(p,"grading_preview","Inspect neural grading…",grading_dialog,data);
+#endif
     auto*r=obs_properties_add_list(p,"resolution","Inference long edge",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
     obs_property_list_add_int(r,"320 (Realtime target)",320);
     obs_property_list_add_int(r,"640 (More detail)",640);
@@ -601,9 +900,15 @@ void render(void*data,gs_effect_t*){
     auto*target=obs_filter_get_target(f->source);
     f->depth_drawn=false;
     auto passthrough=[&]{f->drawn_size=0;obs_source_skip_video_filter(f->source);};
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+    if(!f->grading_request.load()&&f->grading_render)grading_release(f);
+#endif
     if(!target||!obs_filter_get_parent(f->source)||!f->effect||f->strength<=0){passthrough();return;}
     uint32_t w=obs_source_get_base_width(target),h=obs_source_get_base_height(target);
     if(!w||!h||w>8192||h>8192){passthrough();return;}
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+    grading_tick(f,w,h);
+#endif
     Request key;
     {
         std::unique_lock lock(f->input_mutex,std::try_to_lock);
@@ -720,45 +1025,55 @@ void render(void*data,gs_effect_t*){
     auto*correction=gs_effect_get_param_by_name(f->effect,"correction");
     auto*strength=gs_effect_get_param_by_name(f->effect,"strength");
     if(!correction||!strength){passthrough();return;}
-    vec2 correction_size{};vec2_set(&correction_size,float(key.w),float(key.h));
-    gs_effect_set_vec2(gs_effect_get_param_by_name(f->effect,"correction_size"),&correction_size);
-    gs_effect_set_float(gs_effect_get_param_by_name(f->effect,"relighting"),f->relighting.load());
-    gs_effect_set_float(gs_effect_get_param_by_name(f->effect,"surface_detail"),f->surface_detail.load());
-    gs_effect_set_float(gs_effect_get_param_by_name(f->effect,"color_strength"),f->color_strength.load());
-    gs_effect_set_float(gs_effect_get_param_by_name(f->effect,"highlight_protection"),f->highlight_protection.load());
-    gs_effect_set_int(gs_effect_get_param_by_name(f->effect,"sync_mode"),key.sync);
-    gs_effect_set_float(gs_effect_get_param_by_name(f->effect,"edge_aware"),
-        (key.w<w||key.h<h)?f->edge_aware.load():0.f);
-    gs_effect_set_float(gs_effect_get_param_by_name(f->effect,"flow_enabled"),0.f);
-    // libobs binds all shader uniforms even when the runtime branch is inactive.
-    vec2 fallback_size{};vec2_set(&fallback_size,float(key.w),float(key.h));
-    gs_effect_set_vec2(gs_effect_get_param_by_name(f->effect,"proxy_size"),&fallback_size);
-    gs_effect_set_texture(gs_effect_get_param_by_name(f->effect,"reference_image"),f->texture);
-    gs_effect_set_texture(gs_effect_get_param_by_name(f->effect,"motion_grid"),f->texture);
+    vec2 correction_size{},proxy_size{};
+    vec2_set(&correction_size,float(key.w),float(key.h));
+    vec2_set(&proxy_size,float(key.w),float(key.h));
+    auto*reference=f->texture;auto*flow=f->texture;
+    float flow_enabled=0.f;
     if(key.sync==1){
         update_motion(f,target,key);
         if(!f->reference_texture||!f->motion_capture||Clock::now()-f->motion_at>std::chrono::milliseconds(150)){
             passthrough();return;
         }
-        auto*proxy=gs_texrender_get_texture(f->motion_capture);
-        if(!proxy){passthrough();return;}
-        gs_effect_set_texture(gs_effect_get_param_by_name(f->effect,"reference_image"),f->reference_texture);
-        vec2 proxy_size{};vec2_set(&proxy_size,float(f->motion_w),float(f->motion_h));
-        gs_effect_set_vec2(gs_effect_get_param_by_name(f->effect,"proxy_size"),&proxy_size);
-        gs_effect_set_texture(gs_effect_get_param_by_name(f->effect,"motion_grid"),f->flow_texture?f->flow_texture:f->reference_texture);
-        gs_effect_set_float(gs_effect_get_param_by_name(f->effect,"flow_enabled"),
-            f->motion_sequence==f->displayed.sequence&&f->motion_coverage>0.f?1.f:0.f);
+        if(!gs_texrender_get_texture(f->motion_capture)){passthrough();return;}
+        reference=f->reference_texture;flow=f->flow_texture?f->flow_texture:f->reference_texture;
+        vec2_set(&proxy_size,float(f->motion_w),float(f->motion_h));
+        flow_enabled=f->motion_sequence==f->displayed.sequence&&f->motion_coverage>0.f?1.f:0.f;
     }
     const bool depth_ready=update_depth(f,target,key);
-    gs_effect_set_texture(gs_effect_get_param_by_name(f->effect,"depth_image"),depth_ready?f->depth_texture:f->texture);
-    gs_effect_set_float(gs_effect_get_param_by_name(f->effect,"depth_guidance"),depth_ready?f->depth_guidance.load():0.f);
+    const float relighting=f->relighting.load(),detail=f->surface_detail.load(),color=f->color_strength.load(),
+        highlight=f->highlight_protection.load(),
+        edge=(key.w<w||key.h<h)?f->edge_aware.load():0.f,depth=depth_ready?f->depth_guidance.load():0.f,
+        live_strength=f->strength.load();
+    // OBS clears effect parameter values at technique end. Bind the same
+    // captured controls and textures for program and each preview pass.
+    auto bind=[&](float amount){
+        auto param=[&](const char*name){return gs_effect_get_param_by_name(f->effect,name);};
+        gs_effect_set_vec2(param("correction_size"),&correction_size);
+        gs_effect_set_vec2(param("proxy_size"),&proxy_size);
+        gs_effect_set_float(param("relighting"),relighting);
+        gs_effect_set_float(param("surface_detail"),detail);
+        gs_effect_set_float(param("color_strength"),color);
+        gs_effect_set_float(param("highlight_protection"),highlight);
+        gs_effect_set_int(param("sync_mode"),key.sync);
+        gs_effect_set_float(param("edge_aware"),edge);
+        gs_effect_set_float(param("flow_enabled"),flow_enabled);
+        gs_effect_set_texture(param("reference_image"),reference);
+        gs_effect_set_texture(param("motion_grid"),flow);
+        gs_effect_set_texture(param("depth_image"),depth_ready?f->depth_texture:f->texture);
+        gs_effect_set_float(param("depth_guidance"),depth);
+        gs_effect_set_texture(correction,f->texture);
+        gs_effect_set_float(strength,amount);
+    };
     if(key.sync==2){
         auto*tex=f->locked_display?gs_texrender_get_texture(f->locked_display):nullptr;
         if(!tex){passthrough();return;}
         gs_effect_set_texture(gs_effect_get_param_by_name(f->effect,"image"),tex);
-        gs_effect_set_texture(correction,f->texture);
-        gs_effect_set_float(strength,f->strength.load());
+        bind(live_strength);
         while(gs_effect_loop(f->effect,"Draw"))gs_draw_sprite(tex,0,w,h);
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+        grading_offer(f,w,h,tex,live_strength,key.generation,bind);
+#endif
         f->drawn_conditioning=uint32_t(key.structure)|(uint32_t(key.clarity)<<8)|(uint32_t(key.shadows)<<16);
         f->drawn_residual=key.residual;
         f->drawn_history_weight=f->displayed.history_weight;
@@ -766,9 +1081,11 @@ void render(void*data,gs_effect_t*){
         return;
     }
     if(obs_source_process_filter_begin(f->source,GS_RGBA,OBS_NO_DIRECT_RENDERING)){
-        gs_effect_set_texture(correction,f->texture);
-        gs_effect_set_float(strength,f->strength.load());
+        bind(live_strength);
         obs_source_process_filter_end(f->source,f->effect,w,h);
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+        grading_offer(f,w,h,nullptr,live_strength,key.generation,bind);
+#endif
         f->depth_drawn=depth_ready;
         f->drawn_conditioning=uint32_t(key.structure)|(uint32_t(key.clarity)<<8)|(uint32_t(key.shadows)<<16);
         f->drawn_residual=key.residual;
@@ -777,6 +1094,39 @@ void render(void*data,gs_effect_t*){
     }
 }
 }
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+MODULE_EXPORT QWidget* sight_create_neural_grading_dock(){
+    auto*app=qobject_cast<QApplication*>(QCoreApplication::instance());
+    return app&&app->thread()==QThread::currentThread()?new GradingDock:nullptr;
+}
+namespace {
+QPointer<QWidget> neural_dock;
+constexpr const char* neural_dock_id="lll.sight.neural-grading";
+}
+void register_neural_grading_dock(){
+    // Resolve the frontend only when present. Standalone libobs test and
+    // non-frontend hosts continue to load the neural filter without it.
+    using Add=bool(*)(const char*,const char*,void*);
+    using Remove=void(*)(const char*);
+    auto add=reinterpret_cast<Add>(dlsym(RTLD_DEFAULT,"obs_frontend_add_dock_by_id"));
+    auto remove=reinterpret_cast<Remove>(dlsym(RTLD_DEFAULT,"obs_frontend_remove_dock"));
+    if(!add||!remove||neural_dock)return;
+    auto*widget=sight_create_neural_grading_dock();
+    if(!widget)return;
+    if(add(neural_dock_id,"Sight · Neural Grading",widget)){
+        neural_dock=widget;
+        blog(LOG_INFO,"[Sight/NR] Neural grading dock registered");
+    }else delete widget;
+}
+void unregister_neural_grading_dock(){
+    if(!neural_dock)return;
+    using Remove=void(*)(const char*);
+    if(auto remove=reinterpret_cast<Remove>(dlsym(RTLD_DEFAULT,"obs_frontend_remove_dock"))){
+        neural_dock->hide();remove(neural_dock_id);
+    }
+    if(neural_dock)delete neural_dock.data();
+}
+#endif
 struct obs_source_info sight_neural_rendering_filter_info={
     .id="lll.sight.neural_rendering_filter",
     .type=OBS_SOURCE_TYPE_FILTER,

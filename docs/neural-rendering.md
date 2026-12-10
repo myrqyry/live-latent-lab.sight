@@ -96,6 +96,37 @@ Reproduce with an explicitly enabled neural build and trusted local
 
 The pressure injection library is test-only and not installed.
 
+### Neural grading preview and dock
+
+With Qt6 Widgets available, the optional neural rendering build enables
+the grading UI by default (`SIGHT_ENABLE_NEURAL_PREVIEW=OFF` omits it).
+Use **Inspect neural grading…** in filter properties for a frozen
+comparison, or **Docks → Sight · Neural Grading** in OBS for live
+comparison. Select an attached neural rendering filter and refresh the
+source list when necessary. Original, enhanced, adjustable split and
+4× RGB difference views are available. Pause freezes the current pair;
+hiding the dock cancels requests and stops its timer. The modal inspector
+takes precedence over the dock.
+
+The preview uses paired offscreen draws of the existing filtered input
+and correction, bounded to a 640-pixel long edge. At most one request
+is outstanding, with a 250 ms UI timer for the dock. Staging is read on
+a later video frame; expired or superseded requests are discarded.
+No additional model worker, source activation, or settings change.
+The preview has extra graphics/readback cost while visible; it is not
+a calibrated scope or an HDR inspection path.
+
+Local verification (2026-12-10): the preview registration test failed
+before implementation, then passed together with the real CUDA Small31
+Qt/OBS snapshot and dock tests. Both real tests retained byte-exact
+static program pixels and unchanged filter settings. Split endpoints,
+difference visualization, refresh, pause, resume and hidden cancellation
+passed. Actual frontend menu registration, layout restoration, moving
+camera performance and cross-platform behavior remain unqualified.
+Reproduce with the trusted local worker configuration:
+
+    ctest --test-dir build-public -R 'sight_neural_(preview_registration|grading_obs|dock_obs)$' --output-on-failure -j1
+
 For real local qualification set `SIGHT_NR_TEST_CONFIG` to a trusted local
 configuration and optionally `SIGHT_DEPTH_MODEL` to a compatible local
 depth model, then run `ctest --test-dir build-verified -R 'sight_neural_' -V`.

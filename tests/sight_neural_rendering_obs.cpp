@@ -17,6 +17,18 @@
 #include <utility>
 #include <dlfcn.h>
 
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+#include <QApplication>
+#include <QDialog>
+#include <QLabel>
+#include <QComboBox>
+#include <QSlider>
+#include <QPushButton>
+#include <QCheckBox>
+#include <QTimer>
+#include <memory>
+#endif
+
 namespace {
 constexpr uint32_t W = 640, H = 360;
 
@@ -186,6 +198,11 @@ bool drawn_at(obs_source_t *filter,uint32_t w,uint32_t h){
 int main(int argc,char **argv)
 {
     if(argc!=3) return 2;
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+    std::unique_ptr<QApplication> qt;
+    int qt_argc=1;char* qt_argv[]={argv[0],nullptr};
+    if(std::getenv("SIGHT_NR_GRADING_ONLY")||std::getenv("SIGHT_NR_DOCK_ONLY"))qt=std::make_unique<QApplication>(qt_argc,qt_argv);
+#endif
     if(!obs_startup("en-US",nullptr,nullptr)) return 1;
     obs_set_ui_task_handler(queue_ui);
     obs_video_info v{};
@@ -203,6 +220,9 @@ int main(int argc,char **argv)
         obs_shutdown();return 1;
     }
     auto *props=obs_get_source_properties(id);
+    if(std::getenv("SIGHT_NR_PREVIEW_REGISTRATION")&&(!props||!obs_properties_get(props,"grading_preview"))){
+        std::cerr<<"FAIL: grading preview unavailable\n";obs_shutdown();return 1;
+    }
     auto *resolution=props?obs_properties_get(props,"resolution"):nullptr;
     bool native_listed=false;
     if(resolution) for(size_t i=0;i<obs_property_list_item_count(resolution);++i)
@@ -296,6 +316,104 @@ int main(int argc,char **argv)
     auto *filter=obs_source_create(id,"Neural render",settings,nullptr);
     if(!filter){obs_data_release(settings);obs_source_release(source);obs_shutdown();return 1;}
     obs_source_filter_add(source,filter);
+#ifdef SIGHT_HAVE_NEURAL_PREVIEW
+    if(std::getenv("SIGHT_NR_DOCK_ONLY")){
+        auto*handle=dlopen(argv[1],RTLD_NOW|RTLD_NOLOAD);
+        auto factory=handle?reinterpret_cast<QWidget*(*)()>(dlsym(handle,"sight_create_neural_grading_dock")):nullptr;
+        if(!factory){std::cerr<<"FAIL: grading dock factory absent\n";return 1;}
+        std::unique_ptr<QWidget> dock(factory());
+        if(!dock){std::cerr<<"FAIL: grading dock unavailable\n";return 1;}
+        auto*picker=dock->findChild<QComboBox*>("sightGradingSource");
+        auto*status=dock->findChild<QLabel*>("sightGradingStatus");
+        auto*canvas=dock->findChild<QLabel*>("sightGradingImage");
+        auto*live=dock->findChild<QCheckBox*>();
+        auto*before=obs_source_get_settings(filter);const std::string saved=obs_data_get_json(before);obs_data_release(before);
+        bool ok=picker&&status&&canvas&&live;
+        if(ok){
+            dock->resize(720,540);dock->show();QApplication::processEvents();
+            if(picker->count()>1)picker->setCurrentIndex(1);else ok=false;
+        }
+        using Clock=std::chrono::steady_clock;
+        auto pump=[&](int seconds,auto done){auto end=Clock::now()+std::chrono::seconds(seconds);while(Clock::now()<end){
+            QApplication::processEvents();
+            if(!render(source,out))return false;
+            if(done())return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));}return false;};
+        ok=ok&&pump(20,[&]{return status->text().contains("Live comparison")&&!canvas->pixmap().isNull()&&drawn_at(filter,320,180);});
+        const auto program=out;
+        auto serial=[&](const char*key){calldata_t d{};const bool called=proc_handler_call(obs_source_get_proc_handler(filter),
+            "sight_neural_rendering_preview_stats_v1",&d);auto v=called?calldata_int(&d,key):-1;calldata_free(&d);return v;};
+        const auto first=serial("completed");
+        bool output_ok=true;
+        const bool refreshed=ok&&pump(5,[&]{output_ok&=out==program;return serial("completed")>=first+2;});
+        if(live)live->setChecked(false);
+        const auto paused_count=serial("completed");
+        const bool paused=serial("pending")==0;
+        pump(1,[&]{output_ok&=out==program;return false;});
+        const bool pause_quiet=paused_count==serial("completed")&&serial("pending")==0;
+        if(live)live->setChecked(true);
+        const bool resumed=ok&&pump(5,[&]{return serial("completed")>paused_count;});
+        dock->hide();QApplication::processEvents();const auto hidden_count=serial("completed");
+        const bool hidden=serial("pending")==0;
+        pump(1,[&]{output_ok&=out==program;return false;});
+        const bool quiet=hidden_count==serial("completed")&&serial("pending")==0;
+        dock.reset();if(handle)dlclose(handle);
+        auto*after=obs_source_get_settings(filter);const bool settings_same=saved==obs_data_get_json(after);obs_data_release(after);
+        ok=ok&&first>=1&&refreshed&&paused&&pause_quiet&&resumed&&hidden&&quiet&&output_ok&&settings_same;
+        std::cout<<"NR_DOCK refresh="<<refreshed<<" hidden="<<hidden<<" quiet="<<quiet<<" paused="<<(paused&&pause_quiet)<<" resumed="<<resumed<<" settings="<<settings_same<<" output="<<output_ok<<" pass="<<ok<<"\n";
+        obs_source_filter_remove(source,filter);obs_source_release(filter);obs_data_release(settings);
+        obs_source_release(source);drain_ui();obs_shutdown();return ok?0:1;
+    }
+    if(std::getenv("SIGHT_NR_GRADING_ONLY")){
+        using Clock=std::chrono::steady_clock;
+        auto deadline=Clock::now()+std::chrono::seconds(20);
+        bool ready=false;
+        while(Clock::now()<deadline){
+            if(!render(source,out))break;
+            if(drawn_at(filter,320,180)&&changed(out,baseline)>W*H/10){ready=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        const auto program=out;
+        auto*before=obs_source_get_settings(filter);const std::string saved=obs_data_get_json(before);obs_data_release(before);
+        auto*props=obs_source_properties(filter);auto*button=obs_properties_get(props,"grading_preview");
+        bool output_ok=true,images=false,split_ok=false,heat=false,refreshed=false;
+        QTimer drive;drive.setInterval(75);int attempts=0,phase=0;
+        QObject::connect(&drive,&QTimer::timeout,[&](){
+            auto*dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog||dialog->objectName()!="sightNeuralGrading")return;
+            if(++attempts>150){dialog->reject();return;}
+            output_ok &= render(source,out)&&out==program;
+            auto*status=dialog->findChild<QLabel*>("sightGradingStatus");
+            if(!status||!status->text().contains("Frozen comparison"))return;
+            auto*canvas=dialog->findChild<QLabel*>("sightGradingImage");
+            auto*mode=dialog->findChild<QComboBox*>("sightGradingMode");
+            auto*split=dialog->findChild<QSlider*>("sightGradingSplit");
+            auto*refresh=dialog->findChild<QPushButton*>("sightGradingRefresh");
+            if(!canvas||!mode||!split||!refresh){dialog->reject();return;}
+            if(phase==0){
+                mode->setCurrentIndex(1);const auto original=canvas->pixmap().toImage();
+                mode->setCurrentIndex(2);const auto enhanced=canvas->pixmap().toImage();
+                images=!original.isNull()&&!enhanced.isNull()&&original!=enhanced;
+                mode->setCurrentIndex(0);split->setValue(100);const auto all_original=canvas->pixmap().toImage();
+                split->setValue(0);const auto all_enhanced=canvas->pixmap().toImage();
+                split_ok=all_original==original&&all_enhanced==enhanced;
+                mode->setCurrentIndex(3);const auto diff=canvas->pixmap().toImage();
+                heat=!diff.isNull()&&diff!=enhanced&&diff!=original;
+                ++phase;refresh->click();
+            }else{refreshed=true;dialog->accept();}
+        });
+        if(ready&&button){drive.start();obs_property_button_clicked(button,filter);drive.stop();}
+        obs_properties_destroy(props);
+        auto*after=obs_source_get_settings(filter);const bool settings_same=saved==obs_data_get_json(after);obs_data_release(after);
+        output_ok &= render(source,out)&&out==program;
+        const bool ok=ready&&images&&split_ok&&heat&&refreshed&&output_ok&&settings_same;
+        std::cout<<"NR_GRADING images="<<images<<" split="<<split_ok<<" heat="<<heat<<" refresh="<<refreshed
+            <<" output="<<output_ok<<" settings="<<settings_same<<" pass="<<ok<<"\n";
+        obs_source_filter_remove(source,filter);obs_source_release(filter);
+        obs_data_release(settings);obs_source_release(source);drain_ui();obs_shutdown();return ok?0:1;
+    }
+#endif
+
     if(std::getenv("SIGHT_NR_ADAPTIVE_RESOLUTION_ONLY")){
         using Clock=std::chrono::steady_clock;
         auto set_ns=reinterpret_cast<void(*)(uint64_t)>(dlsym(RTLD_DEFAULT,"sight_fixture_set_render_ns"));

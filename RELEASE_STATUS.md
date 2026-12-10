@@ -1,5 +1,22 @@
 # Candidate status
 
+## Neural grading preview and dock — 2026-12-10
+
+Ported optional Qt snapshot and live dock comparison, using a dedicated
+bounded, later-frame preview ticket without changing public inference
+admission or worker lifecycle. Registration failed before implementation;
+the full configured build and all three focused preview tests then passed
+(13.08 s). Nine further regression tests passed (50.26 s), including
+release safety and existing neural/custom-draw/combined-depth rendering.
+The complete 165-test configuration was not rerun.
+Real CUDA Small31 snapshot and dock tests verified unchanged
+static program pixels and filter settings, split endpoints, difference
+view, repeated refresh and pause/hide/resume cancellation. Original
+Sight source only; no new model, external asset or SDK. Qt6 is already
+supported by the project. Frontend menu/layout restoration, actual
+preview performance and cross-platform behavior are not yet qualified.
+See [grading preview](docs/neural-rendering.md#neural-grading-preview-and-dock).
+
 ## Neural render pressure and adaptive proxy resolution — 2026-12-10
 
 Ported the optional manual inference ceiling, sustained render-pressure
@@ -53,7 +70,7 @@ redistribution restrictions remain unchanged.
 
 Outstanding port scope: expanded autoframing (object/matte and preview UI),
 VRAM budget, live LoRA mixing, denoising
-previews, composite ControlNet, neural grading dock, GPU frame handoff,
+previews, composite ControlNet, GPU frame handoff,
 avatar parameter mixing, and structured inference/cancellation. These
 are not qualified public features. The landmark-based autoframing slice
 is qualified below; object/matte contracts are still absent. GPU frame handoff needs
