@@ -78,6 +78,9 @@ if [[ -n "${SIGHT_SMOKE_HOLISTIC_TRIPLE:-}" ]] &&
     echo 'FAIL: correct Holistic producer module identity never appeared' >&2
     exit 1
 fi
+if [[ -n "${SIGHT_SMOKE_PERCEPTUAL_TRACKING:-}" ]]; then
+    grep -Fq 'SIGHT_TRACKING_DEDUP_POLICY perceptual=1' "$log" || exit 1
+fi
 if ! grep -Fq 'ACTIVE_SKETCH_CUTOUT_DEPTH_TASKS_SIGNALS_HAND_TOUCH_EVENTS_20261010' "$log"; then
     echo 'FAIL: plugin identity marker absent (wrong binary loaded)' >&2
     exit 1

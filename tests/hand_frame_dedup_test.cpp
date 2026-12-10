@@ -105,6 +105,29 @@ int main() {
   recycled.reset();
   assert(recycled.should_infer(worker,32,32,start));
   std::cout<<"TRACKING_BUFFER_REUSE captures=120 growths="<<growths<<" PASS=1\n";
+  // Noise tolerance is explicitly opt-in; exact mode stays unchanged.
+  sight::TrackingFrameDedup perceptual;
+  perceptual.set_perceptual(true);
+  auto base = std::vector<uint8_t>(320*180*4, 80);
+  auto noise = base;
+  for (size_t i=0;i<noise.size();i+=4) {
+    const auto v=static_cast<uint8_t>((i/4)%2 ? 81 : 79);
+    noise[i]=noise[i+1]=noise[i+2]=v;
+  }
+  perceptual.accept_recycle(base,320,180,start);
+  assert(base.size()==320*180*4);
+  assert(!perceptual.should_infer(noise,320,180,start+16*std::chrono::milliseconds(1)));
+  auto patch=noise;
+  for (int y=40;y<70;++y)
+    for (int x=40;x<70;++x)
+      for (int c=0;c<3;++c) patch[(y*320+x)*4+c]=150;
+  assert(perceptual.should_infer(patch,320,180,start+32*std::chrono::milliseconds(1)));
+  assert(perceptual.should_infer(noise,320,180,start+perceptual.kRefresh));
+  perceptual.set_perceptual(false);
+  assert(perceptual.should_infer(noise,320,180,start+48*std::chrono::milliseconds(1)));
+  perceptual.accept(std::move(noise),320,180,start);
+  auto changed_noise=std::vector<uint8_t>(320*180*4,80);
+  assert(perceptual.should_infer(changed_noise,320,180,start+16*std::chrono::milliseconds(1)));
   // Zero-size or malformed buffers cannot silently count as a valid frame.
   assert(!gate.should_infer({}, 0, 0, start));
   assert(!gate.should_infer({1, 2, 3}, 100, 100, start));

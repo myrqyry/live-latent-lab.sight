@@ -1278,7 +1278,19 @@ if(SIGHT_ANIMEGAN_MODEL)
                     ENVIRONMENT
                       "SIGHT_SMOKE_WIDTH=640;SIGHT_SMOKE_HEIGHT=360;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_DEPTH_EDGE=252;SIGHT_SMOKE_DEPTH_CADENCE=1;SIGHT_SMOKE_DEPTH_SMOOTH=80;SIGHT_SMOKE_DEPTH_REJECT_STALE=1;SIGHT_SMOKE_HOLD_MS=1800")
             endif()
+            add_test(NAME sight_depth_focus_shader
+                COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                    "$<TARGET_FILE:sight_obs_effect_render_smoke>"
+                    "$<TARGET_FILE:live-latent-lab-sight>" /dev/null "${CMAKE_CURRENT_SOURCE_DIR}/data")
+            set_tests_properties(sight_depth_focus_shader PROPERTIES TIMEOUT 90
+                ENVIRONMENT "SIGHT_SMOKE_DEPTH_FOCUS_SHADER=1")
             if(SIGHT_DEPTH_MODEL)
+                add_test(NAME sight_depth_obs_focus
+                    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                        "$<TARGET_FILE:sight_obs_effect_render_smoke>"
+                        "$<TARGET_FILE:live-latent-lab-sight>" "${SIGHT_DEPTH_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                set_tests_properties(sight_depth_obs_focus PROPERTIES TIMEOUT 90
+                    ENVIRONMENT "SIGHT_SMOKE_WIDTH=640;SIGHT_SMOKE_HEIGHT=360;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_DEPTH_FOCUS=1")
                 add_test(NAME sight_depth_obs_fog
                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                         "$<TARGET_FILE:sight_obs_effect_render_smoke>"
@@ -1535,6 +1547,17 @@ if(SIGHT_MEDIAPIPE_123_LIB AND SIGHT_IMAGE_SOURCE_MODULE AND
                 TIMEOUT 90
                 ENVIRONMENT
                     "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.tracking_receiver_filter;SIGHT_SMOKE_SIGNAL_PRODUCER=${kind};SIGHT_SMOKE_SIGNAL_CHANNEL=${static_channel};SIGHT_SMOKE_STATIC_TRACKING=1;SIGHT_SMOKE_TASK_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${static_image}")
+            if(kind STREQUAL "face")
+                add_test(NAME sight_tasks_123_obs_perceptual_face
+                    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                        "$<TARGET_FILE:sight_obs_effect_render_smoke>"
+                        "$<TARGET_FILE:live-latent-lab-sight>"
+                        "${static_model}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                get_test_property(sight_tasks_123_obs_static_face ENVIRONMENT static_environment)
+                set_tests_properties(sight_tasks_123_obs_perceptual_face PROPERTIES
+                    TIMEOUT 90
+                    ENVIRONMENT "${static_environment};SIGHT_SMOKE_PERCEPTUAL_TRACKING=1")
+            endif()
         endif()
     endforeach()
 endif()

@@ -3,6 +3,7 @@
 #include "common/preferences.hpp"
 #include <obs-module.h>
 #include <graphics/graphics.h>
+#include <graphics/vec2.h>
 #include <util/platform.h>
 
 #include <algorithm>
@@ -42,6 +43,9 @@ constexpr const char *REJECT_STALE_DEPTH = "reject_stale_depth";
 constexpr const char *MAX_DEPTH_AGE_SECONDS = "max_depth_age_seconds";
 constexpr const char *VIEW_MODE = "view_mode";
 constexpr const char *FOG_AMOUNT = "fog_amount";
+constexpr const char *FOCUS_DEPTH = "focus_depth";
+constexpr const char *FOCUS_RANGE = "focus_range";
+constexpr const char *FOCUS_RADIUS = "focus_radius";
 
 uint32_t valid_edge(int64_t input)
 {
@@ -133,6 +137,7 @@ struct DepthFilter : lll::SharedGpuMap {
     std::atomic<int> view_mode{0};
     uint64_t analysis_policy=1; // input_mutex owned
     std::atomic<int> fog_amount{40};
+    std::atomic<int> focus_depth{80},focus_range{15},focus_radius{12};
     // Graphics thread owns capture cadence; a worker can only request work.
     uint64_t render_number = 0;
     std::atomic<uint64_t> next_capture{0};
@@ -570,9 +575,12 @@ void *create(obs_data_t *settings, obs_source_t *context)
     f->max_depth_age_seconds = valid_max_age_seconds(
         obs_data_get_int(settings, MAX_DEPTH_AGE_SECONDS));
     f->view_mode = static_cast<int>(std::clamp<int64_t>(
-        obs_data_get_int(settings, VIEW_MODE), 0, 2));
+        obs_data_get_int(settings, VIEW_MODE), 0, 3));
     f->fog_amount = static_cast<int>(std::clamp<int64_t>(
         obs_data_get_int(settings, FOG_AMOUNT), 0, 100));
+    f->focus_depth=int(std::clamp<int64_t>(obs_data_get_int(settings, FOCUS_DEPTH),0,100));
+    f->focus_range=int(std::clamp<int64_t>(obs_data_get_int(settings, FOCUS_RANGE),0,80));
+    f->focus_radius=int(std::clamp<int64_t>(obs_data_get_int(settings, FOCUS_RADIUS),0,24));
     const char *path = obs_data_get_string(settings, MODEL_PATH);
     if (path && *path) {
         f->requested_path = path;
@@ -669,9 +677,12 @@ void update(void *data, obs_data_t *settings)
     f->reject_stale_depth = obs_data_get_bool(settings, REJECT_STALE_DEPTH);
     f->max_depth_age_seconds = valid_max_age_seconds(
         obs_data_get_int(settings, MAX_DEPTH_AGE_SECONDS));
-    const int view=static_cast<int>(std::clamp<int64_t>(obs_data_get_int(settings,VIEW_MODE),0,2));
+    const int view=static_cast<int>(std::clamp<int64_t>(obs_data_get_int(settings,VIEW_MODE),0,3));
     f->fog_amount = static_cast<int>(std::clamp<int64_t>(
         obs_data_get_int(settings, FOG_AMOUNT), 0, 100));
+    f->focus_depth=int(std::clamp<int64_t>(obs_data_get_int(settings, FOCUS_DEPTH),0,100));
+    f->focus_range=int(std::clamp<int64_t>(obs_data_get_int(settings, FOCUS_RANGE),0,80));
+    f->focus_radius=int(std::clamp<int64_t>(obs_data_get_int(settings, FOCUS_RADIUS),0,24));
     {
         std::lock_guard lock(f->input_mutex);
         const bool reload = selected != f->requested_path;
@@ -719,6 +730,9 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_int(settings, MAX_DEPTH_AGE_SECONDS, 5);
     obs_data_set_default_int(settings, VIEW_MODE, 0);
     obs_data_set_default_int(settings, FOG_AMOUNT, 40);
+    obs_data_set_default_int(settings, FOCUS_DEPTH, 80);
+    obs_data_set_default_int(settings, FOCUS_RANGE, 15);
+    obs_data_set_default_int(settings, FOCUS_RADIUS, 12);
 }
 
 // OBS uses the final obs_properties_add_path argument as the Browse dialog's
@@ -822,7 +836,12 @@ obs_properties_t *properties(void *data)
     obs_property_list_add_int(mode, "Relative depth (grayscale)", 0);
     obs_property_list_add_int(mode, "Depth fog (original colors)", 1);
     obs_property_list_add_int(mode,"Original source (share depth)",2);
+    obs_property_list_add_int(mode,"Depth of field",3);
     obs_properties_add_int_slider(p, FOG_AMOUNT, "Depth fog strength", 0, 100, 5);
+    auto* focus=obs_properties_add_int_slider(p, FOCUS_DEPTH, "Focus depth (near = 100%)", 0, 100, 1);
+    obs_property_set_long_description(focus,"Relative depth, not physical distance. Applies to Depth of field mode.");
+    obs_properties_add_int_slider(p, FOCUS_RANGE, "In-focus depth range (%)", 0, 80, 1);
+    obs_properties_add_int_slider(p, FOCUS_RADIUS, "Maximum blur radius (pixels)", 0, 24, 1);
     return p;
 }
 
@@ -1000,8 +1019,13 @@ void render(void *data, gs_effect_t *)
     // The map was inferred at <= 518px. The original colors must remain
     // full-resolution in the output; this capture stays on the GPU.
     gs_texture_t *native_texture = f->output_texture.get();
-    if (f->view_mode == 1) {
-        // Fog needs the original RGB, but a grayscale depth map does not.
+    const int view=f->view_mode.load();
+    if (view == 3 && f->focus_radius.load()==0) {
+        obs_source_skip_video_filter(f->context);
+        return;
+    }
+    if (view == 1 || view == 3) {
+        // Fog and focus need original RGB; grayscale depth does not.
         // Avoid an unnecessary full-resolution FBO pass in the default mode.
         if (!f->full_resolution)
             f->full_resolution = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
@@ -1043,8 +1067,19 @@ void render(void *data, gs_effect_t *)
         obs_source_skip_video_filter(f->context);
         return;
     }
-    gs_effect_set_int(view_param, f->view_mode);
+    gs_effect_set_int(view_param, view);
     gs_effect_set_float(fog_param, f->fog_amount.load() / 100.0f);
+    if(view==3){
+        auto* depth=gs_effect_get_param_by_name(f->matte_effect,"focus_depth");
+        auto* range=gs_effect_get_param_by_name(f->matte_effect,"focus_range");
+        auto* radius=gs_effect_get_param_by_name(f->matte_effect,"focus_radius");
+        auto* pixel=gs_effect_get_param_by_name(f->matte_effect,"pixel_size");
+        if(!depth||!range||!radius||!pixel){obs_source_skip_video_filter(f->context);return;}
+        gs_effect_set_float(depth,f->focus_depth.load()/100.f);
+        gs_effect_set_float(range,f->focus_range.load()/100.f);
+        gs_effect_set_float(radius,float(f->focus_radius.load()));
+        vec2 size;vec2_set(&size,1.f/width,1.f/height);gs_effect_set_vec2(pixel,&size);
+    }
     while (gs_effect_loop(f->matte_effect, "Draw"))
         gs_draw_sprite(native_texture, 0, width, height);
 }

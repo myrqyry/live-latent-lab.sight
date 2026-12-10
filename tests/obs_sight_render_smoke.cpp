@@ -7,6 +7,9 @@
 #include "../src/core/sight_text_v1.h"
 #include "../src/core/sight_flow_v1.h"
 #include <graphics/graphics.h>
+#include <util/bmem.h>
+#include <graphics/vec4.h>
+#include <graphics/vec2.h>
 #include <util/platform.h>
 
 #include <algorithm>
@@ -380,6 +383,75 @@ bool render_image(obs_source_t *source, std::vector<uint8_t> &frame)
 }
 }
 
+// Render the actual shader with controlled depth and RGB, independently of
+// model accuracy. Readbacks exist only in this fixture.
+static bool depth_focus_shader(const char* data){
+    constexpr unsigned w=128,h=64;
+    std::vector<uint8_t> rgba(w*h*4),depth(w*h);
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+        const size_t i=y*w+x;
+        depth[i]=x<w/2?255:0;
+        const uint8_t stripe=x%4<2?220:40;
+        rgba[4*i]=x<w/2?stripe:0;
+        rgba[4*i+1]=x<w/2?0:stripe;
+        rgba[4*i+2]=0;rgba[4*i+3]=y<h/2?255:128;
+        if(y>=h/2){rgba[4*i]/=2;rgba[4*i+1]/=2;}
+    }
+    obs_enter_graphics();
+    char* errors=nullptr;
+    auto* fx=gs_effect_create_from_file((std::filesystem::path(data)/"sight-depth-camera.effect").c_str(),&errors);
+    if(errors){std::cerr<<errors<<std::endl;bfree(errors);}
+    const uint8_t* rgb=rgba.data();const uint8_t* map=depth.data();
+    auto* image=gs_texture_create(w,h,GS_RGBA,1,&rgb,0);
+    auto* z=gs_texture_create(w,h,GS_R8,1,&map,0);
+    auto* target=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
+    auto* stage=gs_stagesurface_create(w,h,GS_RGBA);
+    auto param=[&](const char* name){return fx?gs_effect_get_param_by_name(fx,name):nullptr;};
+    bool ok=fx&&image&&z&&target&&stage;
+    for(const char* name:{"original_frame","depth_map","view_mode","fog_strength","focus_depth","focus_range","focus_radius","pixel_size"})
+        ok &= param(name)!=nullptr;
+    auto draw=[&](float radius,std::vector<uint8_t>& out){
+        if(!ok)return false;
+        gs_texrender_reset(target);
+        if(!gs_texrender_begin(target,w,h))return false;
+        gs_projection_push();gs_matrix_push();gs_matrix_identity();gs_ortho(0,w,0,h,-100,100);
+        gs_blend_state_push();gs_enable_blending(false);
+        gs_set_cull_mode(GS_NEITHER);gs_enable_depth_test(false);gs_enable_color(true,true,true,true);
+        vec4 clear;vec4_set(&clear,0,0,0,0);gs_clear(GS_CLEAR_COLOR,&clear,0,0);
+        gs_effect_set_texture(param("original_frame"),image);gs_effect_set_texture(param("depth_map"),z);
+        gs_effect_set_int(param("view_mode"),3);gs_effect_set_float(param("fog_strength"),0);
+        gs_effect_set_float(param("focus_depth"),1);gs_effect_set_float(param("focus_range"),.12f);
+        gs_effect_set_float(param("focus_radius"),radius);
+        vec2 px;vec2_set(&px,1.f/w,1.f/h);gs_effect_set_vec2(param("pixel_size"),&px);
+        while(gs_effect_loop(fx,"Draw"))gs_draw_sprite(image,0,w,h);
+        gs_blend_state_pop();gs_matrix_pop();gs_projection_pop();gs_texrender_end(target);
+        gs_stage_texture(stage,gs_texrender_get_texture(target));
+        uint8_t* bytes=nullptr;uint32_t pitch=0;
+        if(!gs_stagesurface_map(stage,&bytes,&pitch))return false;
+        out.resize(w*h*4);
+        for(unsigned y=0;y<h;++y)std::memcpy(out.data()+y*w*4,bytes+y*pitch,w*4);
+        gs_stagesurface_unmap(stage);return true;
+    };
+    std::vector<uint8_t> dry,blur;
+    ok=ok&&draw(0,dry)&&draw(12,blur);
+    uint64_t near_error=0,far_before=0,far_after=0,bleed=0,alpha_error=0;
+    if(ok)for(unsigned y=8;y<h-8;++y)for(unsigned x=8;x<w-8;++x){
+        size_t i=(y*w+x)*4;
+        if(x<w/2)near_error+=std::abs(int(blur[i])-int(dry[i]));
+        else{
+            bleed+=blur[i];
+            if(x>w/2+16&&y<h/2-12){far_before+=std::abs(int(dry[i+1])-130);far_after+=std::abs(int(blur[i+1])-130);}
+        }
+        alpha_error+=std::abs(int(blur[i+3])-int(dry[i+3]));
+    }
+    ok=ok&&dry==rgba&&near_error==0&&far_before>0&&far_after<far_before/2&&bleed==0&&alpha_error==0;
+    if(stage)gs_stagesurface_destroy(stage);if(target)gs_texrender_destroy(target);
+    if(z)gs_texture_destroy(z);if(image)gs_texture_destroy(image);if(fx)gs_effect_destroy(fx);
+    obs_leave_graphics();
+    std::cout<<"DEPTH_FOCUS_SHADER near_error="<<near_error<<" far_before="<<far_before<<" far_after="<<far_after
+             <<" bleed="<<bleed<<" alpha_error="<<alpha_error<<" PASS="<<ok<<std::endl;
+    return ok;
+}
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -428,6 +500,7 @@ int main(int argc, char **argv)
         obs_shutdown();
         return 1;
     }
+    if(std::getenv("SIGHT_SMOKE_DEPTH_FOCUS_SHADER")){bool ok=depth_focus_shader(argv[3]);obs_shutdown();return !ok;}
     size_t count = 0;
     const char *name = nullptr;
     bool verified_only = true;
@@ -769,6 +842,12 @@ int main(int argc, char **argv)
         obs_data_set_int(settings, "view_mode", 1);
         obs_data_set_int(settings, "fog_amount", std::atoi(fog));
     }
+    if(std::getenv("SIGHT_SMOKE_DEPTH_FOCUS")){
+        obs_data_set_int(settings,"view_mode",3);
+        obs_data_set_int(settings,"focus_depth",100);
+        obs_data_set_int(settings,"focus_range",0);
+        obs_data_set_int(settings,"focus_radius",16);
+    }
     obs_source_t *filter = tracking_direct?create_tracker("sight smoke filter",settings,tracking_mode):obs_source_create(selected_filter, "sight smoke filter", settings, nullptr);
     obs_data_release(settings);
     if (!source || !filter) {
@@ -959,7 +1038,7 @@ int main(int argc, char **argv)
     if (std::strcmp(selected_filter, "lll.sight.depth_filter") == 0) {
         for (const char *key : {"inference_edge", "inference_cadence",
                                 "temporal_blend", "reject_stale_depth",
-                                "max_depth_age_seconds", "view_mode", "fog_amount"}) {
+                                "max_depth_age_seconds", "view_mode", "fog_amount", "focus_depth", "focus_range", "focus_radius"}) {
             if (!obs_properties_get(configured, key)) {
                 std::cerr << "FAIL: depth control missing " << key << "\n";
                 obs_properties_destroy(configured);
@@ -2384,6 +2463,17 @@ int main(int argc, char **argv)
             obs_shutdown();
             return 1;
         }
+        if(std::getenv("SIGHT_SMOKE_PERCEPTUAL_TRACKING")) {
+            auto* props=obs_source_properties(producer);
+            auto* toggle=props?obs_properties_get(props,"face_perceptual_dedup"):nullptr;
+            const bool available=toggle&&obs_property_get_type(toggle)==OBS_PROPERTY_BOOL;
+            if(props)obs_properties_destroy(props);
+            if(!available)return 1;
+            auto* update=obs_data_create();
+            obs_data_set_bool(update,"face_perceptual_dedup",true);
+            obs_source_update(producer,update);
+            obs_data_release(update);
+        }
         if(holistic) {
             auto* options=obs_source_properties(producer);
             bool complete=options;
@@ -2426,6 +2516,43 @@ int main(int argc, char **argv)
         gate_intermediate=0;
     }
     obs_source_filter_add(source, filter);
+    if(std::getenv("SIGHT_SMOKE_DEPTH_FOCUS")){
+        auto changed=[&]{
+            if(!render_image(source,current)||current.size()!=baseline.size())return false;
+            size_t delta=0;
+            for(size_t i=0;i<current.size();i+=4){
+                if(current[i+3]!=baseline[i+3])return false;
+                delta+=std::abs(int(current[i])-int(baseline[i]))>2||
+                       std::abs(int(current[i+1])-int(baseline[i+1]))>2||
+                       std::abs(int(current[i+2])-int(baseline[i+2]))>2;
+            }
+            return delta>100;
+        };
+        auto until=[&](auto predicate){
+            for(int i=0;i<100;++i){if(predicate())return true;std::this_thread::sleep_for(std::chrono::milliseconds(70));}
+            return false;
+        };
+        const bool live=until(changed);
+        auto set_radius=[&](int radius){
+            auto* d=obs_data_create();obs_data_set_int(d,"focus_radius",radius);obs_source_update(filter,d);obs_data_release(d);
+        };
+        set_radius(0);
+        const bool dry=until([&]{return render_image(source,current)&&current==baseline;});
+        set_radius(16);
+        const bool resumed=until(changed);
+        auto* health=obs_source_properties(filter);
+        auto* backend=health?obs_properties_get(health,"sight_backend_status"):nullptr;
+        const std::string desc=backend?obs_property_description(backend):"";
+        if(health)obs_properties_destroy(health);
+        const bool cuda=desc.find("ONNX Runtime CUDA")!=std::string::npos;
+        const bool backend_loaded=desc.find("Loaded")!=std::string::npos;
+        const bool ok=live&&dry&&resumed&&backend_loaded&&
+            (!std::getenv("SIGHT_SMOKE_DEPTH_FOCUS_REQUIRE_CUDA")||cuda);
+        std::cout<<"DEPTH_FOCUS_BACKEND "<<desc<<std::endl;
+        std::cout<<"DEPTH_FOCUS_REAL live="<<live<<" zero_radius="<<dry<<" restored="<<resumed<<" cuda="<<cuda<<" PASS="<<ok<<std::endl;
+        obs_source_filter_remove(source,filter);obs_source_release(filter);obs_source_release(source);smoke_drain_ui();obs_shutdown();return !ok;
+    }
+
     if(holistic_direct && std::getenv("SIGHT_SMOKE_HOLISTIC_MASK_TOGGLE")) {
         auto* changed=obs_data_create();
         obs_data_set_bool(changed,"holistic_holistic_person_mask",true);

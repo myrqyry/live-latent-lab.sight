@@ -25,7 +25,7 @@ All entries use the `lll.sight` prefix in OBS.
 | Portrait Sketch (ControlNet Prep) | Model-based portrait line art |
 | Preprocessors | Native image transforms, Depth Anything V2, TEED, PiDiNet, HED and scribble |
 | Subject Cutout (U2Net, MODNet, Longpipe) | Foreground separation, optional motion-compensated Longpipe stabilization and shared matte |
-| Depth Camera (Depth Anything) | Relative inverse depth and shared depth map |
+| Depth Camera (Depth Anything) | Relative inverse depth, fog, depth of field and shared depth map |
 | Spatial Motion (DIS) | Optional optical flow and motion signals |
 | Text Obfuscation (OCR) | Optional local OCR, named regions, visual editor and confirmed text routing |
 | Privacy V2 — Conceal All Faces (Experimental) | Experimental face concealment |
@@ -35,7 +35,10 @@ All entries use the `lll.sight` prefix in OBS.
 
 Choose a mode and model in **lll.sight Tracking**. Each instance runs
 one selected model pipeline; add another instance for simultaneous
-tracking. The six former standalone trackers are no longer registered.
+tracking. Optional noise-tolerant frame suppression reduces inference on
+stationary noisy input. Exact comparison remains the default; small or
+color-only changes may wait for the 250 ms refresh. The six former
+standalone trackers are no longer registered.
 
 Persistent OBS source type IDs use the permanent `lll.sight.` namespace
 without legacy aliases. The main module is distinct from standalone
@@ -76,7 +79,9 @@ Depth Camera retains its last successfully uploaded R8 visualization map.
 Byte-identical inference results reuse it without another GPU transfer;
 freshness, generation checks and the shared CPU depth ABI remain unchanged.
 See [depth frame exchange](docs/cuda-texture-interop.md#depth-camera-frame-exchange)
-for verification and limits.
+for verification and limits. Depth of field uses relative focus depth,
+in-focus range and up to 24 pixels of blur with depth-aware edge rejection.
+Zero radius restores dry video. See [depth qualification](tests/README-depth.md).
 
 Subject Cutout supports U²-Net/U²-NetP, MODNet and Longpipe, per-instance
 Auto/CPU/required CUDA selection, adaptive optional flow and bounded shared

@@ -4,6 +4,10 @@ uniform texture2d original_frame;
 uniform texture2d depth_map;
 uniform int view_mode;
 uniform float fog_strength;
+uniform float focus_depth;
+uniform float focus_range;
+uniform float focus_radius;
+uniform float2 pixel_size;
 
 sampler_state linear_clamp
 {
@@ -28,12 +32,41 @@ VSOutput VSMain(VSInput v_in)
     transformed.uv = v_in.uv;
     return transformed;
 }
+// Bounded disk gather in native pixels. A relative-depth edge gate
+// avoids mixing distinct depth planes. Preserve the center's coverage.
+float4 FocusTap(float2 uv, float center_depth)
+{
+    float d = saturate(depth_map.Sample(linear_clamp, uv).r);
+    float weight = 1.0 - smoothstep(0.025, 0.10, abs(d - center_depth));
+    return original_frame.Sample(linear_clamp, uv) * weight;
+}
+float4 FocusBlur(float2 uv, float depth, float4 source)
+{
+    float amount = smoothstep(focus_range, min(1.01, focus_range + 0.20),
+                              abs(depth - focus_depth));
+    float radius = focus_radius * amount;
+    if (radius < 0.5 || source.a <= 0.0001)
+        return source;
+    float2 step = radius * pixel_size;
+    float4 sum = source;
+    sum += FocusTap(uv + step * float2( 0.92,  0.38), depth);
+    sum += FocusTap(uv + step * float2(-0.92, -0.38), depth);
+    sum += FocusTap(uv + step * float2(-0.38,  0.92), depth);
+    sum += FocusTap(uv + step * float2( 0.38, -0.92), depth);
+    sum += FocusTap(uv + step * float2( 0.31,  0.47), depth);
+    sum += FocusTap(uv + step * float2(-0.31, -0.47), depth);
+    sum += FocusTap(uv + step * float2(-0.47,  0.31), depth);
+    sum += FocusTap(uv + step * float2( 0.47, -0.31), depth);
+    return float4(sum.rgb * (source.a / max(sum.a, 0.0001)), source.a);
+}
 float4 PSMain(VSOutput v_in) : TARGET
 {
     float depth = saturate(depth_map.Sample(linear_clamp, v_in.uv).r);
     if (view_mode == 0)
         return float4(depth, depth, depth, 1.0);
     float4 source = original_frame.Sample(linear_clamp, v_in.uv);
+    if (view_mode == 3)
+        return FocusBlur(v_in.uv, depth, source);
     // Relative depth is higher nearer; apply a subtle natural cool haze
     // to the far range while preserving the original source alpha.
     float haze = (1.0 - depth) * fog_strength;

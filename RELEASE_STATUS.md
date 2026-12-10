@@ -1,5 +1,18 @@
 # Candidate status
 
+## Depth of field, noise-tolerant tracking and legacy vision fixes
+
+The curated build now includes relative-depth focus blur and opt-in coarse
+luma tracking deduplication without changing exact-mode buffer recycling.
+Two legacy resampling/optical-flow regressions passed CTest and
+ASan/UBSan. The rebuilt public module passed all eight targeted tests,
+including release safety, real Depth Anything V2 CPU focus/fog/camera and
+MediaPipe face tracking. Noise-tolerant face: 9 publications in 88 renders,
+freshness retained; not a comparative throughput benchmark. No new model,
+SDK or runtime dependency. Original code only; redistribution clearance
+for existing external assets is unchanged. No installation or publication.
+
+
 Initial Linux candidate: fresh Release configure/build and 90/90 configured
 CTest checks passed on OBS 32.2 headers and local model fixtures. Native
 Live2D and LiteRT GPU whole-body paths were not configured. Real model and

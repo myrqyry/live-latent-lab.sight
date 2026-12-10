@@ -62,6 +62,7 @@ constexpr const char *MIN_CONFIDENCE="holistic_min_confidence";
 constexpr const char *FADE_LOST="holistic_fade_lost";
 constexpr const char *PERSON_MASK="holistic_person_mask";
 constexpr const char *OBJECT_SCORE="object_min_score";
+constexpr const char *PERCEPTUAL_DEDUP="perceptual_dedup";
 constexpr const char *FACE_CHANNEL="signal_channel_face";
 constexpr const char *BODY_CHANNEL="signal_channel_body";
 constexpr const char *HAND_CHANNEL="signal_channel_hand";
@@ -253,6 +254,7 @@ struct TrackingFilter {
     NativeOptions requested_options{};
     uint64_t generation=0;
     std::atomic<uint64_t> dedup_epoch{0};
+    std::atomic<bool> perceptual_dedup{false};
     // Inference resolution is deliberately lower than the OBS source.
     // Publish native dimensions with normalized landmarks so consumers
     // can validate that they are reading the correct camera framing.
@@ -568,10 +570,12 @@ void worker_main(TrackingFilter *f) {
             dedup_native_w=native_w;
             dedup_native_h=native_h;
         }
+        const bool perceptual=f->perceptual_dedup.load();
+        if(frame_dedup.set_perceptual(perceptual))
+            blog(LOG_INFO,"[Sight/Tasks] SIGHT_TRACKING_DEDUP_POLICY perceptual=%d",int(perceptual));
         if (deduplicate && !frame_dedup.should_infer(frame,w,h,before)) {
-            // OBS may redraw precisely the same camera/filter image more
-            // often than the physical camera updates. Avoid a duplicate
-            // model run, while still allowing a heartbeat every 250ms.
+            // Avoid duplicate (or opt-in near-identical) frames while
+            // retaining the 250ms inference heartbeat.
             ++repeated_frame_skips;
             std::lock_guard lock(f->input_mutex);
             if(generation==f->generation&&f->model_ready)
@@ -846,7 +850,7 @@ void worker_main(TrackingFilter *f) {
                         delivered_at-delivery_window_start).count();
                     if(seconds>=10.0) {
                         blog(LOG_INFO,
-                             "[Sight/Tasks] Hand delivery: %.1f results/s, %u/%u containing hands, %.1fms avg inference over %.1fs; skipped=%u byte-identical rendered images (not unique camera frames)",
+                             "[Sight/Tasks] Hand delivery: %.1f results/s, %u/%u containing hands, %.1fms avg inference over %.1fs; skipped=%u duplicate rendered images (exact or noise-tolerant; not unique camera frames)",
                              delivery_samples/seconds,
                              delivery_with_hands,delivery_samples,
                              delivery_inference_ms/delivery_samples,seconds,
@@ -925,6 +929,7 @@ void* create_common(obs_data_t *settings, obs_source_t *source,Mode selected) {
     f->requested_detector_backend=int(std::clamp<int64_t>(obs_data_get_int(settings,RTMW_BACKEND),0,2));
     f->capture_edge=input_edge(obs_data_get_int(settings,EDGE));
     f->capture_cadence=cadence(obs_data_get_int(settings,CADENCE));
+    f->perceptual_dedup=!objects && obs_data_get_bool(settings,PERCEPTUAL_DEDUP);
     f->smoothing=smooth(obs_data_get_int(settings,SMOOTH));
     f->face_quality_mode=int(std::clamp<int64_t>(obs_data_get_int(settings,FACE_QUALITY),0,2));
     f->backend_status.request(f->requested_model,f->mode==Mode::None);
@@ -1036,6 +1041,7 @@ void update_mode(TrackingFilter* f,obs_data_t *settings,Mode selected) {
         }
     }
     f->capture_cadence=cadence(obs_data_get_int(settings,CADENCE));
+    f->perceptual_dedup=!objects && obs_data_get_bool(settings,PERCEPTUAL_DEDUP);
     const int smoothing=smooth(obs_data_get_int(settings,SMOOTH));
     const bool smoothing_changed=f->smoothing.exchange(smoothing)!=smoothing;
     const int quality=int(std::clamp<int64_t>(obs_data_get_int(settings,FACE_QUALITY),0,2));
@@ -1125,6 +1131,7 @@ void defaults_face(obs_data_t *settings) {
     obs_data_set_default_int(settings,CADENCE,2);
     obs_data_set_default_int(settings,SMOOTH,35);
     obs_data_set_default_int(settings,FACE_QUALITY,1);
+    obs_data_set_default_bool(settings,PERCEPTUAL_DEDUP,false);
     obs_data_set_default_bool(settings,DRAW_OVERLAY,true);
     obs_data_set_default_string(settings,CHANNEL,"face");
     native_defaults(settings,Mode::Face);
@@ -1185,6 +1192,7 @@ void defaults_holistic(obs_data_t *settings) {
 #ifdef SIGHT_HAVE_RTMW
 void defaults_rtmw(obs_data_t* settings) {
     defaults_objects(settings);
+    obs_data_set_default_bool(settings,PERCEPTUAL_DEDUP,false);
     const auto dir=models_dir();
     obs_data_set_default_string(settings,MODEL_PATH,dir.empty()?"":(dir+"/rtmw_wholebody.tflite").c_str());
     std::error_code ec;
@@ -1216,6 +1224,11 @@ void add_rtmw_properties(obs_properties_t* p,const std::string& prefix) {
     for(int n:{256,512,640})obs_property_list_add_int(edge,std::to_string(n).c_str(),n);
     auto* cadence=obs_properties_add_list(p,key(CADENCE).c_str(),"Capture no more often than every N OBS frames",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
     for(int n:{1,2,4,8})obs_property_list_add_int(cadence,std::to_string(n).c_str(),n);
+    auto* noise_gate=obs_properties_add_bool(p,key(PERCEPTUAL_DEDUP).c_str(),"Skip near-identical frames (noise tolerant)");
+    obs_property_set_long_description(noise_gate,
+        "Optional coarse luma comparison reduces inference on stationary noisy video. "
+        "Small or color-only movements may be missed until the 250 ms refresh. "
+        "Leave off for exact frame comparison.");
     obs_properties_add_text(p,key(CHANNEL).c_str(),"Publish COCO WholeBody channel",OBS_TEXT_DEFAULT);
     obs_properties_add_bool(p,key(DRAW_OVERLAY).c_str(),"Show tracking overlay here");
 
@@ -1269,6 +1282,13 @@ void add_properties(obs_properties_t* p,obs_data_t* settings,Mode mode,const std
         OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
     for(int n:{1,2,4,8})obs_property_list_add_int(cadence_property,
         std::to_string(n).c_str(),n);
+    if(!objects) {
+        auto* noise_gate=obs_properties_add_bool(p,key(PERCEPTUAL_DEDUP).c_str(),"Skip near-identical frames (noise tolerant)");
+        obs_property_set_long_description(noise_gate,
+            "Optional coarse luma comparison reduces inference on stationary noisy video. "
+            "Small or color-only movements may be missed until the 250 ms refresh. "
+            "Leave off for exact frame comparison.");
+    }
     if(!holistic&&!objects)
         obs_properties_add_int_slider(p,key(SMOOTH).c_str(),
             "Temporal landmark smoothing (%)",0,95,5);
@@ -1351,7 +1371,7 @@ void add_properties(obs_properties_t* p,obs_data_t* settings,Mode mode,const std
 }
 constexpr const char* string_keys[]={MODEL_PATH,RUNTIME_PATH,RTMW_DETECTOR,CHANNEL,FACE_CHANNEL,BODY_CHANNEL,HAND_CHANNEL};
 constexpr const char* int_keys[]={CADENCE,SMOOTH,EDGE,FACE_QUALITY,HOLISTIC_OVERLAY_MODE,STABILITY_MODE,MIN_CONFIDENCE,OBJECT_SCORE,RTMW_BACKEND,DETECTION_CONF,PRESENCE_CONF,TRACKING_CONF,MAX_HANDS,H_FACE_DETECT,H_FACE_SUPPRESS,H_FACE_PRESENCE,H_HAND_LANDMARKS,H_POSE_DETECT,H_POSE_SUPPRESS,H_POSE_PRESENCE,PERSON_CONF,MAX_OBJECTS};
-constexpr const char* bool_keys[]={DRAW_OVERLAY,FADE_LOST,PERSON_MASK,BLENDSHAPES,HEAD_TRANSFORM};
+constexpr const char* bool_keys[]={DRAW_OVERLAY,FADE_LOST,PERSON_MASK,BLENDSHAPES,HEAD_TRANSFORM,PERCEPTUAL_DEDUP};
 void mode_defaults(obs_data_t* d,Mode mode){
     switch(mode){
     case Mode::Face:defaults_face(d);break;

@@ -87,3 +87,22 @@ A separate Depth Anything 3 / C++-ggml feasibility comparison was
 performed without changing this working filter. Its research note was
 not included in this curated release repository; the tests documented
 above concern the shipped Depth Anything V2 path only.
+
+## Depth of field
+
+Mode 3 adds a bounded eight-neighbor depth-aware RGB blur; focus controls
+are relative depth, not physical lens distance. Existing mode IDs 0–2
+and shared depth behavior are unchanged. Inspired by the single-pass
+bokeh approach in [bgfx example 45](https://github.com/bkaradzic/bgfx/tree/master/examples/45-bokeh),
+implemented directly in the OBS effect without importing bgfx.
+
+Run the real shader and model-backed tests:
+```sh
+ctest --test-dir build-public -R 'sight_depth_focus_shader|sight_depth_obs_focus' --output-on-failure
+```
+
+The shader test failed before the port, then passed: focused pixel error
+0, out-of-focus contrast 42120 to 9804, cross-plane bleed 0, alpha error 0.
+Real Depth Anything V2 ONNX CPU inference passed visible blur, zero-radius
+byte-exact passthrough and restoration. Xvfb/Mesa graphics; CUDA, live
+camera quality and hardware render latency not qualified by this run.
