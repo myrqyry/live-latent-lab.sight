@@ -65,6 +65,14 @@ if(SIGHT_ENABLE_NATIVE_SD_LIVE_FILTER)
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                     "$<TARGET_FILE:sight_native_sd_source_obs_test>" "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
             set_tests_properties(sight_native_sd_recursive_cuda_real_obs PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+            if(SIGHT_STAGE_NATIVE_SD_CUDA)
+                add_test(NAME sight_staged_native_sd_cuda
+                    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/verify-staged-native-sd-cuda.sh"
+                        "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_FILE:sight_native_sd_source_obs_test>"
+                        "${SIGHT_SD_TEST_MODEL}" "${SIGHT_SD_TEST_TAE}")
+                set_tests_properties(sight_staged_native_sd_cuda PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+            endif()
+
             add_test(NAME sight_native_sd_step_preview_real_obs
                 COMMAND "${CMAKE_COMMAND}" -E env
                     "SIGHT_SD_FEEDBACK_MODEL=${SIGHT_SD_TEST_MODEL}"

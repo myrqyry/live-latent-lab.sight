@@ -1,5 +1,9 @@
 # Candidate status
 
+## Native diffusion CUDA runtime package candidate — 2026-12-10
+
+RED: installed-package regression failed because libcudart.so.12 was absent. Added explicit local CUDA 12.9 staging of three SHA-256-pinned userspace libraries and original EULA, no driver or SDK. The installed prebuilt SD engine copy uses $ORIGIN; vendor binaries are unchanged. GREEN: staged loader resolution with LD_LIBRARY_PATH unset, all three userspace libraries from the package, actual SD1.x CUDA three-frame sequence with two recursive frames, three distinct exports and byte-exact final export. Existing prebuilt SD runtime reused; source-built variant, clean second host, hosted CI acquisition, other GPU providers and GPL compatibility review remain outstanding. No model or runtime binaries committed and no distribution authorized. See [native CUDA package candidate](docs/native-diffusion.md#installer-owned-native-cuda-runtime-candidate-linux-x86_64).
+
 ## Installer-owned MediaPipe runtime — 2026-12-10
 
 Linux x86_64 package builds now provision the exact official 1.2.3 wheel C library with its publisher LICENSE and NOTICE, checking the wheel and all staged member hashes. Shared CI caller acquisition is wired but hosted CI has not run. RED acquisition test failed before implementation; five CTests passed (9.57 s), including real face and Holistic tracking in an isolated staged installation without a user runtime path. Face returned 478 landmarks; Holistic returned 478 face, 33 body and one hand. Five CI-contract tests passed. No model, SDK, binary or wheel committed; local temporary stage removed. Publisher NOTICE discloses usage metrics and consent responsibility, so no zero-telemetry or public-release claim is made. Windows/macOS, second-host acceptance and other runtime packs remain outstanding. See [installer-owned runtime pack](docs/mediapipe-1.2.3.md#installer-owned-runtime-pack).

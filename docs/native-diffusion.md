@@ -190,3 +190,37 @@ CPU is explicit, not an automatic fallback. CUDA cold admission still
 requires 6000 MiB free VRAM. No checkpoint or adapter is distributed.
 
     ctest --test-dir build-public -R 'sight_native_sd_(feedback_unit|edge_mix_real_obs)' --output-on-failure
+
+
+## Installer-owned native CUDA runtime candidate (Linux x86_64)
+
+For an explicitly configured local package build, set
+`SIGHT_STAGE_NATIVE_SD_CUDA=ON` and
+`SIGHT_NATIVE_SD_CUDA_ROOT` to the builder's qualified CUDA 12.9.0
+toolkit. This is a build input, not a user configuration. CMake verifies
+the exact tested cudart 12.9.37, cuBLAS 12.9.0.13 and cuBLASLt 12.9.0.13
+library bytes and the toolkit EULA. It stages the three regular files
+under their ELF SONAMEs next to Sight. No driver, compiler, headers,
+model weights, or toolkit installer is shipped. For the local prebuilt
+engine path, patchelf relocates the installed engine copy to $ORIGIN;
+the input binary and NVIDIA libraries are unchanged. The source-built
+engine path remains distinct and is not yet tested with this pack.
+
+The installed-package test deliberately clears LD_LIBRARY_PATH, checks
+that all three CUDA userspace libraries resolve from the package and
+then performs actual three-frame SD1.x CUDA inference and export with
+isolated OBS configuration. The host must provide compatible graphics
+drivers, OBS and normal platform dependencies. This pack covers native
+diffusion only, not CUDA ONNX providers or neural-rendering Python
+dependencies. It adds roughly 815 MiB of uncompressed libraries.
+
+    ctest --test-dir build-public -R '^sight_staged_native_sd_cuda$' --output-on-failure
+
+NVIDIA's [CUDA 12.9 EULA](https://docs.nvidia.com/cuda/archive/12.9.0/eula/index.html)
+and [redistribution guidance](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-c-best-practices-guide/index.html)
+identify the relevant components as redistributable subject to terms.
+This is technical local qualification only: the GPL-3.0-only plugin's
+distribution compatibility with the proprietary libraries, publisher
+archive provenance, CI acquisition and separate CPU/GPU packages still
+require review. No license exception is implied and no public
+redistribution is approved.

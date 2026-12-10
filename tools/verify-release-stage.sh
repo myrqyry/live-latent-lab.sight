@@ -106,6 +106,25 @@ if ! readelf -d "$prefix/bin/64bit/live-latent-lab-sight.so" |
   echo "RELEASE_STAGE_NON_RELOCATABLE_RPATH=YES" >&2
   exit 1
 fi
+if grep -Fxq 'SIGHT_STAGE_NATIVE_SD_CUDA:BOOL=ON' "$build/CMakeCache.txt"; then
+  for name in libcudart.so.12 libcublas.so.12 libcublasLt.so.12; do
+    require_file "bin/64bit/$name"
+    test ! -L "$prefix/bin/64bit/$name"
+  done
+  require_file "data/licenses/cuda/EULA.txt"
+  (cd "$prefix" && sha256sum --check --status <<'HASHES'
+381c0faae2678098eb2aef376ff04ef7129d86e28d0cc0fd2c83d4b6d75c0098  bin/64bit/libcudart.so.12
+6880ea769f9e1e6d3887b1ee457889ff06e7cb576c03fe82f4d6ec181a1f2a6e  bin/64bit/libcublas.so.12
+f0daadb9397fbb8b695bd9c7ab5a08d845529c95c53258fdb261e96735e88a41  bin/64bit/libcublasLt.so.12
+213f2f1cc4bfecd53eb1579edc89d6e3a024ddd2f77413b69b40e2bf3c114d84  data/licenses/cuda/EULA.txt
+HASHES
+  )
+  test ! -e "$prefix/bin/64bit/libcuda.so.1"
+  if [[ -f "$prefix/bin/64bit/libstable-diffusion.so" ]]; then
+    [[ "$(patchelf --print-rpath "$prefix/bin/64bit/libstable-diffusion.so")" == '$ORIGIN' ]]
+  fi
+  echo "SIGHT_STAGE_NATIVE_SD_CUDA_PACK=VERIFIED"
+fi
 # CUDA is optional and its dependencies may be provisioned by the target.
 # Keep host-loader diagnostics distinct from the contents check.
 provider="$prefix/bin/64bit/libonnxruntime_providers_cuda.so"

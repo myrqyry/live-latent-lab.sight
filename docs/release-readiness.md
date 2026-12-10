@@ -164,8 +164,11 @@ feature needs an inventory of pinned runtime artifacts and notices, loader
 closure, automatic discovery and isolated model-backed installed-package
 acceptance. Existing explicit settings are not silently rewritten.
 
-Current verified first slice: official Linux x86_64 MediaPipe 1.2.3
-runtime pack. ONNX Runtime, stable-diffusion.cpp and LiteRT have existing
+Current verified slices: official Linux x86_64 MediaPipe 1.2.3
+runtime pack and local native diffusion CUDA 12.9 package candidate with
+three verified userspace libraries, host driver and actual installed
+CUDA inference. CUDA distribution licensing and CI acquisition remain
+separate gates. ONNX Runtime, stable-diffusion.cpp and LiteRT have existing
 staging rules, but full portable loader closure and artifact coverage still
 need qualification. Neural rendering requires a managed worker runtime;
 GPU libraries need a redistributable driver/runtime compatibility strategy.
