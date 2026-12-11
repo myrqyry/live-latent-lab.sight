@@ -396,6 +396,26 @@ int main(int argc, char **argv) {
     std::cout << "VRM_TEST_FIXTURE_READY\n";
     return 0;
   }
+  if (argc == 4 && std::strcmp(argv[1], "--check-texture-budget") == 0) {
+    Asset asset;
+    std::string error;
+    assert(sight::vrm::load(argv[2], asset, error));
+    assert(asset.materials.size() == 1 && asset.materials[0].image == 0);
+    assert(asset.images.size() == 1);
+    const auto &image = asset.images[0];
+    if (std::strcmp(argv[3], "retained") == 0) {
+      assert(image.width == 4096 && image.height == 4096);
+      assert(image.rgba.size() == size_t(4096) * 4096 * 4);
+      assert(image.rgba[0] == 37 && image.rgba[1] == 111 &&
+             image.rgba[2] == 203 && image.rgba[3] == 255);
+      assert(image.rgba[image.rgba.size() - 4] == 37);
+    } else {
+      assert(std::strcmp(argv[3], "limited") == 0);
+      assert(image.width == 4097 && image.height == 4096 && image.rgba.empty());
+    }
+    std::cout << "VRM_TEXTURE_BUDGET " << argv[3] << " PASS=1\n";
+    return 0;
+  }
   if (argc > 1) {
     Asset live;
     std::string error;

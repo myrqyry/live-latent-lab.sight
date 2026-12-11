@@ -660,6 +660,13 @@ target_link_libraries(sight_vrm_asset_test PRIVATE nlohmann_json::nlohmann_json)
 # Keep test assertions active in Release / RelWithDebInfo builds.
 target_compile_options(sight_vrm_asset_test PRIVATE -UNDEBUG)
 add_test(NAME sight_vrm_asset_unit COMMAND sight_vrm_asset_test)
+if(SIGHT_PYTHON3_EXECUTABLE)
+    add_test(NAME sight_vrm_texture_boundary
+        COMMAND "${SIGHT_PYTHON3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/vrm_texture_boundary_test.py"
+            "$<TARGET_FILE:sight_vrm_asset_test>")
+    set_tests_properties(sight_vrm_texture_boundary PROPERTIES TIMEOUT 30)
+endif()
 add_executable(sight_hand_frame_dedup_test tests/hand_frame_dedup_test.cpp)
 target_include_directories(sight_hand_frame_dedup_test PRIVATE src)
 target_compile_options(sight_hand_frame_dedup_test PRIVATE -UNDEBUG)

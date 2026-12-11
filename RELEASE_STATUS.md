@@ -1174,3 +1174,29 @@ Its referenced textures are valid 4096x4096 RGBA PNGs; the loader's
 16,000,000 pixel limit silently skips these (16,777,216 pixels).
 This is a distinct texture intake defect, not a motion failure.
 No private models or names included; no install or push.
+
+### Real-avatar 4K texture follow-up (2026-12-10)
+
+Two local VRM 0.x rigs (7 surfaces/40,537 vertices and 17
+surfaces/62,197 vertices, both 54 humanoid bones) parsed successfully.
+The former rendered 45,450 opaque white pixels before the fix:
+both referenced base-color images were 4096x4096, exceeding the
+decimal 16,000,000-pixel conversion limit. Accept the standard
+4096x4096 pixel budget (16,777,216) while retaining the existing
+larger-image fallback. Generated original PNG/GLB fixtures reproduce
+the missing 4K RGBA buffer and verify exact color/alpha and that
+4097x4096 remains outside the budget. This is not a decoder memory
+limit or a general texture-resizing implementation.
+
+Rebuilt the module and focused targets; nine VRM/ABI CTests passed.
+Real OBS after the fix: formerly white rig now renders 45,085 opaque
+pixels, 41,223 colored, and passes coverage. Expression motion is
+visible (99 changed channels, direct easing delta 99, exact neutral
+return) but remains below the 200-channel motion gate, so overall
+motion qualification is not claimed. The other complex rig passes
+the full face smoke (293 changed channels, direct easing delta 291,
+exact neutral return). These local rigs are not proven identical to
+the historical 18-surface benchmark avatar. No live webcam, full
+suite, install or publication. Parallel commit d742038 improved
+motion measurement and failure diagnostics; this change does not
+weaken that gate or modify the other session's test.

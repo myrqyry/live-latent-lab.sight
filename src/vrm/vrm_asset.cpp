@@ -250,7 +250,7 @@ bool load(const std::string &filename, Asset &out, std::string &error) {
       img.height = raw.height;
       if (raw.width > 0 && raw.height > 0 && raw.component >= 3 &&
           raw.bits == 8 &&
-          uint64_t(raw.width) * uint64_t(raw.height) <= 16000000) {
+          uint64_t(raw.width) * uint64_t(raw.height) <= 4096ULL * 4096ULL) {
         if (raw.image.size() < size_t(img.width) * img.height * raw.component)
           throw std::runtime_error("Truncated VRM image data");
         img.rgba.resize(size_t(img.width) * img.height * 4);
