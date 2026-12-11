@@ -469,3 +469,23 @@ frame-time tails with concurrent inference. The synchronous barrier
 must not allow a worker to access a retired asset. GPU skinning
 remains a separate candidate. Neither installation nor publication
 was performed.
+
+### Higher-resolution local expression probe (2026-12-10)
+
+For subtle authored morphs, the standalone native OBS smoke accepts
+`--high-res` as its optional fourth positional argument (after module,
+avatar and data directory). It renders at 1024x1536 instead of the
+standard 512x768 while preserving the same aspect ratio, motion gates
+and production renderer. The generated CTest fixture and pixel hashes
+retain their original resolution. The larger probe is a local
+diagnostic, not a substitute for default-resolution regression or a
+performance claim.
+
+After the 4K texture fix, the local 40,537-vertex VRM 0.x rendered
+colored pixels at both resolutions. The standard probe measured 99
+changed channels and correctly failed the existing >200 gate. Three
+high-resolution probes each measured 398 changed channels, direct
+easing changes 373–396, exact hold and exact neutral return. All nine
+focused default VRM/ABI CTests passed again. No tracking inputs,
+production motion settings, acceptance thresholds or avatar assets
+were changed.

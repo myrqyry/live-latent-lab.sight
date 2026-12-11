@@ -14,7 +14,7 @@
 #include <thread>
 #include <vector>
 namespace {
-constexpr uint32_t W = 512, H = 768;
+uint32_t W = 512, H = 768;
 std::vector<uint8_t> draw(obs_source_t *source) {
   std::vector<uint8_t> frame;
   obs_enter_graphics();
@@ -53,14 +53,22 @@ std::vector<uint8_t> draw(obs_source_t *source) {
 }
 } // namespace
 int main(int argc, char **argv) {
+  // Optional diagnostic for subtle authored expressions. Preserve the
+  // default fixture resolution and its exact parity/hash checks.
+  const bool high_resolution = argc == 5 && std::strcmp(argv[4], "--high-res") == 0;
+  if (high_resolution) {
+    W = 1024;
+    H = 1536;
+  }
   const bool test_body = argc == 5 && std::strcmp(argv[4], "--body") == 0;
   const bool test_hands = argc == 5 && std::strcmp(argv[4], "--hands") == 0;
   const bool test_torso = argc == 5 && std::strcmp(argv[4], "--torso") == 0;
   const bool test_yaw = argc == 5 && std::strcmp(argv[4], "--yaw") == 0;
   const bool test_wrists = argc == 5 && std::strcmp(argv[4], "--wrists") == 0;
   if (argc != 4 && !test_body && !test_hands && !test_torso && !test_yaw &&
-      !test_wrists)
+      !test_wrists && !high_resolution)
     return 2;
+  std::cout << "NATIVE_VRM_PROBE_SIZE " << W << "x" << H << "\n";
   if (!obs_startup("en-US", nullptr, nullptr))
     return 3;
   obs_video_info video{};

@@ -1200,3 +1200,12 @@ the historical 18-surface benchmark avatar. No live webcam, full
 suite, install or publication. Parallel commit d742038 improved
 motion measurement and failure diagnostics; this change does not
 weaken that gate or modify the other session's test.
+
+High-resolution expression qualification: the previously white
+40,537-vertex rig passes three independent 1024x1536 OBS probes
+(164843 colored pixels, 398 changed channels, direct easing 373–396,
+exact hold/neutral restoration). New optional `--high-res` probe
+preserves the original gates and default generated fixture resolution.
+9/9 default focused CTests passed. The 512x768 motion gate remains
+unmet for this particular subtle morph; no production motion code
+changed. See docs/vrm-interoperability.md. No install/push.
