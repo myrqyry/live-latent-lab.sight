@@ -99,9 +99,16 @@ Model/runtime preflight, actual backend status and recent inference health are
 available in supported filters. Optional [semantic obfuscation and geometry](docs/semantic-obfuscation.md)
 use user-supplied ONNX weights; not a guarantee of redaction.
 
-Model-backed effects require separately acquired compatible models and
-runtime libraries. See [optional CUDA](docs/onnx-cuda.md), [model setup](docs/model-downloads.md) and
-[MediaPipe ABI notes](docs/mediapipe-1.2.3.md). Privacy V2 is experimental;
+Model-backed effects require compatible user-supplied models. Optional
+Linux source-build packages can provision the runtime on the builder side
+for [MediaPipe tracking](docs/mediapipe-1.2.3.md),
+[native diffusion](docs/native-diffusion.md#installer-owned-native-cuda-runtime-candidate-linux-x86_64)
+and [neural rendering](docs/neural-rendering.md#managed-runtime-package-candidate).
+The managed paths and legacy external runtime options are documented
+separately. No runtime or model binaries are included in this source preview;
+these packages are not redistribution-cleared installers. See
+[optional CUDA](docs/onnx-cuda.md), [model setup](docs/model-downloads.md)
+and [release readiness](docs/release-readiness.md). Privacy V2 is experimental;
 it is not a guarantee of anonymity or complete redaction.
 
 ## Native Preprocessors
