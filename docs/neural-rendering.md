@@ -15,6 +15,75 @@ This does not require enabling native diffusion or the old all-effects
 build. OpenCV enables motion compensation; the worker runs inference off
 the OBS render thread. The default build leaves this filter disabled.
 
+### Managed runtime package candidate
+
+The optional Linux x86_64 runtime pack supplies the private CPython
+3.12.13 interpreter, hash-locked Torch 2.14.0+cu130 and its CUDA 13
+userspace dependencies, NumPy 2.5.2, pinned graph Python source, and a
+fresh fused CUDA kernel build for SM75 (Turing). Its approximate size
+is 5.4 GiB. This is a separate opt-in runtime candidate, not a core
+plugin requirement or a cleared public artifact. The host supplies
+the compatible NVIDIA driver, not a CUDA toolkit or Python venv.
+
+Builder provisioning (not end-user setup):
+
+    bash tools/build-neural-runtime.sh /builder/pinned-graph-source /builder/cuda-12.9 /builder/new-nr-runtime
+
+The builder installs Torch from the official cu130 wheel index and
+the remaining locked wheels from PyPI; both require hashes. It exports
+only the graph Python package at revision
+`09befd1ef418c8d23be8db8d33cb8fa1c2b009db` from
+[DLSS5-Pytorch](https://github.com/DylanWaken/DLSS5-Pytorch) and its
+OpenDLSS-NR MIT license and notice,
+compiles the project-owned fused kernels, and preserves interpreter
+and wheel license files. Configure the existing enabled neural build
+with `SIGHT_NR_RUNTIME_DIR=/builder/new-nr-runtime`. No checkpoint,
+original proprietary runtime, extraction artifacts or driver are
+included. The private interpreter uses isolated imports and clears
+developer Python and library search paths at launch. The SM75
+qualification does not cover other GPU architectures.
+
+With the pack installed, the trusted local `neural-rendering.json`
+requires only a compatible local checkpoint, for example:
+
+```json
+{
+  "checkpoint": "/absolute/path/to/compatible-small31.pt",
+  "cuda_graph": true
+}
+```
+
+No runtime paths are required. OBS starts and owns the worker as before.
+If the package or checkpoint is missing, or the configuration contains
+an incomplete legacy override, the filter passes through. There is no
+cloud or CPU fallback. The user is responsible for rights to the
+checkpoint. Retain the legacy route below for explicit development
+configurations; no existing configuration is rewritten.
+
+Reproduce isolated staged acceptance with:
+
+    bash tests/verify-staged-neural-runtime.sh build-public build-public/sight_neural_rendering_obs_test /models/small31.pt /large/scratch
+
+Local staged qualification on RTX 2070 SUPER passed real 320x180
+proxy and 640x360 native W8A8 CUDA inference, full detail preservation
+(96,000/96,000 tested pairs), grading controls, input conditioning,
+frame-locked synchronization, motion and cut gating, zero-strength
+and missing-backend passthrough. The grading dock also passed
+refresh, hidden/paused inactivity, resume and unchanged settings/output.
+The legacy external configuration regression passed. All 53 configured
+unit/contract tests passed; the entire 191-test suite was not rerun.
+The first cold-start fixture needed the production-aligned 35-second
+test polling window; production deadlines were unchanged. A short
+77-frame worker-only sample reported 25.9 ms median and 28.1 ms p95,
+not end-to-end OBS latency or broad real-time qualification.
+
+The graph code's license does not establish rights to the checkpoint
+or any original NVIDIA runtime. CUDA wheel redistribution, full license
+compatibility, interpreter publisher artifact verification, independent
+host acceptance, and hosted CI remain separate gates.
+
+### Legacy development configuration
+
 Provide a trusted local Python/CUDA/PyTorch environment, graph checkout and
 compatible Small31 checkpoint. The local JSON configuration is
 `neural-rendering.json` in Sight's OBS module configuration directory.
@@ -39,8 +108,8 @@ revision `09befd1ef418c8d23be8db8d33cb8fa1c2b009db`. The frontend semantics
 reference [OpenDLSS-NR](https://github.com/maanHimself/OpenDLSS-NR/tree/9d08f4184bbcb9d858e2fb7a7834ec0837a9d2f1)
 revision `9d08f4184bbcb9d858e2fb7a7834ec0837a9d2f1`. Both pins and matching MIT
 notices were checked on 2026-11-26. See the bundled upstream notice in
-`data/neural-rendering/UPSTREAM-NOTICE.txt`. Graph code and models are
-external; neither needs to be copied into the plugin data directory.
+`data/neural-rendering/UPSTREAM-NOTICE.txt`. In the legacy route graph code and models are
+external; the managed package includes only the graph source.
 
 Optional `fused_so` is a trusted absolute path to the locally compiled
 `data/neural-rendering/fused.cu` pointwise library; `worker` is a trusted

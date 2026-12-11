@@ -1,5 +1,34 @@
 # Candidate status
 
+## Independent managed neural CUDA runtime — 2026-12-10
+
+RED staged inventory lacked launcher. Added private CPython 3.12.13
+with 32 hash-locked wheel dependencies (separate official Torch cu130
+and PyPI locks), source-only pinned DLSS5-Pytorch graph 09befd1,
+original OpenDLSS-NR MIT notice, and freshly compiled SM75 fused kernels.
+The 5.4 GiB optional pack contains no learned checkpoint or original
+vendor runtime. Installed CUDA loader resolved CUDA Runtime, cuBLAS
+and cuDNN from the pack. Model-only trusted config selects packaged
+worker; explicit legacy paths remain supported without silent fallback.
+First actual OBS run produced CUDA frames but initial polling expired
+before cold initialization completed; aligned test with existing
+production deadline, preserving all pixel assertions. GREEN staged
+W8A8 320x180 and native 640x360, 96,000/96,000 detail pairs retained,
+controls, conditioning, locked and motion synchronization, scene-cut
+gating, zero-strength/missing-backend passthrough. Managed grading
+dock refresh/hidden/pause/resume/settings/output passed; legacy full
+neural OBS regression passed. All 53 unit/contract tests plus seven
+focused tests passed (overlap). The 191-test full suite was not run.
+Qualification is Linux x86_64 SM75 only. Worker stderr may report
+broken pipes during generation retirement; no render failure in the
+final run. Full installed release audit script not rerun; dedicated
+staged inventory and loader tests passed. Interpreter provenance,
+CUDA dependency redistribution and graph/checkpoint rights,
+independent host, broader GPUs, hosted CI and installer integration
+remain outstanding. No runtime binary or model committed.
+See docs/neural-rendering.md.
+
+
 ## Native diffusion CUDA runtime package candidate — 2026-12-10
 
 RED: installed-package regression failed because libcudart.so.12 was absent. Added explicit local CUDA 12.9 staging of three SHA-256-pinned userspace libraries and original EULA, no driver or SDK. The installed prebuilt SD engine copy uses $ORIGIN; vendor binaries are unchanged. GREEN: staged loader resolution with LD_LIBRARY_PATH unset, all three userspace libraries from the package, actual SD1.x CUDA three-frame sequence with two recursive frames, three distinct exports and byte-exact final export. Existing prebuilt SD runtime reused; source-built variant, clean second host, hosted CI acquisition, other GPU providers and GPL compatibility review remain outstanding. No model or runtime binaries committed and no distribution authorized. See [native CUDA package candidate](docs/native-diffusion.md#installer-owned-native-cuda-runtime-candidate-linux-x86_64).

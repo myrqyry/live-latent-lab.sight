@@ -499,7 +499,11 @@ int main(int argc,char **argv)
         obs_data_release(settings);obs_source_release(source);drain_ui();obs_shutdown();return ok?0:1;
     }
     bool transformed=false,passed=false;
-    for(int i=0;i<400;++i) {
+    // Cold private runtime startup is bounded by the production first-frame
+    // exchange deadline (30s startup plus 3s for this proxy resolution).
+    // The frame oracle remains unchanged.
+    const auto first_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(35);
+    while(std::chrono::steady_clock::now()<first_deadline) {
         if(!render(source,out))break;
         if(drawn_at(filter,320,180)&&changed(out,baseline)>W*H/10) {transformed=true;break;}
         std::this_thread::sleep_for(std::chrono::milliseconds(25));

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+unset PYTHONPATH PYTHONHOME LD_LIBRARY_PATH
+export PYTHONNOUSERSITE=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-4}"
+[ -s "$root/libnr_fused.so" ] && [ -s "$root/graph/dlssnr/__init__.py" ]
+exec "$root/python/bin/python3.12" -I -B -c 'import runpy,sys; from pathlib import Path; p=Path(sys.argv.pop(1)); worker=p.parent/"worker.py"; sys.path[:0]=[str(p/"graph"),str(worker.parent)]; import torch; assert torch.cuda.is_available() and torch.cuda.get_device_capability(0)==(7,5), "Qualified neural runtime requires SM75 CUDA"; sys.argv[0]=str(worker); runpy.run_path(str(worker),run_name="__main__")' "$root" "$@" --fused-so "$root/libnr_fused.so"

@@ -170,7 +170,10 @@ three verified userspace libraries, host driver and actual installed
 CUDA inference. CUDA distribution licensing and CI acquisition remain
 separate gates. ONNX Runtime, stable-diffusion.cpp and LiteRT have existing
 staging rules, but full portable loader closure and artifact coverage still
-need qualification. Neural rendering requires a managed worker runtime;
+need qualification. Neural rendering now has an optional private Torch CUDA runtime candidate
+with pinned graph code and builder-compiled fused kernels. Its installed
+model-backed qualification and broader GPU distribution gates are tracked
+in [neural rendering](neural-rendering.md#managed-runtime-package-candidate).
 GPU libraries need a redistributable driver/runtime compatibility strategy.
 Cubism remains local-only pending its independent SDK terms. Coordinate the
 same contract with Sound, plugin manager and shared CI. No binary publication

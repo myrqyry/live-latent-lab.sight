@@ -4,6 +4,38 @@ if(SIGHT_ENABLE_NEURAL_RENDERING)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         message(FATAL_ERROR "Sight neural rendering worker transport requires Linux")
     endif()
+    set(SIGHT_NR_RUNTIME_DIR "" CACHE PATH "Builder-provisioned private CUDA neural runtime candidate")
+    if(SIGHT_NR_RUNTIME_DIR)
+        if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+            message(FATAL_ERROR "Neural runtime candidate requires Linux x86_64")
+        endif()
+        foreach(member GRAPH-REVISION requirements.lock torch.lock python/bin/python3.12
+                       python/lib/python3.12/LICENSE.txt graph/dlssnr/__init__.py
+                       graph/LICENSE-OpenDLSS-NR graph/NOTICE libnr_fused.so)
+            if(NOT EXISTS "${SIGHT_NR_RUNTIME_DIR}/${member}")
+                message(FATAL_ERROR "Missing neural runtime member: ${member}")
+            endif()
+        endforeach()
+        file(READ "${SIGHT_NR_RUNTIME_DIR}/GRAPH-REVISION" revision)
+        string(STRIP "${revision}" revision)
+        if(NOT revision STREQUAL "09befd1ef418c8d23be8db8d33cb8fa1c2b009db")
+            message(FATAL_ERROR "Unqualified neural graph revision")
+        endif()
+        foreach(lock requirements.lock torch.lock)
+            file(SHA256 "${SIGHT_NR_RUNTIME_DIR}/${lock}" actual)
+            file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/tools/neural-runtime/${lock}" expected)
+            if(NOT actual STREQUAL expected)
+                message(FATAL_ERROR "Neural runtime lock mismatch: ${lock}")
+            endif()
+        endforeach()
+        install(DIRECTORY "${SIGHT_NR_RUNTIME_DIR}/" DESTINATION data/neural-rendering/runtime
+            USE_SOURCE_PERMISSIONS PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE
+            PATTERN "*.pt" EXCLUDE PATTERN "*.pth" EXCLUDE PATTERN "*.safetensors" EXCLUDE
+            PATTERN "*.gguf" EXCLUDE PATTERN "*.onnx" EXCLUDE
+            PATTERN "*.npz" EXCLUDE PATTERN "*.ckpt" EXCLUDE PATTERN "*.task" EXCLUDE
+            PATTERN "*.tflite" EXCLUDE PATTERN "*.moc3" EXCLUDE PATTERN "*.engine" EXCLUDE PATTERN "*.plan" EXCLUDE)
+        install(PROGRAMS tools/neural-runtime/run-neural DESTINATION data/neural-rendering/runtime)
+    endif()
     target_sources(live-latent-lab-sight PRIVATE src/neural-rendering-filter.cpp)
     add_executable(sight_render_pressure_test tests/render-pressure-cadence-test.cpp)
     add_test(NAME sight_render_pressure_unit COMMAND sight_render_pressure_test)

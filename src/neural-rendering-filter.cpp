@@ -167,20 +167,35 @@ std::vector<std::string> arguments(const std::string &config,const std::string &
         checkpoint=read("checkpoint"),fused=read("fused_so");
     bool graph=obs_data_get_bool(data,"cuda_graph");
     obs_data_release(data);
-    if(script.empty())script=packaged_worker;
-    for(const auto *path:{&python,&script,&repo,&checkpoint})
-        if(path->empty()||(*path)[0]!='/'||!std::filesystem::exists(*path))return {};
-    if(!fused.empty()&&(fused[0]!='/'||!std::filesystem::is_regular_file(fused)))return {};
-    // Paths are trusted local plugin configuration, never executable commands
-    // or settings embedded in a scene collection.
-    std::vector<std::string> args={python,"-B","-c",
-        "import os,runpy,sys;os.environ.setdefault('OMP_NUM_THREADS','4');"
-        "os.environ.setdefault('MKL_NUM_THREADS','4');"
-        "repo,worker=sys.argv[1:3];sys.path[:0]=[repo,os.path.dirname(worker)];"
-        "sys.argv=[worker]+sys.argv[3:];runpy.run_path(worker,run_name='__main__')",
-        repo,script,"--checkpoint",checkpoint,"--width",std::to_string(r.w),
-        "--height",std::to_string(r.h),"--precision",r.precision};
-    blog(LOG_INFO,"[Sight/NR] SIGHT_NR_OWNED_WORKER_20261124_E82 packaged=%d",script==packaged_worker);
+    const bool managed=python.empty()&&repo.empty()&&script.empty()&&fused.empty();
+    auto valid=[](const std::string& path){
+        return !path.empty()&&path[0]=='/'&&std::filesystem::is_regular_file(path);
+    };
+    if(!valid(checkpoint))return {};
+    std::vector<std::string> args;
+    if(managed){
+        // Resolve executables and graph source only from the module-owned
+        // runtime. A model-only configuration cannot select arbitrary code.
+        const auto runtime=std::filesystem::path(packaged_worker).parent_path()/"runtime";
+        const auto launcher=(runtime/"run-neural").string();
+        if(!valid(packaged_worker)||!valid(launcher))return {};
+        args={launcher};
+        blog(LOG_INFO,"[Sight/NR] SIGHT_NR_MANAGED_RUNTIME");
+    }else{
+        // Preserve the existing explicitly configured developer route. A
+        // partial override must never silently mix with packaged dependencies.
+        if(script.empty())script=packaged_worker;
+        if(!valid(python)||!valid(script)||repo.empty()||repo[0]!='/'||
+           !std::filesystem::is_directory(repo)||(!fused.empty()&&!valid(fused)))return {};
+        args={python,"-B","-c",
+            "import os,runpy,sys;os.environ.setdefault('OMP_NUM_THREADS','4');"
+            "os.environ.setdefault('MKL_NUM_THREADS','4');"
+            "repo,worker=sys.argv[1:3];sys.path[:0]=[repo,os.path.dirname(worker)];"
+            "sys.argv=[worker]+sys.argv[3:];runpy.run_path(worker,run_name='__main__')",repo,script};
+    }
+    args.insert(args.end(),{"--checkpoint",checkpoint,"--width",std::to_string(r.w),
+        "--height",std::to_string(r.h),"--precision",r.precision});
+    blog(LOG_INFO,"[Sight/NR] SIGHT_NR_OWNED_WORKER_20261124_E82 packaged=%d",managed||script==packaged_worker);
     // Neutral settings retain the original RGB24 worker command contract.
     auto control=[&](const char*flag,int value,int neutral){
         if(value!=neutral){args.emplace_back(flag);args.push_back(std::to_string(value/100.));}
@@ -782,7 +797,7 @@ obs_properties_t*properties(void*data){
     obs_property_set_long_description(depth,"Reuse a Depth Camera filter immediately upstream in Original source mode. Fresh relative depth guides correction interpolation and relighting separation. Live/motion-compensated only; falls back to RGB guidance if unavailable. No additional model.");
     auto *protect=obs_properties_add_float_slider(p,"highlight_protection","Highlight / shadow protection",0.,1.,.01);
     obs_property_set_long_description(protect,"Softly compresses amplified corrections near RGB limits to reduce clipping without changing their color direction.");
-    auto*t=obs_properties_add_text(p,"local_backend","Experimental: local Small31 CUDA worker. No bundled model. Missing backend passes through.",OBS_TEXT_INFO);
+    auto*t=obs_properties_add_text(p,"local_backend","Experimental: local Small31 CUDA worker. Supply a compatible local checkpoint in neural-rendering.json; packaged runtimes need no Python or graph path. Missing backend passes through.",OBS_TEXT_INFO);
     obs_property_text_set_info_type(t,OBS_TEXT_INFO_NORMAL);
     return p;
 }

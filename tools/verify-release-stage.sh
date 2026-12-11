@@ -11,7 +11,7 @@ if [[ ! -f "$build/CMakeCache.txt" ]]; then
   echo "Not a configured Sight build: $build" >&2
   exit 2
 fi
-stage="$(mktemp -d /tmp/sight-release-stage-XXXXXX)"
+stage="$(mktemp -d "${SIGHT_STAGE_SCRATCH:-/tmp}/sight-release-stage-XXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
 prefix="$stage/package"
 cmake --install "$build" --prefix "$prefix" > "$stage/install.log"
@@ -78,7 +78,15 @@ if [[ -e "$prefix/data/sight-neural-rendering.effect" ]]; then
   for file in LICENSE-OpenDLSS-NR.txt UPSTREAM-NOTICE.txt fused.cu fused.py input_conditioning.py primitives.cuh quantized.py replay.py still.py worker.py; do
     require_file "data/neural-rendering/$file"
   done
-  echo "SIGHT_STAGE_NEURAL_SOURCE_INCLUDED=YES (external graph and weights not included)"
+  if grep -Eq '^SIGHT_NR_RUNTIME_DIR:PATH=.+' "$build/CMakeCache.txt"; then
+    for file in run-neural GRAPH-REVISION requirements.lock torch.lock graph/LICENSE-OpenDLSS-NR graph/NOTICE python/lib/python3.12/LICENSE.txt libnr_fused.so; do
+      require_file "data/neural-rendering/runtime/$file"
+    done
+    test -x "$prefix/data/neural-rendering/runtime/run-neural"
+    echo "SIGHT_STAGE_NEURAL_RUNTIME_INCLUDED=YES (checkpoint not included)"
+  else
+    echo "SIGHT_STAGE_NEURAL_SOURCE_INCLUDED=YES (external graph and weights not included)"
+  fi
 fi
 if grep -Eq '^SIGHT_MEDIAPIPE_WHEEL:FILEPATH=.+' "$build/CMakeCache.txt"; then
   require_file "bin/64bit/libmediapipe-1.2.3.so"
