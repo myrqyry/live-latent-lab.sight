@@ -1129,3 +1129,26 @@ geometry and shared/distinct RGB. All ten native warp/OBS tests
 passed against the isolated matched SDK; CUDA 12.9 Compute
 Sanitizer reported zero errors. No merge or installed binary update
 from this follow-up.
+
+## VRM module completeness audit reconciliation (2026-12-10)
+
+The supplied seven-file audit corresponds to this release-candidate
+tree (including vrm_rust_abi.hpp), not the historical private checkout.
+No explicit stub markers or fake timers in those project-owned files;
+actual Rust FFI, loader, deformation and tracking implementations
+present. No production change justified by the static inventory.
+At 0325be4 the existing Rust-enabled build was current; both optional
+Rust core switches ON. Eight focused native CTests passed (3.75 s):
+asset, tracking, coverage, matrix/TRS interop, body, hands, native OBS
+render, frame core ABI. Offline Rust tests 9/9, including 3 VRM tests;
+cargo fmt check passed. Actual isolated OBS generated fixture reports
+C++ surface 1/Rust 0 and large Rust surface 1/C++ 0, equal neutral pixel
+hash 10281710841274207258; both signal-to-render and deformation motion
+gates passed. Neutral reuse: 16 renders, no new deformation or vertex
+flush, zoom triggers vertex flush. Fresh standalone C++-only asset
+test under ASan/UBSan/LSan passed, including 0.x/1.0 load, malformed
+cycle and missing file rejection, morph/skin math, workspace reuse.
+This instruments C++ only, not Rust or libobs. No fresh complex private
+avatar or live webcam motion qualification; earlier complex avatar
+motion failure remains open. No fresh full suite, GPU skinning,
+cross-platform build, installation, redistribution or push.
