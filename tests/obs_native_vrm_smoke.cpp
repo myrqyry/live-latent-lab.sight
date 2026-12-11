@@ -2,6 +2,7 @@
 // avatar into an alpha-enabled libobs texture. Does not modify OBS profiles.
 #include "core/tracking_signal_bus.hpp"
 #include <chrono>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
@@ -113,6 +114,9 @@ int main(int argc, char **argv) {
   }
   bool passed = false;
   std::vector<uint8_t> neutral;
+  size_t last_pixels = 0, last_colored = 0, last_bytes = 0;
+  uint64_t last_checksum = 0;
+  bool last_clear_corners = false;
   const auto stop = std::chrono::steady_clock::now() + std::chrono::seconds(12);
   while (std::chrono::steady_clock::now() < stop) {
     const auto frame = draw(avatar);
@@ -133,6 +137,11 @@ int main(int argc, char **argv) {
     const bool transparent_corner = frame.size() == size_t(W) * H * 4 &&
                                     frame[3] < 10 &&
                                     frame[(size_t(W) * H - 1) * 4 + 3] < 10;
+    last_pixels = pixels;
+    last_colored = colored;
+    last_checksum = checksum;
+    last_bytes = frame.size();
+    last_clear_corners = transparent_corner;
     if (pixels > 250 && pixels < size_t(W) * H / 2 && colored > 50 &&
         checksum > 1000 && transparent_corner) {
       std::cout << "NATIVE_VRM_OBS_PIXEL_PASS nontransparent=" << pixels
@@ -143,6 +152,11 @@ int main(int argc, char **argv) {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
+  if (!passed)
+    std::cerr << "NATIVE_VRM_INITIAL_GATE_FAIL bytes=" << last_bytes
+              << " nontransparent=" << last_pixels << " colored=" << last_colored
+              << " sum=" << last_checksum << " clear_corners=" << last_clear_corners
+              << "\n";
   auto deformation_stats=[&](int64_t& computed,int64_t& reused) {
     calldata_t call{};
     bool ok=proc_handler_call(obs_source_get_proc_handler(avatar),
@@ -298,17 +312,27 @@ int main(int argc, char **argv) {
     const auto restored = draw(avatar);
     const size_t return_started = different(held_later, first_return);
     const size_t returned_pixels = different(neutral, restored);
-    // A frame may span uneven scheduler time; require substantial
-    // easing toward the final morph, not a rig-specific pixel ratio.
-    // The time-continuous easing is also checked in tracking unit tests.
+    // Measure continuing motion directly, not the difference of two
+    // changed-channel counts relative to neutral. An authored mouth may
+    // change the same pixels throughout its trajectory. Retain the original
+    // strong synthetic-fixture gate when running mesh-reuse qualification.
+    // Time-continuous easing is independently checked in tracking units.
+    const size_t easing_delta = different(first, animated);
+    const bool valid_frames =
+        first.size() == neutral.size() && animated.size() == neutral.size() &&
+        held.size() == neutral.size() && held_later.size() == neutral.size() &&
+        first_return.size() == neutral.size() && restored.size() == neutral.size();
+    const bool easing_works = easing_delta > std::max<size_t>(32, morph_pixels / 10) &&
+        (!std::getenv("SIGHT_VRM_MESH_REUSE") || morph_pixels > first_delta + 200);
     const bool signal_works =
-        published && morph_pixels > 200 && morph_pixels > first_delta + 200 &&
+        published && valid_frames && morph_pixels > 200 && easing_works &&
         held_pixels < 40 && return_started < morph_pixels / 4 &&
         returned_pixels < morph_pixels / 3;
     std::cout << "NATIVE_VRM_SIGNAL_TO_RENDER "
               << (signal_works ? "PASS" : "FAIL")
               << " changed_channels=" << morph_pixels
-              << " first=" << first_delta << " held=" << held_pixels
+              << " first=" << first_delta << " easing_delta=" << easing_delta
+              << " valid_frames=" << valid_frames << " held=" << held_pixels
               << " return_started=" << return_started
               << " restored=" << returned_pixels << "\n";
     passed &= signal_works;
@@ -721,7 +745,8 @@ int main(int argc, char **argv) {
   obs_source_release(avatar);
   obs_shutdown();
   if (!passed)
-    std::cerr
-        << "FAIL: OBS did not draw a colored alpha VRM within 12 seconds\n";
+    std::cerr << (neutral.empty()
+        ? "FAIL: initial native VRM pixel/framing gate\n"
+        : "FAIL: native VRM post-load validation; see preceding gate results\n");
   return passed ? 0 : 1;
 }

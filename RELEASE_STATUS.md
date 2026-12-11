@@ -1152,3 +1152,25 @@ This instruments C++ only, not Rust or libobs. No fresh complex private
 avatar or live webcam motion qualification; earlier complex avatar
 motion failure remains open. No fresh full suite, GPU skinning,
 cross-platform build, installation, redistribution or push.
+
+### Real-avatar expression probe follow-up
+
+The local 62,197-vertex VRM 0.x (17 surfaces) reproduced the earlier
+absolute-count smoke failure: 297 changed channels, 171 initial,
+exact hold and neutral restoration. This is not the identical prior
+65,646-vertex asset. The probe now compares first and animated frames
+directly (minimum 32 channels and 10% of measured full motion), checks
+every readback size, and retains the original stronger count gate for
+generated mesh-reuse fixtures. Three independent runs each of the
+62,197-vertex VRM 0.x and 19,028-vertex VRM 1.0 passed; 290–295 and
+3472–3723 direct easing changes respectively. Existing native eight
+CTest checks passed twice. No production motion code changed; precise
+timing still belongs to the retargeting unit tests. Initial and later
+gate errors now distinguish the failing stage and report frame counts.
+
+A separate 40,537-vertex local VRM 0.x loads but renders white:
+45450 opaque pixels, zero colored, RGB sum 34769250, clear corners.
+Its referenced textures are valid 4096x4096 RGBA PNGs; the loader's
+16,000,000 pixel limit silently skips these (16,777,216 pixels).
+This is a distinct texture intake defect, not a motion failure.
+No private models or names included; no install or push.
