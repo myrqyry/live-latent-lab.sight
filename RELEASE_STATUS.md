@@ -1289,3 +1289,15 @@ Follow-up: the previously blocked OBS RTMW receiver and Value Router
 integration tests were rerun against the rebuilt module after the shared
 GPU lease became free: both passed. Neither a lock bypass nor a change
 to another process was necessary.
+
+## 2026-12-11 — Shared subprocess lifecycle
+
+The Linux neural rendering socket worker uses the starter's independently
+authored GPL-2.0-or-later PosixChild header at
+92de209f1ec6a4743ec5d5e99e4485bf6f448813 (src/runtime/origin.json).
+The socket, response format, cancellation, readiness and direct-child
+shutdown policy are unchanged: close transport, allow 200 ms for exit,
+then TERM with 200 ms grace, then KILL/reap if required. The final kernel
+reap is not a hard realtime bound. Configured module and real subprocess
+residual fixture rebuilt; transport CTest passed. No live neural inference
+qualification, install or push.

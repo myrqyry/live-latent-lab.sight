@@ -1,6 +1,7 @@
 #pragma once
 // Linux-only, private socket transport to a trusted local Python worker.
 // No shell, network, scene-controlled executable, or inherited stdin/stdout.
+#include "../runtime/posix-child.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cerrno>
@@ -20,7 +21,7 @@ extern char **environ;
 namespace sight::nr {
 class Process {
     int fd_=-1;
-    pid_t pid_=-1;
+    starter::runtime::PosixChild child_;
 public:
     Process()=default;
     Process(const Process&)=delete;
@@ -28,22 +29,9 @@ public:
     ~Process(){close();}
     void close() {
         if(fd_>=0){::close(fd_);fd_=-1;}
-        if(pid_<=0)return;
-        auto reap=[&](){
-            int status=0;
-            pid_t r;
-            do {r=waitpid(pid_,&status,WNOHANG);}while(r<0&&errno==EINTR);
-            if(r==pid_ || (r<0&&errno==ECHILD)){pid_=-1;return true;}
-            return false;
-        };
-        for(int i=0;i<10&&!reap();++i)std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        if(pid_<=0)return;
-        kill(pid_,SIGTERM);
-        for(int i=0;i<10&&!reap();++i)std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        if(pid_<=0)return;
-        kill(pid_,SIGKILL);
-        int status=0;while(waitpid(pid_,&status,0)<0&&errno==EINTR){}
-        pid_=-1;
+        int status=0;
+        if(child_.wait_for(status,std::chrono::milliseconds(200))==starter::runtime::ChildState::running)
+            child_.stop(std::chrono::milliseconds(200));
     }
     bool start(std::vector<std::string> args) {
         close();
@@ -60,10 +48,12 @@ public:
         std::vector<char*> argv;
         for(auto &a:args)argv.push_back(a.data());
         argv.push_back(nullptr);
-        if(!rc)rc=posix_spawn(&pid_,argv[0],&actions,nullptr,argv.data(),environ);
+        pid_t pid=-1;
+        if(!rc)rc=posix_spawn(&pid,argv[0],&actions,nullptr,argv.data(),environ);
         posix_spawn_file_actions_destroy(&actions);
         ::close(pair[1]);
-        if(rc){pid_=-1;::close(pair[0]);return false;}
+        if(rc){::close(pair[0]);return false;}
+        child_.adopt(pid);
         fd_=pair[0];
         int flags=fcntl(fd_,F_GETFL);
         if(flags<0||fcntl(fd_,F_SETFL,flags|O_NONBLOCK)<0){close();return false;}

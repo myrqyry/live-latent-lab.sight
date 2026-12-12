@@ -1,0 +1,10 @@
+{
+  "headers": {
+    "posix-child.hpp": {
+      "commit": "92de209f1ec6a4743ec5d5e99e4485bf6f448813",
+      "sha256": "7ffb3b066cc4cd87c09fb5d6fceb48c22cc7d95863068d519618e9046aed9cf5"
+    }
+  },
+  "repository": "https://github.com/myrqyry/obs-plugin",
+  "schema": 1
+}
