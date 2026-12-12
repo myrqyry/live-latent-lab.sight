@@ -56,3 +56,4 @@ sight_sketch_handoff_unit
 sight_cutout_handoff_unit
 sight_depth_handoff_unit
 sight_initialization_guard
+sight_gpu_admission

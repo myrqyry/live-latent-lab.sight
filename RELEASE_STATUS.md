@@ -1263,3 +1263,24 @@ Jeveration test held the actual shared GPU initialization lease; no
 lease bypass, process termination or marker removal was performed.
 These OBS paths require requalification when the shared lease is free.
 No full suite, hosted CI, install, or push in this pass.
+
+## 2026-12-11 — Canonical LLL GPU admission protocol
+
+The original Sight GPU admission header is the canonical GPL-3.0-only
+POSIX implementation, incorporating Sound/Soma's existing observation
+and audio-pressure extensions. The original Sight protocol was copied into
+Sound at ca2734f and extended there at 891e87b and 6d4f487; Soma carried
+the same extended bytes before this change. Both existing v1 inode names,
+nonblocking flock semantics, private per-user directory checks and
+same-kind idempotence remain unchanged. A held lease now rejects requests
+for another kind rather than claiming the unacquired mode; release before
+switching kinds. No kernel lock upgrade, GPU scheduling guarantee or
+real-time callback admission is implied.
+
+RED on the previous Sound header: a cold observer reported exclusive
+admission on the same object. GREEN: canonical model-free regression
+exercises both inodes, mode mismatch, shared/exclusive contention, actual
+separate-process contention, release/reacquisition and unavailable path.
+Sight module and RTMW test rebuilt; guard, admission, EfficientDet and
+YOLOX GPU tests passed 4/4. Five CI contract tests passed. Model-free
+Linux required inventory raised to 59; hosted CI not run.

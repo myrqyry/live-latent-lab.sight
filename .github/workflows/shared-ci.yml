@@ -16,6 +16,6 @@ jobs:
       engine-revision: b3f51698af8ba4019a5f567d9565617abaa3ab71
       retry-safe-engine-artifacts: true
       retry-safe-artifacts: true
-      minimum-tests: 58
+      minimum-tests: 59
       source-package: false
       upload-artifacts: ${{ github.event.repository.private == true }}

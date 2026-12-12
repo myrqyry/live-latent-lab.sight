@@ -276,6 +276,11 @@ target_include_directories(sight_initialization_guard_test PRIVATE src)
 target_compile_features(sight_initialization_guard_test PRIVATE cxx_std_17)
 add_test(NAME sight_initialization_guard COMMAND sight_initialization_guard_test)
 set_tests_properties(sight_initialization_guard PROPERTIES TIMEOUT 10)
+add_executable(sight_gpu_admission_test tests/gpu_admission_test.cpp)
+target_include_directories(sight_gpu_admission_test PRIVATE src/common)
+target_compile_features(sight_gpu_admission_test PRIVATE cxx_std_17)
+add_test(NAME sight_gpu_admission COMMAND sight_gpu_admission_test)
+set_tests_properties(sight_gpu_admission PROPERTIES TIMEOUT 10)
 
 # Optional independently loaded CUDA warp; the OBS module never links it.
 option(SIGHT_ENABLE_LONGPIPE_CUDA_WARP "Build opt-in Linux CUDA Longpipe warp sidecar" OFF)
