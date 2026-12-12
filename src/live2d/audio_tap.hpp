@@ -1,5 +1,8 @@
 #pragma once
 #include "audio_articulation.hpp"
+#include "../runtime/weak-audio-tap.hpp"
+#include <memory>
+#include <thread>
 #include <obs-module.h>
 #include <atomic>
 #include <chrono>
@@ -14,7 +17,9 @@ class AudioTap {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
     }
-    obs_source_t* source=nullptr;
+    starter::runtime::WeakAudioTap binding;
+    using SourceRef=std::unique_ptr<obs_source_t,decltype(&obs_source_release)>;
+    SourceRef source_ref()const{return SourceRef(binding.lock_source(),obs_source_release);}
     std::string uuid;
     std::atomic<uint64_t> sample{0};
     std::atomic<bool> collect{false};
@@ -61,35 +66,35 @@ class AudioTap {
 public:
     ~AudioTap(){detach();}
     void detach(){
-        if(source){
-            obs_source_remove_audio_capture_callback(source,capture,this);
-            obs_source_release(source);source=nullptr;
-        }
+        // Worker only. An expired weak source may still be destroying;
+        // retain the callback context until OBS confirms quiescence.
+        while(!binding.detach())std::this_thread::sleep_for(std::chrono::milliseconds(1));
         uuid.clear();sample.store(0,std::memory_order_relaxed);
         collect=false;{std::lock_guard lock(pcm_mutex);head=filled=0;pcm_time=0;pcm.fill(0);}
         last_analysis=0;estimate={};sample_rate=0;
     }
     void sync(const std::string& desired,bool articulation){
-        if(desired==uuid&&source&&!obs_source_removed(source)){
+        auto current=source_ref();
+        if(desired==uuid&&current&&!binding.removed()&&!obs_source_removed(current.get())){
             if(collect.load()!=articulation){
                 std::lock_guard lock(pcm_mutex);head=filled=0;pcm_time=0;pcm.fill(0);last_analysis=0;estimate={};collect=articulation;
             }
             return;
         }
+        current.reset();
         detach();
         if(desired.empty())return;
-        auto* candidate=obs_get_source_by_uuid(desired.c_str());
+        SourceRef candidate(obs_get_source_by_uuid(desired.c_str()),obs_source_release);
         if(!candidate)return;
-        if(obs_source_removed(candidate)||!(obs_source_get_output_flags(candidate)&OBS_SOURCE_AUDIO)){
-            obs_source_release(candidate);return;
-        }
-        source=candidate;uuid=desired;
+        if(obs_source_removed(candidate.get())||!(obs_source_get_output_flags(candidate.get())&OBS_SOURCE_AUDIO))return;
+        uuid=desired;
         obs_audio_info info{};if(obs_get_audio_info(&info))sample_rate=info.samples_per_sec;
         collect=articulation;
-        obs_source_add_audio_capture_callback(source,capture,this);
+        if(!binding.attach(candidate.get(),capture,this))detach();
     }
     sight::live2d::Articulation articulation(){
-        if(!collect||!source||obs_source_muted(source)||obs_source_removed(source)||sample_rate<8000||sample_rate>96000)return {};
+        auto source=source_ref();
+        if(!collect||!source||binding.removed()||obs_source_muted(source.get())||obs_source_removed(source.get())||sample_rate<8000||sample_rate>96000)return {};
         if(level(1.f)<=0){estimate={};return {};}
         const auto now=now_ms();
         if(now-last_analysis<80)return estimate;
@@ -106,7 +111,8 @@ public:
         return estimate;
     }
     float level(float gain)const{
-        if(!source||obs_source_muted(source)||obs_source_removed(source))return 0;
+        auto source=source_ref();
+        if(!source||binding.removed()||obs_source_muted(source.get())||obs_source_removed(source.get()))return 0;
         const auto packed=sample.load(std::memory_order_relaxed);
         const auto age=now_ms()-int64_t(packed>>16);
         if(!packed||age<0||age>180)return 0;

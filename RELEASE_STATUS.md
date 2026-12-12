@@ -1301,3 +1301,17 @@ then TERM with 200 ms grace, then KILL/reap if required. The final kernel
 reap is not a hard realtime bound. Configured module and real subprocess
 residual fixture rebuilt; transport CTest passed. No live neural inference
 qualification, install or push.
+
+## 2026-12-11 — Weak Live2D audio source ownership
+
+Live2D AudioTap now uses the same weak binding as HyperDSP, pinned to
+starter baf53e7e23a45151d375ccdc93e44fcff602b01f (GPL-2.0-or-later).
+Temporary strong references cover individual source queries only. Worker
+teardown waits for callback retirement outside the graphics/audio lanes;
+preserve RMS, PCM articulation, freshness and mute handling.
+Rebuilt actual module and Live2D smoke executable. Four targeted CTests
+passed, including real Cubism Haru rendering and Mao audio lip sync.
+New Mao regression switched sources, observed actual mouth motion,
+released the last external source reference without explicit remove,
+confirmed weak expiration and returned to neutral. No live profile
+installation, hosted CI or full consumer suite.

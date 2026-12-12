@@ -3,6 +3,10 @@
     "posix-child.hpp": {
       "commit": "92de209f1ec6a4743ec5d5e99e4485bf6f448813",
       "sha256": "7ffb3b066cc4cd87c09fb5d6fceb48c22cc7d95863068d519618e9046aed9cf5"
+    },
+    "weak-audio-tap.hpp": {
+      "commit": "baf53e7e23a45151d375ccdc93e44fcff602b01f",
+      "sha256": "4bbfea85f4aadd4cc69a3e90e76b9d01a66b0892c1dfa8de5f2d47b405d44941"
     }
   },
   "repository": "https://github.com/myrqyry/obs-plugin",

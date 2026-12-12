@@ -209,6 +209,25 @@ int main(int argc,char** argv){
         const bool active=move();
         obs_source_remove(tone);
         audio_removed=active&&wait(a,missing,[&](const Frame& f){return changed(stable,f)<10;});
+        // Switch to another source and release its last strong reference
+        // without an explicit remove. The Live2D tap must not retain it.
+        obs_source_release(tone);
+        tone=obs_source_create(tone_info.id,"Live2D weak retirement fixture",nullptr,nullptr);
+        if(tone){
+            audio_config=obs_data_create();
+            obs_data_set_string(audio_config,"audio_source_uuid",obs_source_get_uuid(tone));
+            obs_source_update(a,audio_config);obs_data_release(audio_config);
+            const bool active_again=move();
+            auto* weak=obs_source_get_weak_source(tone);
+            obs_source_release(tone);tone=nullptr;
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+            while(!obs_weak_source_expired(weak)&&std::chrono::steady_clock::now()<deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const bool expired=obs_weak_source_expired(weak);
+            obs_weak_source_release(weak);
+            audio_removed=audio_removed&&active_again&&expired&&wait(a,missing,[&](const Frame& f){return changed(stable,f)<10;});
+            std::cout<<"SIGHT_LIVE2D_WEAK_SOURCE active="<<active_again<<" expired="<<expired<<std::endl;
+        }else audio_removed=false;
         audio_config=obs_data_create();obs_data_set_string(audio_config,"audio_source_uuid","");
         obs_source_update(a,audio_config);obs_data_release(audio_config);
     }
