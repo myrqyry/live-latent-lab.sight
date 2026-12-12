@@ -55,3 +55,4 @@ sight_preprocessors_hed_missing_model_obs
 sight_sketch_handoff_unit
 sight_cutout_handoff_unit
 sight_depth_handoff_unit
+sight_initialization_guard

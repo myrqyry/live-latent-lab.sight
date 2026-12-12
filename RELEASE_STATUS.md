@@ -1238,3 +1238,28 @@ preserves the original gates and default generated fixture resolution.
 9/9 default focused CTests passed. The 512x768 motion gate remains
 unmet for this particular subtle morph; no production motion code
 changed. See docs/vrm-interoperability.md. No install/push.
+
+## 2026-12-11 — Initialization guard lifecycle
+
+Sight's GPL-3.0-only POSIX initialization guard remains the canonical
+owner; no cross-license copying or Windows support is claimed. Repeated
+begin calls previously overwrote an owned descriptor and could strand its
+locked marker. The guard is now explicitly single-use; a local RAII
+attempt closes every failed acquisition immediately, and transfers ownership
+only after the pending byte is fsynced. Rejection of non-regular markers
+does not modify their contents. The existing stable marker name, inode
+retention, interrupted identity check and normal-return cleanup remain.
+Process-crash recovery is tested, not filesystem/power-loss durability.
+
+RED: the new model-free guard test failed on the second begin. GREEN:
+real fork/exit, busy and blocked-guard lock release, exact retry, wrong
+identity, inode preservation, ordinary cleanup, non-regular marker and
+identity-change cases passed standalone and CTest. The Linux model-free
+required inventory is now 58; all five CI contract tests passed.
+Configured RTMW real-test executable rebuilt; EfficientDet and YOLOX GPU
+tests passed 2/2. Configured full Sight module rebuilt successfully.
+OBS receiver and router probes both failed because a separate running
+Jeveration test held the actual shared GPU initialization lease; no
+lease bypass, process termination or marker removal was performed.
+These OBS paths require requalification when the shared lease is free.
+No full suite, hosted CI, install, or push in this pass.
