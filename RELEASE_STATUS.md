@@ -1284,3 +1284,8 @@ separate-process contention, release/reacquisition and unavailable path.
 Sight module and RTMW test rebuilt; guard, admission, EfficientDet and
 YOLOX GPU tests passed 4/4. Five CI contract tests passed. Model-free
 Linux required inventory raised to 59; hosted CI not run.
+
+Follow-up: the previously blocked OBS RTMW receiver and Value Router
+integration tests were rerun against the rebuilt module after the shared
+GPU lease became free: both passed. Neither a lock bypass nor a change
+to another process was necessary.
