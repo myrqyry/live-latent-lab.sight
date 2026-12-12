@@ -1,3 +1,4 @@
+#include "core/generative_presets.hpp"
 #include "common/preferences.hpp"
 #include <obs-module.h>
 #include <graphics/graphics.h>
@@ -756,6 +757,7 @@ static obs_properties_t *get_properties(void *data) {
     obs_property_list_add_string(device,"CPU (diagnostic)","cpu");
     auto*budget=obs_properties_add_int(props,"vram_limit_mb","GPU memory budget (MiB, 0 = automatic)",0,32768,256);
     obs_property_set_long_description(budget,"Managed diffusion weights and graph buffers budget, not a hard limit on total process VRAM. GPU only; changing it reloads the model.");
+    sight::generative::add_presets(props,"look_preset","Apply appearance preset",sight::generative::looks,sight::generative::apply_look,"Replace only the editable positive prompt with an appearance example. Your model, seed, negative prompt and tuning stay unchanged. Results depend on the selected model.");
     obs_properties_add_text(props, S_PROMPT, "Prompt", OBS_TEXT_MULTILINE);
     obs_properties_add_text(props, S_NEGATIVE_PROMPT, "Negative Prompt", OBS_TEXT_DEFAULT);
     obs_properties_add_path(props, S_INIT_IMAGE, "Init Image (Optional)", OBS_PATH_FILE, "*.png *.jpg *.jpeg", NULL);
@@ -784,6 +786,7 @@ static obs_properties_t *get_properties(void *data) {
     obs_properties_t *grp = obs_properties_create();
     obs_properties_add_group(props, "endless_group", "Recursive prompt video", OBS_GROUP_NORMAL, grp);
 
+    sight::generative::add_presets(grp,"motion_preset","Apply motion preset",sight::generative::motions,sight::generative::apply_motion,"Set camera zoom, pan, rotation and denoise per generated frame. Does not enable feedback, start generation, alter schedules, change frame limit or save files. Keyframes may override these values.");
     obs_properties_add_bool(grp, S_ENDLESS_MODE, "Enable recursive feedback");
     obs_properties_add_float_slider(grp, S_ZOOM, "Zoom per generated frame (1.0 = none)", 0.9, 1.1, 0.001);
     obs_properties_add_float(grp, S_PAN_X, "Pan X per generated frame (pixels)", -100.0, 100.0, 0.1);
@@ -833,6 +836,30 @@ static obs_properties_t *get_properties(void *data) {
     obs_properties_add_button(props, S_BUTTON_GENERATE, "Start / Restart", generate_clicked);
     obs_properties_add_button(props,"stop_generation","Stop",stop_clicked);
     
+    using sight::generative::tip;
+    tip(props,S_MODEL_PATH,"Choose a compatible local model. Split-component models need their matching weights below; no automatic download.");
+    tip(props,S_PROMPT,"Describe the desired image. In recursive feedback, prompt edits affect later generated frames.");
+    tip(props,S_NEGATIVE_PROMPT,"Describe unwanted content; effectiveness depends on model and guidance.");
+    tip(props,S_INIT_IMAGE,"Optional starting image for image-to-image and recursive feedback.");
+    tip(props,S_WIDTH,"Generated image width in pixels. Higher resolution costs more memory and inference time.");
+    tip(props,S_HEIGHT,"Generated image height in pixels. Higher resolution costs more memory and inference time.");
+    tip(props,S_STEPS,"Denoising iterations; LCM models typically use fewer steps than conventional diffusion. Higher values cost more compute.");
+    tip(props,S_CFG_SCALE,"Classifier-free guidance strength. Higher values may increase prompt influence and compute; use model-appropriate values.");
+    tip(props,S_DISTILLED_GUIDANCE,"Separate guidance input for supported distilled models. -1 uses the model default.");
+    tip(props,S_SAMPLER_NAME,"Sampler name recognized by the native runtime. Empty keeps the model default.");
+    tip(props,S_SCHEDULER_NAME,"Noise schedule recognized by the native runtime. Empty keeps the model default.");
+    tip(props,S_SEED,"Fixed seed for reproducibility; -1 selects a random seed.");
+    tip(grp,S_ENDLESS_MODE,"Feed each completed generated frame into the next generation. Start / Restart is explicit.");
+    tip(grp,S_ZOOM,"Scale the previous frame before generating the next. 1.0 is unchanged; above 1 pushes in, below 1 pulls out.");
+    tip(grp,S_PAN_X,"Horizontal translation in pixels per generated frame, not per OBS video frame.");
+    tip(grp,S_PAN_Y,"Vertical translation in pixels per generated frame, not per OBS video frame.");
+    tip(grp,S_STRENGTH,"Amount of image-to-image change. Low values preserve the previous frame; high values allow larger changes.");
+    tip(grp,"rotation_deg","Rotate the previous image by this many degrees per generated frame.");
+    tip(grp,"seed_stride","Increment the sampling seed after each generated frame. Zero keeps it fixed.");
+    tip(grp,"refresh_interval","Generate a fresh prompt-only anchor every N generated frames. Zero disables this.");
+    tip(grp,"frame_limit","Stop after this many completed generated frames. Zero allows an unbounded run.");
+    tip(grp,S_SAVE_EVERY,"Explicitly save each completed frame to the selected output directory. Long runs may use substantial disk space.");
+    tip(grp,S_OUTPUT_DIR,"Destination for optional frame saving. Presets do not change this path or enable saving.");
     return props;
 }
 

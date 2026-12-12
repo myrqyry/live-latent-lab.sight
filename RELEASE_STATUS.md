@@ -1315,3 +1315,30 @@ New Mao regression switched sources, observed actual mouth motion,
 released the last external source reference without explicit remove,
 confirmed weak expiration and returned to neutral. No live profile
 installation, hosted CI or full consumer suite.
+
+## 2026-12-12 — Public native generative presets and CUDA headroom
+
+Selectively ported the independent native SD Generator and Live Diffusion
+controls from private development revisions d17138b, 1aa757a and e6add44.
+No Jeveration code, model assets, runtime bundles, private history or unrelated
+legacy changes included. Appearance, performance and recursive camera-motion
+choices apply once; preserve model/device, run limits and save settings
+as applicable. Live Diffusion retains a headroom pause across non-resource
+edits, and reports free/total/required CUDA memory. Explicit compact profile
+permits 4096 MiB cold admission; ordinary 4500 MiB and warm 700 MiB thresholds
+are unchanged. The public implementation has no private retry procedure;
+toggle Generate or change resource settings.
+
+RED: missing headroom helper and missing preset properties on the old
+public module. GREEN: actual module property callbacks, preset isolation,
+missing-model passthrough and unit-tested headroom policy. Rebuilt the
+configured Linux baseline with native SD Generator/Live Diffusion, dense
+flow and the existing local CUDA engine; 77/77 configured CTests passed.
+Real CUDA compact 3072 MiB-budget run on RTX 2070 SUPER admitted with
+5816 MiB free, produced 256x144 generated pixels (aligned 256x192),
+responded to changing source and returned to exact source passthrough on
+disable. Two subsequent generation observations 3.328/3.194 fps. This
+does not prove sustained performance or successful physical admission
+at precisely 4096 MiB; threshold boundaries are unit-tested. Actual
+headroom-exhaustion recovery was not forced. Other optional SDKs/platforms,
+hosted CI, and packaging redistribution remain separate. No live install.

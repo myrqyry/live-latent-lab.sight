@@ -229,6 +229,44 @@ int main(int argc,char**argv){
     for(auto* key:{"model_path","taesd_path","backend","prompt","steps","denoise","continuous_denoise","sync_mode","temporal_stability","long_edge","seed","enabled","max_generation_fps","weight_precision","vram_limit_mb"}){
         if(!obs_properties_get(props,key)){std::cerr<<"FAIL: missing "<<key<<"\n";obs_properties_destroy(props);obs_shutdown();return 6;}
     }
+    // Exercise the actual module's property callbacks, not a duplicate UI.
+    auto* preset_data=obs_data_create();
+    auto apply_preset=[&](obs_properties_t* p,const char* key,const char* value){
+        auto* prop=obs_properties_get(p,key);
+        if(!prop||!obs_property_long_description(prop)||!*obs_property_long_description(prop))return false;
+        obs_data_set_string(preset_data,key,value);
+        return obs_property_modified(prop,preset_data)&&!*obs_data_get_string(preset_data,key);
+    };
+    obs_data_set_string(preset_data,"backend","CUDA0");
+    obs_data_set_string(preset_data,"taesd_path","/fixture/decoder");
+    obs_data_set_string(preset_data,"model_path","/fixture/checkpoint");
+    obs_data_set_string(preset_data,"prompt","preserved");
+    obs_data_set_string(preset_data,"negative_prompt","preserved negative");
+    obs_data_set_int(preset_data,"seed",7);
+    obs_data_set_bool(preset_data,"enabled",false);
+    bool presets=apply_preset(props,"performance_preset","compact")&&
+        obs_data_get_int(preset_data,"vram_limit_mb")==3072&&obs_data_get_int(preset_data,"long_edge")==256&&
+        std::string(obs_data_get_string(preset_data,"prompt"))=="preserved"&&
+        std::string(obs_data_get_string(preset_data,"model_path"))=="/fixture/checkpoint"&&
+        !obs_data_get_bool(preset_data,"enabled")&&obs_data_get_int(preset_data,"seed")==7;
+    obs_data_set_string(preset_data,"backend","cpu");
+    presets=presets&&apply_preset(props,"performance_preset","compact")&&obs_data_get_int(preset_data,"vram_limit_mb")==0;
+    presets=presets&&apply_preset(props,"look_preset","ink")&&
+        std::string(obs_data_get_string(preset_data,"prompt")).find("ink")!=std::string::npos&&
+        std::string(obs_data_get_string(preset_data,"negative_prompt"))=="preserved negative";
+    auto* generator=obs_get_source_properties("lll.sight.generator");
+    obs_data_set_int(preset_data,"frame_limit",120);obs_data_set_bool(preset_data,"endless_mode",false);
+    obs_data_set_string(preset_data,"prompt","preserved");
+    presets=presets&&generator&&apply_preset(generator,"motion_preset","orbit")&&
+        obs_data_get_double(preset_data,"rotation_deg")==.5&&obs_data_get_int(preset_data,"frame_limit")==120&&
+        !obs_data_get_bool(preset_data,"endless_mode")&&std::string(obs_data_get_string(preset_data,"prompt"))=="preserved";
+    presets=presets&&apply_preset(generator,"look_preset","pixel")&&
+        std::string(obs_data_get_string(preset_data,"prompt")).find("pixel art")!=std::string::npos&&
+        obs_data_get_int(preset_data,"frame_limit")==120;
+    if(generator)obs_properties_destroy(generator);
+    obs_data_release(preset_data);
+    if(!presets){std::cerr<<"FAIL: generative presets\n";obs_properties_destroy(props);obs_shutdown();return 6;}
+    std::cout<<"SIGHT_GENERATIVE_PRESETS_OK=1\n";
     auto*precision=obs_properties_get(props,"weight_precision");
     bool has_default=false,has_q8=false;
     for(size_t i=0;i<obs_property_list_item_count(precision);++i){

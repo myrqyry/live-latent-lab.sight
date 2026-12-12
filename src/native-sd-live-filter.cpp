@@ -7,6 +7,8 @@
 #include "core/analysis_capture.hpp"
 #include "core/native_sd_frame_geometry.hpp"
 #include "core/native_sd_session.hpp"
+#include "core/native_sd_headroom.hpp"
+#include "core/generative_presets.hpp"
 #include "core/native_sd_temporal.hpp"
 #include "engines/stable_diffusion_backend.hpp"
 #include <atomic>
@@ -57,6 +59,7 @@ struct Filter {
     std::shared_ptr<const Settings> settings;
     std::optional<Job> pending;
     std::optional<Result> result;
+    bool headroom_blocked=false; // guarded by mutex
     std::atomic<uint64_t> generation{1},failed_generation{0},drawn_sequence{0};
     std::atomic<bool> stop{false},busy{false};
     std::atomic<double> generated_fps{0.};
@@ -89,9 +92,10 @@ void require_device_headroom(const Settings&s,bool cold){
     if(cudaSetDevice(0)!=cudaSuccess||
        cudaMemGetInfo(&free_bytes,&total_bytes)!=cudaSuccess)
         throw std::runtime_error("CUDA0 unavailable; no CPU fallback");
-    const size_t minimum=(cold?4500ull:700ull)*1024*1024;
-    if(free_bytes<minimum)
-        throw std::runtime_error("Insufficient CUDA0 free VRAM; disable other GPU effects and toggle Generate to retry");
+    if(auto error=sight::sd::headroom_error(free_bytes,total_bytes,cold,s.vram_limit_mb,!s.tae.empty(),s.edge);!error.empty())
+        throw sight::sd::HeadroomError(error);
+    if(cold)blog(LOG_INFO,"[Sight/SD] CUDA0 model admission: %zu MiB free, %zu MiB required, budget=%zu MiB",
+        free_bytes/(1024*1024),sight::sd::required_headroom_mib(true,s.vram_limit_mb,!s.tae.empty(),s.edge),s.vram_limit_mb);
 #else
     (void)cold;
     throw std::runtime_error("This Sight build has no CUDA live diffusion backend; no CPU fallback");
@@ -213,7 +217,9 @@ void worker_loop(Filter*f){
         }catch(const std::exception&e){
             backend.set_progress_callback({});
             release();
+            std::lock_guard lock(f->mutex);
             if(!stale(f,job.generation)){
+                f->headroom_blocked=dynamic_cast<const sight::sd::HeadroomError*>(&e)!=nullptr;
                 f->failed_generation=job.generation;
                 blog(LOG_WARNING,"[Sight/SD] Native live diffusion paused: %s",e.what());
             }
@@ -261,7 +267,16 @@ void update(void*data,obs_data_t*s){
     next->temporal=bounded("temporal_stability",0.,.9,0.);
     std::lock_guard lock(f->mutex);
     if(f->settings&&*f->settings==*next)return;
+    const auto previous=f->settings;
+    const bool same_resources=previous&&previous->model==next->model&&previous->tae==next->tae&&
+        previous->device==next->device&&previous->weight_type==next->weight_type&&
+        previous->vram_limit_mb==next->vram_limit_mb&&previous->edge==next->edge;
+    const bool keep_pause=sight::sd::retain_headroom_pause(
+        f->headroom_blocked&&f->failed_generation==f->generation,
+        previous&&previous->enabled,next->enabled,same_resources);
     f->settings=std::move(next);++f->generation;f->result.reset();
+    if(keep_pause)f->failed_generation=f->generation.load();
+    else f->headroom_blocked=false;
     f->drawn_sequence=0;f->generated_fps=0.;f->history_weight=0.f;
 }
 void stats(void*data,calldata_t*args){
@@ -322,11 +337,13 @@ obs_properties_t* properties(void*){
     obs_property_list_add_string(device,"NVIDIA CUDA 0","CUDA0");
     obs_property_list_add_string(device,"CPU (diagnostic only)","cpu");
     auto*budget=obs_properties_add_int(p,"vram_limit_mb","GPU memory budget (MiB, 0 = automatic)",0,32768,256);
-    obs_property_set_long_description(budget,"Managed diffusion weights and graph buffers budget, not a hard limit on total process VRAM. GPU only; changing it reloads the model. Existing CUDA headroom checks remain active.");
+    obs_property_set_long_description(budget,"Managed diffusion weights and graph buffers budget, not a hard limit on total process VRAM. GPU only. An explicit budget up to 3072 MiB with a selected tiny autoencoder and edge <=256 permits compact admission at 4096 MiB free. Otherwise 4500 MiB is required.");
     auto*precision=obs_properties_add_list(p,"weight_precision","Model weight precision",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(precision,"Checkpoint default","default");
     obs_property_list_add_string(precision,"Q8_0 (lower model memory)","q8_0");
     obs_property_set_long_description(precision,"Quantize supported weights at load. Reduces model weight memory; may change output and need not be faster. Changing this reloads the local model. The CUDA safety guard is unchanged.");
+    sight::generative::add_presets(p,"performance_preset","Apply performance preset",sight::generative::live_presets,sight::generative::apply_live,"Suggested starting points for SD1.x LCM. Changes tuning only, not prompt, model, device, seed or enabled state. Compact applies 3072 MiB only with CUDA and a selected tiny autoencoder. Other presets use automatic memory budget. Changes may reload the model; not a measured FPS guarantee.");
+    sight::generative::add_presets(p,"look_preset","Apply appearance preset",sight::generative::looks,sight::generative::apply_look,"Replace only the editable positive prompt with an appearance example. Your model, seed, negative prompt and tuning stay unchanged. Results depend on the selected model.");
     obs_properties_add_text(p,"prompt","Prompt",OBS_TEXT_MULTILINE);
     obs_properties_add_text(p,"negative_prompt","Negative prompt",OBS_TEXT_MULTILINE);
     obs_properties_add_int_slider(p,"long_edge","Inference long edge",128,512,32);
@@ -350,6 +367,17 @@ obs_properties_t* properties(void*){
     obs_property_set_long_description(guidance,"For LCM, 1.0 uses a single conditional denoiser pass. Higher values use classifier-free guidance and may take nearly twice as much UNet compute. At low continuous denoise, try 1.0 first.");
     obs_properties_add_int(p,"seed","Fixed seed",0,2147483647,1);
     obs_properties_add_text(p,"info","Native output; audio is not delayed. Frame locked may lag video. Model loading and generation may take time.",OBS_TEXT_INFO);
+    using sight::generative::tip;
+    tip(p,"enabled","Enable continuous diffusion keyframes from the input. Disable to pass through live video; no audio delay is applied.");
+    tip(p,"model_path","Select a compatible local SD1.x LCM checkpoint. A normal SD model may need different sampling settings.");
+    tip(p,"taesd_path","Optional matching tiny autoencoder. Reduces decoding cost; needed for compact cold admission. Does not download a decoder.");
+    tip(p,"backend","Use local NVIDIA CUDA for normal operation. CPU is diagnostic only; no silent fallback.");
+    tip(p,"prompt","Describe the desired visual appearance. Lower denoise better preserves the source.");
+    tip(p,"negative_prompt","Describe unwanted appearance. Effect depends on guidance and model; at guidance 1 it may have little effect.");
+    tip(p,"long_edge","Internal inference resolution, not output canvas size. Lower values reduce GPU work and detail; dimensions are aligned for the model.");
+    tip(p,"steps","Requested LCM denoising steps. Actual work depends on denoise and sampling mode. More steps may increase latency.");
+    tip(p,"denoise","How much the generated image may depart from the input. Lower values preserve structure and usually work better with motion compensation.");
+    tip(p,"seed","Fixed random seed for repeatable sampling. Different source frames still produce different results.");
     return p;
 }
 bool render_capture(gs_texrender_t*&capture,obs_source_t*target,uint32_t cw,uint32_t ch,uint32_t w,uint32_t h){

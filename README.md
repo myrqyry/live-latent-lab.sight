@@ -161,7 +161,9 @@ not established by those focused tests.
 The native generator and live image-to-image filter are available as
 opt-in additions to the validated build. They support local checkpoints,
 recursive feedback, camera/object-motion preview, temporal stabilization,
-and an optional Q8_0 weight mode in Live Diffusion. Real CUDA acceptance
+and an optional Q8_0 weight mode in Live Diffusion. One-shot appearance and recursive motion presets,
+and Live Diffusion performance presets, provide editable starting points
+without selecting models, starting generation or enabling frame saving. Real CUDA acceptance
 passed on Turing (RTX 2070 SUPER); other devices and sustained
 high-resolution performance have not been qualified.
 

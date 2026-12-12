@@ -104,6 +104,24 @@ optional engine. The source pin is publicly reachable upstream. External
 checkpoint terms, the runtime/dependency distribution review and original
 Sight source license remain separate release gates.
 
+## Generative presets and headroom recovery
+
+The Generator offers **Apply appearance preset** and **Apply motion preset**.
+Live Diffusion offers **Apply appearance preset** and **Apply performance preset**.
+Selections apply once and return to the empty chooser. Appearance changes only
+the positive prompt; motion changes only recursive camera transform and denoise;
+performance changes tuning, not the selected device, model, prompt, seed or enabled
+state. Frame limits, schedules and frame-saving settings are preserved.
+
+Compact tuning uses a 3072 MiB budget only on CUDA with a selected tiny autoencoder.
+Cold CUDA admission requires 4096 MiB free for an explicit budget of 1–3072 MiB,
+a tiny decoder and an inference edge of 128–256; other cold configurations require
+4500 MiB. Warm generation requires 700 MiB. These are advisory guards, not reservations
+or hard limits on process memory. A headroom failure reports free/total/required memory
+and remains paused across prompt and non-resource tuning changes; toggle Generate or
+change a resource setting to retry. Presets are suggested settings, not measured FPS
+guarantees.
+
 ## Managed GPU memory budget
 
 Generator and Live Diffusion expose **GPU memory budget (MiB, 0 = automatic)**. The configured budget is converted to GiB for the pinned engine's max_vram option. Nonzero budgets require GPU execution; changing the budget reloads the model. This is a managed allocation policy, not a hard cap on total OBS/process VRAM. Existing CUDA headroom guards remain in effect. Real CUDA acceptance exercised both effects at 4096 MiB.
