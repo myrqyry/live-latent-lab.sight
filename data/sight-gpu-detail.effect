@@ -1,0 +1,34 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2 pixel_step;
+uniform float strength;
+uniform float noise_floor;
+uniform float halo_limit;
+sampler_state samplePoint { Filter=Point; AddressU=Clamp; AddressV=Clamp; };
+struct VertData { float4 pos:POSITION; float2 uv:TEXCOORD0; };
+VertData VSMain(VertData v) {
+    VertData o; o.pos=mul(float4(v.pos.xyz,1.0),ViewProj); o.uv=v.uv; return o;
+}
+float luma(float3 color) { return dot(color,float3(0.2126,0.7152,0.0722)); }
+float neighbor_luma(float4 value,float original) {
+    // Never spread the RGB of transparent pixels into the foreground.
+    return value.a>=0.999 ? luma(value.rgb) : original;
+}
+float4 PSMain(VertData v):TARGET {
+    float4 center=image.Sample(samplePoint,v.uv);
+    if(center.a<0.999) return center;
+    float y=luma(center.rgb);
+    float n=neighbor_luma(image.Sample(samplePoint,v.uv+float2(0,-pixel_step.y)),y);
+    float s=neighbor_luma(image.Sample(samplePoint,v.uv+float2(0,pixel_step.y)),y);
+    float w=neighbor_luma(image.Sample(samplePoint,v.uv+float2(-pixel_step.x,0)),y);
+    float e=neighbor_luma(image.Sample(samplePoint,v.uv+float2(pixel_step.x,0)),y);
+    float detail=y-(n+s+w+e)*0.25;
+    float gated=max(abs(detail)-noise_floor,0.0);
+    float correction=clamp(sign(detail)*gated*strength,-halo_limit,halo_limit);
+    // Keep RGB in range, with a common correction to preserve channel differences.
+    float lo=min(center.r,min(center.g,center.b));
+    float hi=max(center.r,max(center.g,center.b));
+    correction=clamp(correction,-lo,1.0-hi);
+    return float4(center.rgb+correction,center.a);
+}
+technique Draw {pass {vertex_shader=VSMain(v);pixel_shader=PSMain(v);}}

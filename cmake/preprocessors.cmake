@@ -81,6 +81,12 @@ if(SIGHT_XVFB_RUN)
         "${SIGHT_OBS_INCLUDE}")
     target_link_libraries(sight_preprocessors_obs_smoke PRIVATE
         "${SIGHT_OBS_LIBRARY}" pthread)
+    add_test(NAME sight_gpu_detail_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+            "$<TARGET_FILE:live-latent-lab-sight>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_gpu_detail_obs PROPERTIES TIMEOUT 50 ENVIRONMENT "SIGHT_GPU_DETAIL_TEST=1")
     add_test(NAME sight_preprocessors_real_obs
         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
             "$<TARGET_FILE:sight_preprocessors_obs_smoke>"

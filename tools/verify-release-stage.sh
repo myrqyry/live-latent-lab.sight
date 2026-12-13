@@ -64,6 +64,7 @@ if grep -Fxq 'SIGHT_ENABLE_LONGPIPE_CUDA_WARP:BOOL=ON' "$build/CMakeCache.txt"; 
 fi
 require_file "data/sight-tracking-overlay.effect"
 require_file "data/sight-depth-camera.effect"
+require_file "data/sight-gpu-detail.effect"
 require_file "data/locale/en-US.ini"
 require_file "data/licenses/sight/LICENSE"
 require_file "data/licenses/sight/LICENSING.md"

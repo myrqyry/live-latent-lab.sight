@@ -1,6 +1,7 @@
 # Shared maintained source inventory for Linux and native host builds.
 set(SIGHT_BASELINE_SOURCES
     src/plugin-main.cpp
+    src/gpu-detail-filter.cpp
     src/animegan-filter.cpp
     src/core/enhancement_processor.cpp
     src/common/sight-log.cpp

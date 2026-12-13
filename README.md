@@ -111,6 +111,15 @@ these packages are not redistribution-cleared installers. See
 and [release readiness](docs/release-readiness.md). Privacy V2 is experimental;
 it is not a guarantee of anonymity or complete redaction.
 
+## GPU Detail
+
+Add **lll.sight GPU Detail** for lightweight, model-free luminance
+sharpening in the OBS graphics pipeline. It exposes detail strength,
+noise suppression and a maximum per-pixel correction. It preserves
+source dimensions and bypasses unsupported color spaces or missing
+shader assets. See [GPU Detail](docs/gpu-detail.md) for limitations and
+qualification.
+
 ## Native Preprocessors
 
 On Linux, with OpenCV available, add **lll.sight Preprocessors**. The

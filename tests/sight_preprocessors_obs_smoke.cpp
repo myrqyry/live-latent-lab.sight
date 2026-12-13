@@ -353,6 +353,41 @@ int main(int argc, char **argv)
         obs_shutdown(); return 1;
     }
 
+    if(std::getenv("SIGHT_GPU_DETAIL_TEST")){
+        obs_source_inc_showing(source);obs_set_output_source(0,source);
+        auto* cfg=obs_data_create();obs_data_set_double(cfg,"strength",0.0);
+        auto* filter=obs_source_create_private("lll.sight.gpu_detail_filter","GPU detail fixture",cfg);
+        bool ok=filter!=nullptr;
+        if(filter){
+            obs_source_filter_add(source,filter);
+            auto* props=obs_source_properties(filter);
+            ok=ok&&props&&obs_properties_get(props,"strength")&&obs_properties_get(props,"noise_floor")&&obs_properties_get(props,"halo_limit");
+            if(props)obs_properties_destroy(props);
+            ok=ok&&render(source,output)&&output==baseline;
+            obs_data_set_double(cfg,"strength",1.0);obs_data_set_double(cfg,"noise_floor",0.0);
+            obs_data_set_double(cfg,"halo_limit",.04);obs_source_update(filter,cfg);
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            bool active=render(source,output)&&changed(baseline,output)>100;
+            std::cout<<"GPU_DETAIL changed="<<changed(baseline,output)<<"\n";
+            bool alpha=output.size()==baseline.size(),bounded=alpha;
+            if(alpha)for(size_t i=0;i<output.size();i+=4){
+                alpha=alpha&&output[i+3]==baseline[i+3];
+                for(int c=0;c<3;++c)bounded=bounded&&std::abs(int(output[i+c])-int(baseline[i+c]))<=12;
+            }
+            obs_data_set_double(cfg,"noise_floor",1.0);obs_source_update(filter,cfg);
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            bool suppressed=render(source,output)&&output==baseline;
+            obs_data_set_double(cfg,"strength",0.0);obs_source_update(filter,cfg);
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            bool dry=render(source,output)&&output==baseline;
+            std::cout<<"GPU_DETAIL active="<<active<<" alpha="<<alpha<<" bounded="<<bounded<<" suppressed="<<suppressed<<" dry="<<dry<<"\n";
+            ok=ok&&active&&alpha&&bounded&&suppressed&&dry;
+            obs_source_filter_remove(source,filter);obs_source_release(filter);
+        }
+        obs_data_release(cfg);obs_set_output_source(0,nullptr);obs_source_dec_showing(source);obs_source_release(source);obs_shutdown();
+        return ok?0:1;
+    }
+
     if(std::getenv("SIGHT_PREPROCESSORS_CAMERA")){
         obs_source_inc_showing(source);obs_set_output_source(0,source);
         const auto path=std::filesystem::temp_directory_path()/("sight-camera-"+std::to_string(os_gettime_ns())+".sightcam");

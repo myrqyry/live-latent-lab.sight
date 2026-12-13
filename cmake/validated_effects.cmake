@@ -261,6 +261,7 @@ endforeach()
 install(FILES data/locale/en-US.ini DESTINATION data/locale)
 install(FILES data/presets/anime.json DESTINATION data/presets)
 install(FILES
+    data/sight-gpu-detail.effect
     data/sight-depth-camera.effect
     data/sight-privacy-conceal.effect
     data/sight-spatial-motion.effect
