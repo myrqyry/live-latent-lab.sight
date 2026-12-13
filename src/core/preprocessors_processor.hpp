@@ -29,7 +29,7 @@ struct Settings {
     double temporal_tolerance = 24.;
     double lens_strength=1.,lens_zoom=1.;
     int stereo_search=32;
-    bool stereo_metric=false;
+    bool stereo_metric=false,stereo_color_pair=false;
     double stereo_focal=0.,stereo_baseline=0.,stereo_near=.3,stereo_far=5.;
 
 };

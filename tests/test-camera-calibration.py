@@ -34,6 +34,28 @@ class TestCalibration(unittest.TestCase):
             self.assertEqual(path.read_text().split()[0],"SIGHT_CAMERA_V1")
             with self.assertRaises(FileExistsError):m.save(path,profile)
         with self.assertRaises(ValueError):m.fit(size,obj,[views[0]]*8)
+    def test_stereo_fit(self):
+        size=(640,480);obj=m.board_points(9,6,.025)
+        k=np.array([[520.,0,320.],[0,525.,240.],[0,0,1.]])
+        kr=k.copy();kr[1,2]+=4
+        rng=np.random.default_rng(3);left=[];right=[]
+        for _ in range(20):
+            r=rng.uniform(-.35,.35,3)
+            t=np.array([rng.uniform(-.09,-.02),rng.uniform(-.08,.01),rng.uniform(.48,.8)])
+            l=cv2.projectPoints(obj,r,t,k,np.zeros(5))[0]
+            rr=cv2.projectPoints(obj,r,t+np.array([-.10,0.,0.]),kr,np.zeros(5))[0]
+            if all((v[:,:,0]>4).all() and (v[:,:,0]<636).all() and (v[:,:,1]>4).all() and (v[:,:,1]<476).all() for v in (l,rr)):
+                left.append(l);right.append(rr)
+        profile,rms=m.fit_stereo(size,obj,left,right)
+        self.assertLess(rms,.02)
+        self.assertLess(abs(profile[-3]+.1),.002)
+        self.assertLess(abs(profile[-2]),.002)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"rig.sightstereo";m.save_stereo(path,profile)
+            self.assertEqual(path.read_text().split()[0],"SIGHT_STEREO_V1")
+            self.assertEqual(len(path.read_text().split()),33)
+        with self.assertRaises(ValueError):m.fit_stereo(size,obj,right,left)
+        with self.assertRaises(ValueError):m.fit_stereo(size,obj,left,right[:-1])
     def test_checkerboard(self):
         board=np.zeros((7*40,10*40),np.uint8)
         for y in range(7):
@@ -55,12 +77,18 @@ class TestCalibration(unittest.TestCase):
         original=np.array([[0,0],[399,0],[399,279],[0,279]],np.float32)
         rng=np.random.default_rng(9)
         with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp);images=[]
+            root=Path(temp);images=[];right=[]
             for i in range(20):
                 r=rng.uniform(-.38,.38,3)
                 t=np.array([rng.uniform(-.16,-.045),rng.uniform(-.10,-.025),rng.uniform(.42,.72)])
                 pixels=cv2.projectPoints(outer,r,t,k,np.zeros(5))[0].reshape(4,2).astype(np.float32)
                 if not ((pixels[:,0]>8).all() and (pixels[:,0]<632).all() and (pixels[:,1]>8).all() and (pixels[:,1]<472).all()):continue
+                right_pixels=cv2.projectPoints(outer,r,t+np.array([-.10,0.,0.]),k,np.zeros(5))[0].reshape(4,2).astype(np.float32)
+                if not ((right_pixels[:,0]>8).all() and (right_pixels[:,0]<632).all() and (right_pixels[:,1]>8).all() and (right_pixels[:,1]<472).all()):continue
+                right_path=root/f"right-{i}.png"
+                right_warp=cv2.getPerspectiveTransform(original,right_pixels)
+                self.assertTrue(cv2.imwrite(str(right_path),cv2.warpPerspective(board,right_warp,size,borderMode=cv2.BORDER_CONSTANT,borderValue=127)))
+                right.append(right_path)
                 warp=cv2.getPerspectiveTransform(original,pixels)
                 image=cv2.warpPerspective(board,warp,size,borderMode=cv2.BORDER_CONSTANT,borderValue=127)
                 path=root/f"view-{i}.png"
@@ -73,4 +101,10 @@ class TestCalibration(unittest.TestCase):
             self.assertEqual(fields[:3],["SIGHT_CAMERA_V1","640","480"])
             self.assertLess(abs(float(fields[3])-520),12)
             self.assertLess(abs(float(fields[4])-525),12)
+            rig=root/"rig.sightstereo"
+            run=subprocess.run([sys.executable,str(Path(m.__file__)),*map(str,images),"--right",*map(str,right),"--columns","9","--rows","6","--square-m",".025","--output",str(rig)],capture_output=True,text=True,timeout=60)
+            self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+            fields=rig.read_text().split()
+            self.assertEqual(fields[:3],["SIGHT_STEREO_V1","640","480"])
+            self.assertLess(abs(float(fields[-3])+.1),.006)
 if __name__=="__main__":unittest.main()

@@ -39,6 +39,25 @@ int main(){
     if(std::abs(mean-127.5)>8||valid<245||stereo.valid_pixels()<w*h/3)return 8;
     cfg.metric=false;
     if(!stereo.process(pair,cfg,out)||std::abs(cv::mean(out(cv::Rect(110,20,140,150)))[0]-255.*d/64)>5)return 9;
+    // A right camera principal point four pixels lower than the left.
+    // The profile must remove this vertical mismatch before matching.
+    StereoProfile profile;
+    std::istringstream rig("SIGHT_STEREO_V1 320 192 240 240 159.5 95.5 0 0 0 0 0 240 240 159.5 99.5 0 0 0 0 0 1 0 0 0 1 0 0 0 1 -0.1 0 0");
+    if(!read_stereo_profile(rig,profile))return 12;
+    std::istringstream invalid_rig("SIGHT_STEREO_V1 320 192 240 240 159.5 95.5 0 0 0 0 0 240 240 159.5 95.5 0 0 0 0 0 1 0 0 0 1 0 0 0 -1 -0.1 0 0");
+    StereoProfile rejected;if(read_stereo_profile(invalid_rig,rejected))return 13;
+    cv::Mat M2=(cv::Mat_<double>(2,3)<<1,0,-d,0,1,4);
+    cv::warpAffine(l,r,M2,l.size(),cv::INTER_LINEAR,cv::BORDER_CONSTANT);
+    cv::cvtColor(r,b,cv::COLOR_GRAY2RGBA);cv::hconcat(a,b,pair);
+    StereoRectifier rectifier;cv::Mat rectified;double focal=0,baseline=0;
+    if(!rectifier.process(pair,profile,rectified,focal,baseline))return 14;
+    cfg.metric=true;cfg.focal_px=focal;cfg.baseline_m=baseline;
+    if(!stereo.process(rectified,cfg,out))return 15;
+    auto meters=stereo.meters();
+    double z=0;unsigned n=0;
+    for(int y=20;y<170;++y)for(int x=110;x<250;++x){float v=meters.at<float>(y,x);if(v>0){z+=v;++n;}}
+    std::cout<<"RECTIFIED_METRIC meters="<<z/std::max(1u,n)<<" valid="<<n<<" focal="<<focal<<" baseline="<<baseline<<"\n";
+    if(n<20000||std::abs(z/n-2)>.06)return 16;
     pair.setTo(cv::Scalar(90,90,90,255));
     if(!stereo.process(pair,cfg,out)||stereo.valid_pixels()!=0||cv::mean(out)[0]!=0)return 10;
     cfg.metric=true;cfg.baseline_m=0;if(stereo.process(pair,cfg,out))return 11;

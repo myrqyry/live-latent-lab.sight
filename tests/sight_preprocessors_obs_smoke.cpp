@@ -3,6 +3,8 @@
 #include <graphics/vec4.h>
 #include "../src/common/interop/renderloom_revision_v1.h"
 #include "../src/core/sight_depth_v1.h"
+#include "../src/core/sight_stereo_metric_v1.h"
+#include <memory>
 #include "../src/core/sight_flow_v1.h"
 #include "../src/core/sight_gpu_map_v2.h"
 #include <tuple>
@@ -399,14 +401,43 @@ int main(int argc, char **argv)
             for(unsigned y=20;y<H-20;++y)for(unsigned x=48;x<116;++x){sum+=output[(y*W+x)*4];++n;}
             return std::abs(sum/n-127.5)<8;
         });
+        auto snapshot=std::make_unique<sight_stereo_metric_v1>();
+        snapshot->abi_version=SIGHT_STEREO_METRIC_ABI_V1;snapshot->struct_size=sizeof(*snapshot);
+        auto read_metric=[&](int age){
+            calldata_t d{};calldata_set_ptr(&d,"snapshot",snapshot.get());calldata_set_int(&d,"max_age_ms",age);
+            bool ok=proc_handler_call(obs_source_get_proc_handler(filter),SIGHT_STEREO_METRIC_PROC_V1,&d)&&calldata_bool(&d,"available");
+            calldata_free(&d);return ok;
+        };
+        bool metric_data=await([&]{
+            if(!read_metric(250)||snapshot->width!=W/2||snapshot->height!=H||snapshot->pair_width!=W||!snapshot->sequence)return false;
+            double mean=0;unsigned n=0;
+            for(unsigned y=20;y<H-20;++y)for(unsigned x=48;x<116;++x){float z=snapshot->meters[y*snapshot->width+x];if(z>0){mean+=z;++n;}}
+            return n>9000&&std::abs(mean/n-2.)<.06&&snapshot->meters[0]==0;
+        });
+        auto rig=path;rig.replace_extension(".sightstereo");
+        {std::ofstream file(rig);file<<"SIGHT_STEREO_V1 160 192 160 160 79.5 95.5 0 0 0 0 0 160 160 79.5 95.5 0 0 0 0 0 1 0 0 0 1 0 0 0 1 -0.1 0 0\n";}
+        obs_data_set_string(cfg,"stereo_profile_path",rig.string().c_str());
+        obs_data_set_double(cfg,"stereo_baseline",0);obs_data_set_double(cfg,"stereo_focal",0);obs_source_update(filter,cfg);
+        bool calibrated=await([&]{return stats().first&&read_metric(250)&&std::abs(snapshot->meters[96*snapshot->width+80]-2)<.06;});
+        obs_data_set_bool(cfg,"stereo_color_pair",true);obs_source_update(filter,cfg);
+        bool color_pair=await([&]{return stats().first&&read_metric(250)&&output==baseline;});
+        snapshot->abi_version=0;bool bad_abi=!read_metric(250);snapshot->abi_version=SIGHT_STEREO_METRIC_ABI_V1;
+        obs_source_set_enabled(filter,false);
+        bool disabled=!read_metric(250);
+        obs_source_set_enabled(filter,true);
+        obs_data_set_string(cfg,"stereo_profile_path","/nonexistent.sightstereo");obs_source_update(filter,cfg);
+        bool revoked=await([&]{return !stats().first&&output==baseline&&!read_metric(250);});
+        revoked&=disabled&&bad_abi&&!read_metric(0)&&!read_metric(251);
+        std::filesystem::remove(rig);
+        obs_data_set_string(cfg,"stereo_profile_path","");
         obs_data_set_double(cfg,"stereo_baseline",0.);obs_source_update(filter,cfg);
         bool metric_reject=await([&]{return !stats().first&&output==baseline;});
         auto props=obs_source_properties(filter);bool controls=props&&obs_properties_get(props,"stereo_search")&&obs_property_visible(obs_properties_get(props,"stereo_search"));
         if(props)obs_properties_destroy(props);
-        std::cout<<"CAMERA_OBS lens="<<lens<<" zero="<<zero<<" invalid="<<invalid<<" disparity="<<disparity<<" metric="<<metric<<" rejected="<<metric_reject<<" controls="<<controls<<std::endl;
+        std::cout<<"CAMERA_OBS lens="<<lens<<" zero="<<zero<<" invalid="<<invalid<<" disparity="<<disparity<<" metric="<<metric<<" rejected="<<metric_reject<<" controls="<<controls<<" metric_data="<<metric_data<<" calibrated="<<calibrated<<" revoked="<<revoked<<" color_pair="<<color_pair<<std::endl;
         obs_set_output_source(0,nullptr);obs_source_dec_showing(source);obs_data_release(cfg);obs_source_filter_remove(source,filter);obs_source_release(filter);obs_source_release(source);
         std::filesystem::remove(path);drain_ui();obs_shutdown();
-        return lens&&zero&&invalid&&disparity&&metric&&metric_reject&&controls?0:1;
+        return lens&&zero&&invalid&&disparity&&metric&&metric_reject&&controls&&metric_data&&calibrated&&revoked&&color_pair?0:1;
     }
 
     if(std::getenv("SIGHT_PREPROCESSORS_TEMPORAL")){

@@ -151,3 +151,12 @@ contract to HED or Renderloom. Native CUDA texture mode continues
 ordinary live processing. The optional sight_sketch_exact_obs,
 sight_sketch_hed_exact_obs and sight_sketch_renderloom_hed_exact_obs
 cases require local Sketch, HED and Renderloom inputs as applicable.
+
+## Separate stereo metric snapshot
+
+The optional calib3d worker publishes `sight_stereo_metric_read_v1` using
+[the caller-owned metric header](../src/core/sight_stereo_metric_v1.h).
+This is a distinct data ABI, not a cumulative statistics procedure or
+the existing relative-depth contract. See [Camera Geometry](camera-geometry.md#metric-depth-consumer-interface)
+for coordinates, validity and freshness requirements. Native OBS camera
+qualification exercises the procedure and revocation.

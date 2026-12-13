@@ -7,6 +7,7 @@
 #include "core/preprocessors_processor.hpp"
 #ifdef SIGHT_HAVE_CAMERA_GEOMETRY
 #include "core/camera_geometry.hpp"
+#include "core/sight_stereo_metric_v1.h"
 #endif
 #ifdef SIGHT_HAVE_DENSE_FLOW
 #include "core/temporal_denoise.hpp"
@@ -68,7 +69,8 @@ struct Filter {
     uint64_t content_generation=0;
     sight::interop::CaptureSource capture_target,capture_parent;
     std::chrono::steady_clock::time_point incoming_when{};
-    std::atomic<bool> temporal_mode{false};
+    std::atomic<bool> temporal_mode{false},stereo_mode{false};
+    std::atomic<uint64_t> live_binding{0};
     std::atomic<uint64_t> temporal_reused{0};
     std::atomic<uint64_t> stereo_valid{0};
     std::atomic<bool> camera_accepted{false};
@@ -77,7 +79,7 @@ struct Filter {
     std::vector<uint8_t> capture_scratch,upload_scratch;
     std::atomic<uint64_t> growths{0},uploads{0};
     std::string mode_id = "off";
-    std::string camera_profile_path;
+    std::string camera_profile_path,stereo_profile_path;
     std::string depth_model_path;
     std::string teed_model_path;
     std::string pidinet_model_path;
@@ -102,6 +104,13 @@ struct Filter {
     std::chrono::steady_clock::time_point output_when{};
     bool upload_due = false;
     std::vector<uint8_t> output_pixels;
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+    sight::interop::CaptureSource incoming_target,incoming_parent,metric_target,metric_parent;
+    cv::Mat metric_meters;
+    uint64_t metric_sequence=0,metric_generation=0,metric_binding=0;
+    uint32_t metric_pair_w=0,metric_pair_h=0;
+    std::chrono::steady_clock::time_point metric_when{};
+#endif
 };
 
 uint64_t millis_since(std::chrono::steady_clock::time_point moment)
@@ -125,6 +134,9 @@ bool try_submit(Filter*f,uint64_t generation,uint32_t w,uint32_t h,const Revisio
     if(!lock||generation!=f->generation||f->stopping||!f->capture_in_flight||f->frame_queued||
         f->capture_scratch.size()!=size_t(w)*h*4)return false;
     f->capture_scratch.swap(f->incoming);
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+    f->incoming_target=f->capture_target;f->incoming_parent=f->capture_parent;
+#endif
     f->incoming_w=w;f->incoming_h=h;f->incoming_revision=revision;f->incoming_when=std::chrono::steady_clock::now();f->frame_queued=true;++f->captures;
     lock.unlock();f->input_ready.notify_one();return true;
 }
@@ -323,6 +335,11 @@ void worker_main(Filter *filter)
     sight::CameraProfile camera_profile;
     sight::LensCorrector lens;
     sight::StereoDepth stereo;
+    sight::StereoRectifier rectifier;
+    sight::StereoProfile stereo_profile;
+    uint64_t stereo_attempt=0;
+    bool stereo_ready=false;
+    cv::Mat rectified;
     uint64_t camera_attempt=0;
     bool camera_ready=false;
     cv::Mat camera_output;
@@ -335,7 +352,7 @@ void worker_main(Filter *filter)
         std::string mode;
         preprocessors::Settings settings;
         std::string depth_model_path, teed_model_path, pidinet_model_path;
-        std::string hed_model_path,camera_profile_path;
+        std::string hed_model_path,camera_profile_path,stereo_profile_path;
         int hed_resolution = 256;
         bool hed_safe = false;
         int teed_resolution = 256, teed_safe_steps = 2;
@@ -345,6 +362,10 @@ void worker_main(Filter *filter)
         uint64_t request_generation = 0;
         RevisionTag request_revision;
         std::chrono::steady_clock::time_point request_when;
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+        sight::interop::CaptureSource request_target,request_parent;
+        cv::Mat metric_result;
+#endif
         {
             std::unique_lock lock(filter->input_mutex);
             filter->input_ready.wait(lock, [&] {
@@ -364,6 +385,10 @@ void worker_main(Filter *filter)
             pidinet_resolution = filter->pidinet_resolution;
             pidinet_safe = filter->pidinet_safe;
             camera_profile_path=filter->camera_profile_path;
+            stereo_profile_path=filter->stereo_profile_path;
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+            request_target=filter->incoming_target;request_parent=filter->incoming_parent;
+#endif
             hed_model_path = filter->hed_model_path;
             hed_resolution = filter->hed_resolution;
             hed_safe = filter->hed_safe;
@@ -392,9 +417,26 @@ void worker_main(Filter *filter)
                 }
                 valid=(settings.lens_strength==0||camera_ready)&&lens.process(rgba,camera_profile,settings.lens_strength,settings.lens_zoom,camera_output);
             }else{
-                valid=stereo.process(rgba,{settings.stereo_search,settings.stereo_metric,settings.stereo_focal,
-                    settings.stereo_baseline,settings.stereo_near,settings.stereo_far},camera_output);
-                stereo_pixels=stereo.valid_pixels();
+                sight::StereoDepth::Settings cfg{settings.stereo_search,settings.stereo_metric,settings.stereo_focal,
+                    settings.stereo_baseline,settings.stereo_near,settings.stereo_far};
+                const cv::Mat* pair=&rgba;
+                bool geometry=true;
+                if(!stereo_profile_path.empty()){
+                    if(stereo_attempt!=request_generation){
+                        stereo_attempt=request_generation;
+                        try{stereo_ready=sight::load_stereo_profile(std::filesystem::u8path(stereo_profile_path),stereo_profile);}
+                        catch(const std::exception&){stereo_ready=false;}
+                        if(!stereo_ready)blog(LOG_WARNING,"[Sight/Preprocessors] Stereo profile rejected; using current input");
+                    }
+                    geometry=stereo_ready&&rectifier.process(rgba,stereo_profile,rectified,cfg.focal_px,cfg.baseline_m);
+                    pair=&rectified;
+                }
+                valid=geometry&&stereo.process(*pair,cfg,camera_output);
+                if(valid){
+                    stereo_pixels=stereo.valid_pixels();
+                    if(cfg.metric&&!stereo.meters().empty())metric_result=stereo.meters().clone();
+                    if(settings.stereo_color_pair)pair->copyTo(camera_output);
+                }
             }
             // Rejected geometry/profile settings publish exact dry output,
             // not an old calibrated result or fabricated depth.
@@ -552,12 +594,22 @@ void worker_main(Filter *filter)
             filter->camera_accepted.store(camera_accepted,std::memory_order_relaxed);
             if (valid) {
                 std::lock_guard out_lock(filter->output_mutex);
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+                filter->metric_meters=std::move(metric_result);
+                if(!filter->metric_meters.empty()){
+                    ++filter->metric_sequence;
+                    filter->metric_generation=request_generation;
+                    filter->metric_binding=request_revision.binding;
+                    filter->metric_target=std::move(request_target);filter->metric_parent=std::move(request_parent);
+                    filter->metric_pair_w=width;filter->metric_pair_h=height;filter->metric_when=request_when;
+                }
+#endif
                 filter->output_pixels.swap(result);
                 filter->output_w = width;
                 filter->output_h = height;
                 filter->output_generation = request_generation;
                 filter->output_revision=request_revision;
-                filter->output_when = mode=="temporal_denoise"?request_when:std::chrono::steady_clock::now();
+                filter->output_when = (mode=="temporal_denoise"||mode=="stereo_depth")?request_when:std::chrono::steady_clock::now();
                 filter->upload_due = true;
                 ++filter->completed;
                 if (mode == "depth_anything_v2")
@@ -589,6 +641,35 @@ void stats_proc(void *data, calldata_t *args)
     calldata_set_int(args,"exact_reuses",f->exact_reuses.load());
 }
 
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+void read_stereo_metric(void* data,calldata_t* args){
+    auto*f=static_cast<Filter*>(data);
+    calldata_set_bool(args,"available",false);
+    void* ptr=nullptr;long long age=0;
+    if(!calldata_get_ptr(args,"snapshot",&ptr)||!ptr||
+       !calldata_get_int(args,"max_age_ms",&age)||age<1||age>250)return;
+    auto*out=static_cast<sight_stereo_metric_v1*>(ptr);
+    if(out->abi_version!=SIGHT_STEREO_METRIC_ABI_V1||out->struct_size!=sizeof(*out))return;
+    out->sequence=0;
+    if(!obs_source_enabled(f->source)||!f->stereo_mode.load())return;
+    auto*target=obs_filter_get_target(f->source);auto*parent=obs_filter_get_parent(f->source);
+    if(!target||!parent)return;
+    std::unique_lock lock(f->output_mutex,std::try_to_lock);
+    if(!lock||f->metric_generation!=f->generation||!f->metric_binding||
+       f->metric_binding!=f->live_binding.load()||f->metric_meters.empty()||
+       millis_since(f->metric_when)>uint64_t(age)||
+       !sight::interop::matches_source(f->metric_target,target)||
+       !sight::interop::matches_source(f->metric_parent,parent)||
+       obs_source_get_base_width(target)!=f->metric_pair_w||obs_source_get_base_height(target)!=f->metric_pair_h)return;
+    const auto& z=f->metric_meters;
+    if(z.type()!=CV_32F||!z.isContinuous()||z.total()>SIGHT_STEREO_METRIC_MAX_PIXELS)return;
+    out->width=z.cols;out->height=z.rows;out->pair_width=f->metric_pair_w;out->pair_height=f->metric_pair_h;
+    std::memcpy(out->meters,z.data,z.total()*sizeof(float));
+    if(f->metric_generation!=f->generation||f->metric_binding!=f->live_binding.load())return;
+    out->sequence=f->metric_sequence;
+    calldata_set_bool(args,"available",true);
+}
+#endif
 void camera_stats_proc(void*data,calldata_t*args){
     const auto*f=static_cast<Filter*>(data);
     calldata_set_int(args,"stereo_valid_pixels",f->stereo_valid.load());
@@ -666,6 +747,7 @@ void update(void *data, obs_data_t *settings)
     opts.lens_zoom=finite_setting("lens_zoom",1.,1.,2.);
     opts.stereo_search=int(std::clamp<int64_t>(obs_data_get_int(settings,"stereo_search"),16,128))/16*16;
     opts.stereo_metric=obs_data_get_bool(settings,"stereo_metric");
+    opts.stereo_color_pair=obs_data_get_bool(settings,"stereo_color_pair");
     opts.stereo_focal=finite_setting("stereo_focal",0.,0.,19200.);
     opts.stereo_baseline=finite_setting("stereo_baseline",0.,0.,10.);
     opts.stereo_near=finite_setting("stereo_near",.3,.01,100.);
@@ -677,10 +759,12 @@ void update(void *data, obs_data_t *settings)
         std::lock_guard lock(f->input_mutex);
         f->mode_id = normalized;
         f->temporal_mode=normalized=="temporal_denoise";
+        f->stereo_mode=normalized=="stereo_depth";
         f->temporal_reused=0;
         f->stereo_valid=0;
         f->camera_accepted=false;
         f->camera_profile_path=obs_data_get_string(settings,"camera_profile_path");
+        f->stereo_profile_path=obs_data_get_string(settings,"stereo_profile_path");
         f->depth_model_path = obs_data_get_string(settings, "depth_model_path");
         f->teed_model_path = obs_data_get_string(settings, "teed_model_path");
         f->teed_resolution = std::clamp(
@@ -702,6 +786,9 @@ void update(void *data, obs_data_t *settings)
         f->capture_in_flight = false;
         std::lock_guard out_lock(f->output_mutex);
         f->output_pixels.clear();
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+        f->metric_meters.release();
+#endif
         f->upload_due = false;
     }
     f->clear_gpu_output = true;
@@ -730,6 +817,9 @@ void *create(obs_data_t *settings, obs_source_t *source)
         "void sight_preprocessor_temporal_stats_v1(out int reused_pixels)",temporal_stats_proc,f.get());
     proc_handler_add(obs_source_get_proc_handler(source),
         "void sight_preprocessor_camera_stats_v1(out int stereo_valid_pixels, out int accepted)",camera_stats_proc,f.get());
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+    proc_handler_add(obs_source_get_proc_handler(source),SIGHT_STEREO_METRIC_DECL_V1,read_stereo_metric,f.get());
+#endif
     f->worker = std::thread(worker_main, f.get());
     return f.release();
 }
@@ -769,10 +859,12 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_double(settings,"temporal_strength",.75);
     obs_data_set_default_double(settings,"temporal_tolerance",24.);
     obs_data_set_default_string(settings,"camera_profile_path","");
+    obs_data_set_default_string(settings,"stereo_profile_path","");
     obs_data_set_default_double(settings,"lens_strength",1.);
     obs_data_set_default_double(settings,"lens_zoom",1.);
     obs_data_set_default_int(settings,"stereo_search",32);
     obs_data_set_default_bool(settings,"stereo_metric",false);
+    obs_data_set_default_bool(settings,"stereo_color_pair",false);
     obs_data_set_default_double(settings,"stereo_focal",0.);
     obs_data_set_default_double(settings,"stereo_baseline",0.);
     obs_data_set_default_double(settings,"stereo_near",.3);
@@ -809,7 +901,7 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
     visible("temporal_strength",mode=="temporal_denoise");
     visible("temporal_tolerance",mode=="temporal_denoise");
     for(auto key:{"camera_profile_path","lens_strength","lens_zoom"})visible(key,mode=="lens_correction");
-    for(auto key:{"stereo_search","stereo_metric","stereo_focal","stereo_baseline","stereo_near","stereo_far","stereo_info"})visible(key,mode=="stereo_depth");
+    for(auto key:{"stereo_profile_path","stereo_search","stereo_color_pair","stereo_metric","stereo_focal","stereo_baseline","stereo_near","stereo_far","stereo_info"})visible(key,mode=="stereo_depth");
     if (auto *p = obs_properties_get(properties, "low"))
         obs_property_set_visible(p, edge);
     if (auto *p = obs_properties_get(properties, "high"))
@@ -894,9 +986,11 @@ obs_properties_t *properties(void *data)
     obs_properties_add_path(p,"camera_profile_path","Camera calibration",OBS_PATH_FILE,"Sight camera (*.sightcam);;All files (*.*)",nullptr);
     obs_properties_add_float_slider(p,"lens_strength","Correction strength",0.,1.,.01);
     obs_properties_add_float_slider(p,"lens_zoom","Crop zoom",1.,2.,.01);
-    obs_properties_add_text(p,"stereo_info","Rectified synchronized left | right input. Output: depth preview | validity mask. No automatic camera sync or metric calibration. Invalid geometry or calibration passes input through.",OBS_TEXT_INFO);
+    obs_properties_add_text(p,"stereo_info","Synchronized left | right input. Select a stereo calibration for rectification, or supply already rectified input. Output: depth preview | validity mask, or rectified color pair. No automatic camera sync; profile supplies metric calibration. Invalid geometry or calibration passes input through.",OBS_TEXT_INFO);
+    obs_properties_add_path(p,"stereo_profile_path","Stereo calibration (optional)",OBS_PATH_FILE,"Sight stereo (*.sightstereo)",nullptr);
     obs_properties_add_int_slider(p,"stereo_search","Disparity range (analysis pixels)",16,128,16);
-    obs_properties_add_bool(p,"stereo_metric","Metric depth preview (calibrated pair)");
+    obs_properties_add_bool(p,"stereo_metric","Metric depth (calibrated pair)");
+    obs_properties_add_bool(p,"stereo_color_pair","Show rectified color pair (keep depth publication)");
     obs_properties_add_float(p,"stereo_focal","Rectified focal length (eye pixels)",0.,19200.,1.);
     obs_properties_add_float(p,"stereo_baseline","Camera baseline (meters)",0.,10.,.001);
     obs_properties_add_float(p,"stereo_near","Near white (meters)",.01,100.,.01);
@@ -942,14 +1036,14 @@ void render(void *data, gs_effect_t *)
     auto *f = static_cast<Filter *>(data);
     auto *target = obs_filter_get_target(f->source);
     if (!target || !obs_filter_get_parent(f->source)) {
-        f->revision_client.reset();f->gpu_frame_client.reset();++f->revision_binding;f->certified=false;
+        f->revision_client.reset();f->gpu_frame_client.reset();++f->revision_binding;f->live_binding.store(0);f->certified=false;
         obs_source_skip_video_filter(f->source);
         return;
     }
     const uint32_t w = obs_source_get_base_width(target);
     const uint32_t h = obs_source_get_base_height(target);
     if (w < 8 || h < 8 || w > 8192 || h > 8192) {
-        f->revision_client.reset();f->gpu_frame_client.reset();++f->revision_binding;f->certified=false;
+        f->revision_client.reset();f->gpu_frame_client.reset();++f->revision_binding;f->live_binding.store(0);f->certified=false;
         obs_source_skip_video_filter(f->source);
         return;
     }
@@ -989,12 +1083,13 @@ void render(void *data, gs_effect_t *)
         obs_source_get_color_space(target,3,spaces)==GS_CS_SRGB;
     if(!direct_gpu)f->gpu_frame_client.reset();
     const RevisionTag current{f->revision_binding,content};
+    f->live_binding.store(current.binding);
     auto exact_output=[&](){
         return f->output_texture&&f->texture_generation==f->generation.load()&&
             gs_texture_get_width(f->output_texture)==w&&gs_texture_get_height(f->output_texture)==h&&
             f->texture_revision.matches(current);
     };
-    const bool temporal_mode=f->temporal_mode.load();
+    const bool temporal_mode=f->temporal_mode.load()||f->stereo_mode.load();
     bool capture_due=false,off=false;
     uint64_t request_generation=0;
     {
