@@ -60,6 +60,9 @@ is built. Select **Motion-compensated Denoise** in Preprocessors.
 
 - History strength (0–0.95, default 0.75): maximum prior-frame contribution.
 - History color tolerance (6–64, default 24): RGB residual rejection limit.
+- History variance sigma (0–3, default 0): optional YCoCg variance clipping.
+  Zero retains the original algorithm; 1.5 is a starting point for
+  rejecting color ghosts. Nonzero values below .5 use .5.
 - Current source geometry and alpha remain unchanged. Only prior frames
   are sampled along backward flow; low-confidence, transparent, occluded
   or inconsistent pixels retain the current image. Both the previous raw
@@ -82,3 +85,26 @@ cuts, settings/source changes, gaps, alpha, duplicate captures and bypass.
 The isolated OBS test confirms actual moving-frame history blending,
 visible controls and byte-exact dry output. High-resolution throughput,
 real camera quality and cross-platform packaging remain unqualified.
+
+
+### Optional variance clipping
+
+Inspired by the variance-clipping temporal AA example in
+[VulkanCppExamples](https://github.com/myemural/VulkanCppExamples/tree/master/Examples/PostProcessingEffects/AntiAliasingTechniques/TemporalAntiAliasingVariance),
+implemented independently in the existing CPU worker. After the normal
+motion and RGB residual gates, compute the current opaque 3x3 neighborhood
+mean and variance in reversible YCoCg coordinates. Clip the warped
+history along its ray from the mean into a sigma-scaled variance box
+(with a two-channel-unit minimum extent). Nonopaque neighbors substitute
+the center. The clipped RGB still obeys the original tolerance and blend
+weight. This does not add jitter, temporal supersampling or a Vulkan
+runtime. It addresses history color outliers, not all types of ghosting.
+
+The deterministic 320x192 tinted-to-neutral fixture reduced summed
+absolute red/blue difference from 737280 to 122880 (83.3% reduction).
+The isolated moving OBS fixture reduced summed chroma error from 218040
+to 52128 (76.1% reduction), and verified settings reset, actual blending,
+visible controls and exact dry bypass. These are synthetic test results,
+not a general quality guarantee. The optional clipping adds local CPU
+work for accepted history samples; full-resolution throughput remains
+unmeasured. Existing presets default to clipping disabled.

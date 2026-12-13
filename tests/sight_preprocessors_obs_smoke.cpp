@@ -90,7 +90,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
         for(unsigned y=0;y<H;++y)for(unsigned x=0;x<W;++x){
             const int v=base(int(x)-shift,int(y))+int(((x*13+y*19+shift*7)%17))-8;
             const auto i=(y*W+x)*4;
-            rgba[i]=uint8_t(std::clamp(v,0,255));rgba[i+1]=uint8_t(std::clamp(v+10,0,255));rgba[i+2]=uint8_t(std::clamp(v-10,0,255));rgba[i+3]=255;
+            rgba[i]=uint8_t(std::clamp(v,0,255));rgba[i+1]=uint8_t(std::clamp(v+(shift?0:10),0,255));rgba[i+2]=uint8_t(std::clamp(v-(shift?0:10),0,255));rgba[i+3]=255;
         }
     };
     if(temporal)temporal_frame(0);
@@ -510,8 +510,36 @@ int main(int argc, char **argv)
             if(render(source,output)&&reused()>W*H/10&&changed(output,alternate)>W*H/20&&changed(output,baseline)>W*H/20){wet=true;break;}
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
+        const auto legacy=output;
+        alternate_requested=false;
+        auto before_clip=stat(filter,"completed");
+        obs_data_set_double(cfg,"temporal_variance_sigma",1.5);obs_source_update(filter,cfg);
+        bool clip_reset=false;
+        for(int i=0;i<100;++i){
+            if(render(source,output)&&stat(filter,"completed")>before_clip&&output==baseline){clip_reset=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        alternate_requested=true;
+        bool clipped=false;
+        double legacy_chroma=0,clipped_chroma=0;
+        auto chroma_error=[&](const std::vector<uint8_t>& pixels){
+            double error=0;
+            if(pixels.size()!=alternate.size())return 1e12;
+            for(size_t i=0;i<pixels.size();i+=4)
+                error+=std::abs((int(pixels[i])-int(pixels[i+2]))-(int(alternate[i])-int(alternate[i+2])));
+            return error;
+        };
+        legacy_chroma=chroma_error(legacy);
+        for(int i=0;i<150;++i){
+            if(render(source,output)&&reused()>W*H/10&&changed(output,alternate)>W*H/20){
+                clipped_chroma=chroma_error(output);
+                if(legacy_chroma>1000&&clipped_chroma<legacy_chroma*.6){clipped=true;break;}
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        std::cout<<"TEMPORAL_VARIANCE_OBS reset="<<clip_reset<<" clipped="<<clipped<<" legacy_chroma="<<legacy_chroma<<" clipped_chroma="<<clipped_chroma<<std::endl;
         auto* props=obs_source_properties(filter);
-        bool controls=props&&obs_properties_get(props,"temporal_strength")&&obs_property_visible(obs_properties_get(props,"temporal_strength"))&&obs_properties_get(props,"temporal_tolerance")&&obs_property_visible(obs_properties_get(props,"temporal_tolerance"));
+        bool controls=props&&obs_properties_get(props,"temporal_variance_sigma")&&obs_property_visible(obs_properties_get(props,"temporal_variance_sigma"))&&obs_properties_get(props,"temporal_strength")&&obs_property_visible(obs_properties_get(props,"temporal_strength"))&&obs_properties_get(props,"temporal_tolerance")&&obs_property_visible(obs_properties_get(props,"temporal_tolerance"));
         if(props)obs_properties_destroy(props);
         auto count=stat(filter,"completed");
         obs_data_set_double(cfg,"temporal_strength",0);obs_source_update(filter,cfg);obs_data_release(cfg);
@@ -523,7 +551,7 @@ int main(int argc, char **argv)
         std::cout<<"TEMPORAL_OBS switched="<<switched<<" returned="<<returned<<" first="<<first<<" wet="<<wet<<" dry="<<dry<<" controls="<<controls<<std::endl;
         obs_set_output_source(0,nullptr);obs_source_dec_showing(source);obs_source_filter_remove(source,filter);
         obs_source_release(filter);obs_source_release(source);drain_ui();obs_shutdown();
-        return switched&&returned&&first&&wet&&dry&&controls?0:1;
+        return switched&&returned&&first&&wet&&dry&&controls&&clip_reset&&clipped?0:1;
     }
 
     if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")){

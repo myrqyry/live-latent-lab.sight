@@ -1,5 +1,6 @@
 #pragma once
 #include "dense_motion.hpp"
+#include "temporal_variance.hpp"
 #include <opencv2/imgproc.hpp>
 #include <chrono>
 #include <vector>
@@ -11,7 +12,7 @@ namespace sight {
 // backward flow only addresses previous frames, with local color/alpha vetoes.
 class TemporalDenoise {
 public:
-    struct Settings {float strength=.75f,tolerance=24.f;};
+    struct Settings {float strength=.75f,tolerance=24.f,variance_sigma=0.f;};
     using Clock=std::chrono::steady_clock;
 private:
     DenseMotion flow_;
@@ -29,7 +30,7 @@ public:
     bool process(const cv::Mat& current,Clock::time_point now,uint64_t epoch,uint64_t binding,
                  Settings s,std::vector<uint8_t>& result){
         if(current.empty()||current.type()!=CV_8UC4||current.cols<8||current.rows<8||
-           current.cols>8192||current.rows>8192||!std::isfinite(s.strength)||!std::isfinite(s.tolerance)){
+           current.cols>8192||current.rows>8192||!std::isfinite(s.strength)||!std::isfinite(s.tolerance)||!std::isfinite(s.variance_sigma)){
             reset();return false;
         }
         const size_t previous_reused=reused_;
@@ -95,7 +96,18 @@ public:
                         if(residual>=tolerance||history_residual>=tolerance)continue;
                         const float weight=strength*f[x][2]*(1.f-std::max(residual,history_residual)/tolerance);
                         if(weight<=.02f)continue;
-                        for(int k=0;k<3;++k)dst[x][k]=cv::saturate_cast<uint8_t>(a[x][k]*(1.f-weight)+h[x][k]*weight);
+                        if(s.variance_sigma>0){
+                            const auto clipped=clip_temporal_history(current,x,y,h[x],std::clamp(s.variance_sigma,.5f,3.f));
+                            for(int k=0;k<3;++k){
+                                // Clipping may move toward a neighborhood mean
+                                // different from the center. Retain the existing
+                                // maximum per-channel history deviation.
+                                const float value=std::clamp(clipped[k],a[x][k]-tolerance,a[x][k]+tolerance);
+                                dst[x][k]=cv::saturate_cast<uint8_t>(a[x][k]*(1.f-weight)+value*weight);
+                            }
+                        }else{
+                            for(int k=0;k<3;++k)dst[x][k]=cv::saturate_cast<uint8_t>(a[x][k]*(1.f-weight)+h[x][k]*weight);
+                        }
                         ++reused_;
                     }
                 }

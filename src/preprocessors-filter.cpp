@@ -453,7 +453,7 @@ void worker_main(Filter *filter)
         if(mode=="temporal_denoise"){
             valid=temporal.process(cv::Mat(int(height),int(width),CV_8UC4,input.data()),
                 request_when,request_generation,request_revision.binding,
-                {float(settings.temporal_strength),float(settings.temporal_tolerance)},result);
+                {float(settings.temporal_strength),float(settings.temporal_tolerance),float(settings.temporal_variance_sigma)},result);
             reused=temporal.reused_pixels();
         }else
 #endif
@@ -743,6 +743,7 @@ void update(void *data, obs_data_t *settings)
     opts.threshold_offset=finite_setting("enhance_offset",5.,-30.,30.);
     opts.temporal_strength=finite_setting("temporal_strength",.75,0.,.95);
     opts.temporal_tolerance=finite_setting("temporal_tolerance",24.,6.,64.);
+    opts.temporal_variance_sigma=finite_setting("temporal_variance_sigma",0.,0.,3.);
     opts.lens_strength=finite_setting("lens_strength",1.,0.,1.);
     opts.lens_zoom=finite_setting("lens_zoom",1.,1.,2.);
     opts.stereo_search=int(std::clamp<int64_t>(obs_data_get_int(settings,"stereo_search"),16,128))/16*16;
@@ -858,6 +859,7 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_double(settings,"enhance_offset",5.);
     obs_data_set_default_double(settings,"temporal_strength",.75);
     obs_data_set_default_double(settings,"temporal_tolerance",24.);
+    obs_data_set_default_double(settings,"temporal_variance_sigma",0.);
     obs_data_set_default_string(settings,"camera_profile_path","");
     obs_data_set_default_string(settings,"stereo_profile_path","");
     obs_data_set_default_double(settings,"lens_strength",1.);
@@ -900,6 +902,7 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
     visible("enhance_offset",mode=="adaptive_binary");
     visible("temporal_strength",mode=="temporal_denoise");
     visible("temporal_tolerance",mode=="temporal_denoise");
+    visible("temporal_variance_sigma",mode=="temporal_denoise");
     for(auto key:{"camera_profile_path","lens_strength","lens_zoom"})visible(key,mode=="lens_correction");
     for(auto key:{"stereo_profile_path","stereo_search","stereo_color_pair","stereo_metric","stereo_focal","stereo_baseline","stereo_near","stereo_far","stereo_info"})visible(key,mode=="stereo_depth");
     if (auto *p = obs_properties_get(properties, "low"))
@@ -980,6 +983,7 @@ obs_properties_t *properties(void *data)
 #ifdef SIGHT_HAVE_DENSE_FLOW
     obs_properties_add_float_slider(p,"temporal_strength","History strength",0.,.95,.01);
     obs_properties_add_float_slider(p,"temporal_tolerance","History color tolerance",6.,64.,1.);
+    obs_properties_add_float_slider(p,"temporal_variance_sigma","History variance sigma (0 = off)",0.,3.,.25);
 #endif
 
 #ifdef SIGHT_HAVE_CAMERA_GEOMETRY

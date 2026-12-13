@@ -27,6 +27,7 @@ struct Settings {
     double threshold_offset = 5.0;
     double temporal_strength = .75;
     double temporal_tolerance = 24.;
+    double temporal_variance_sigma = 0.;
     double lens_strength=1.,lens_zoom=1.;
     int stereo_search=32;
     bool stereo_metric=false,stereo_color_pair=false;
