@@ -9,9 +9,9 @@ OBS procedure registration/callback outputs.
 
 ## OBS source-specific procedures
 
-All six procedures live on each individual Sight Preprocessors filter
+All seven procedures live on each individual Sight Preprocessors filter
 instance. Call through that instance's obs_source_get_proc_handler(), not
-the global OBS procedure handler. They are read-only diagnostics; all except the temporal gauge are cumulative counters.
+the global OBS procedure handler. They are read-only diagnostics; all except the temporal and camera gauges are cumulative counters.
 
 | Procedure | Output fields (all out int) | Meaning |
 | --- | --- | --- |
@@ -21,6 +21,7 @@ the global OBS procedure handler. They are read-only diagnostics; all except the
 | sight_preprocessor_pidinet_stats_v1 | pidinet_completed | Successful local PiDiNet processing (including Scribble) |
 | sight_preprocessor_hed_stats_v1 | hed_completed | Successful local five-scale HED model processing (including Scribble HED) |
 | sight_preprocessor_temporal_stats_v1 | reused_pixels | Pixel count accepted for history blending in the latest completed temporal result; retained for identical captures, reset on settings change; not a cumulative counter |
+| sight_preprocessor_camera_stats_v1 | stereo_valid_pixels, accepted | Latest accepted camera-mode result and number of valid stereo analysis pixels; zero on rejection or non-camera mode |
 
 Consumers must check proc_handler_call() for success and read each
 output through calldata_int(). Counters do not guarantee particular

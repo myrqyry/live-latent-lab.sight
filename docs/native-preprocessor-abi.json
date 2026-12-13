@@ -198,6 +198,13 @@
       "outputs": [
         "reused_pixels"
       ]
+    },
+    "sight_preprocessor_camera_stats_v1": {
+      "callback": "camera_stats_proc",
+      "outputs": [
+        "stereo_valid_pixels",
+        "accepted"
+      ]
     }
   }
 }

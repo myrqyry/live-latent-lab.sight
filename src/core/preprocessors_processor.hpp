@@ -6,7 +6,7 @@
 
 namespace preprocessors {
 
-enum class Backend { Native, Temporal, ModelRequired };
+enum class Backend { Native, Temporal, Camera, ModelRequired };
 struct ModeSpec {
     const char *id;
     const char *label;
@@ -27,6 +27,10 @@ struct Settings {
     double threshold_offset = 5.0;
     double temporal_strength = .75;
     double temporal_tolerance = 24.;
+    double lens_strength=1.,lens_zoom=1.;
+    int stereo_search=32;
+    bool stereo_metric=false;
+    double stereo_focal=0.,stereo_baseline=0.,stereo_near=.3,stereo_far=5.;
 
 };
 

@@ -28,6 +28,18 @@ target_include_directories(sight_preprocessors_unit_test SYSTEM PRIVATE ${OpenCV
 target_link_libraries(sight_preprocessors_unit_test PRIVATE ${OpenCV_LIBS})
 target_compile_options(sight_preprocessors_unit_test PRIVATE -UNDEBUG)
 add_test(NAME sight_preprocessors_unit COMMAND sight_preprocessors_unit_test)
+# Use the existing OpenCV package; do not require calib3d for other modes.
+if(TARGET opencv_calib3d)
+    set(SIGHT_HAVE_CAMERA_GEOMETRY TRUE)
+    target_compile_definitions(live-latent-lab-sight PRIVATE SIGHT_HAVE_CAMERA_GEOMETRY)
+    target_link_libraries(live-latent-lab-sight PRIVATE opencv_calib3d)
+    target_compile_definitions(sight_preprocessors_unit_test PRIVATE SIGHT_HAVE_CAMERA_GEOMETRY)
+    add_executable(sight_camera_geometry_test tests/camera_geometry_test.cpp)
+    target_include_directories(sight_camera_geometry_test PRIVATE src)
+    target_include_directories(sight_camera_geometry_test SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
+    target_link_libraries(sight_camera_geometry_test PRIVATE opencv_core opencv_imgproc opencv_calib3d)
+    add_test(NAME sight_camera_geometry_unit COMMAND sight_camera_geometry_test)
+endif()
 if(SIGHT_HAVE_DENSE_FLOW)
     target_compile_definitions(sight_preprocessors_unit_test PRIVATE SIGHT_HAVE_DENSE_FLOW)
     add_executable(sight_temporal_denoise_test tests/temporal_denoise_test.cpp src/core/dense_motion.cpp)
@@ -75,6 +87,15 @@ if(SIGHT_XVFB_RUN)
             "$<TARGET_FILE:live-latent-lab-sight>"
             "${CMAKE_CURRENT_SOURCE_DIR}/data")
     set_tests_properties(sight_preprocessors_real_obs PROPERTIES TIMEOUT 50 ENVIRONMENT "SIGHT_PREPROCESSORS_REUSE=1")
+    if(SIGHT_HAVE_CAMERA_GEOMETRY)
+        add_test(NAME sight_preprocessors_camera_obs
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+                "$<TARGET_FILE:live-latent-lab-sight>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_preprocessors_camera_obs PROPERTIES TIMEOUT 50
+            ENVIRONMENT "SIGHT_PREPROCESSORS_CAMERA=1")
+    endif()
     if(SIGHT_HAVE_DENSE_FLOW)
         add_test(NAME sight_preprocessors_temporal_obs
             COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"

@@ -5,6 +5,9 @@
 #include <util/bmem.h>
 
 #include "core/preprocessors_processor.hpp"
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+#include "core/camera_geometry.hpp"
+#endif
 #ifdef SIGHT_HAVE_DENSE_FLOW
 #include "core/temporal_denoise.hpp"
 #endif
@@ -67,11 +70,14 @@ struct Filter {
     std::chrono::steady_clock::time_point incoming_when{};
     std::atomic<bool> temporal_mode{false};
     std::atomic<uint64_t> temporal_reused{0};
+    std::atomic<uint64_t> stereo_valid{0};
+    std::atomic<bool> camera_accepted{false};
     RevisionTag incoming_revision,output_revision,upload_revision,texture_revision;
     std::atomic<uint64_t> exact_reuses{0};
     std::vector<uint8_t> capture_scratch,upload_scratch;
     std::atomic<uint64_t> growths{0},uploads{0};
     std::string mode_id = "off";
+    std::string camera_profile_path;
     std::string depth_model_path;
     std::string teed_model_path;
     std::string pidinet_model_path;
@@ -313,6 +319,14 @@ void worker_main(Filter *filter)
     std::string hed_loaded_path;
     uint64_t hed_last_attempt_generation = 0;
     Workspace work;
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+    sight::CameraProfile camera_profile;
+    sight::LensCorrector lens;
+    sight::StereoDepth stereo;
+    uint64_t camera_attempt=0;
+    bool camera_ready=false;
+    cv::Mat camera_output;
+#endif
 #ifdef SIGHT_HAVE_DENSE_FLOW
     sight::TemporalDenoise temporal;
 #endif
@@ -321,7 +335,7 @@ void worker_main(Filter *filter)
         std::string mode;
         preprocessors::Settings settings;
         std::string depth_model_path, teed_model_path, pidinet_model_path;
-        std::string hed_model_path;
+        std::string hed_model_path,camera_profile_path;
         int hed_resolution = 256;
         bool hed_safe = false;
         int teed_resolution = 256, teed_safe_steps = 2;
@@ -349,6 +363,7 @@ void worker_main(Filter *filter)
             pidinet_model_path = filter->pidinet_model_path;
             pidinet_resolution = filter->pidinet_resolution;
             pidinet_safe = filter->pidinet_safe;
+            camera_profile_path=filter->camera_profile_path;
             hed_model_path = filter->hed_model_path;
             hed_resolution = filter->hed_resolution;
             hed_safe = filter->hed_safe;
@@ -359,9 +374,40 @@ void worker_main(Filter *filter)
         }
         const auto old_capacity=result.capacity();
         bool valid = false;
-        uint64_t reused=0;
+        uint64_t reused=0,stereo_pixels=0;
+        bool camera_accepted=false;
 #ifdef SIGHT_HAVE_DENSE_FLOW
         if(mode!="temporal_denoise")temporal.reset();
+#endif
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+        if(mode=="lens_correction"||mode=="stereo_depth"){
+            cv::Mat rgba(int(height),int(width),CV_8UC4,input.data());
+            if(mode=="lens_correction"){
+                if(camera_attempt!=request_generation){
+                    camera_attempt=request_generation;
+                    try{camera_ready=sight::load_camera_profile(std::filesystem::u8path(camera_profile_path),camera_profile);}
+                    catch(const std::exception&){camera_ready=false;}
+                    if(!camera_ready&&settings.lens_strength>0)
+                        blog(LOG_WARNING,"[Sight/Preprocessors] Lens profile rejected; using current input");
+                }
+                valid=(settings.lens_strength==0||camera_ready)&&lens.process(rgba,camera_profile,settings.lens_strength,settings.lens_zoom,camera_output);
+            }else{
+                valid=stereo.process(rgba,{settings.stereo_search,settings.stereo_metric,settings.stereo_focal,
+                    settings.stereo_baseline,settings.stereo_near,settings.stereo_far},camera_output);
+                stereo_pixels=stereo.valid_pixels();
+            }
+            // Rejected geometry/profile settings publish exact dry output,
+            // not an old calibrated result or fabricated depth.
+            if(valid&&camera_output.size()==rgba.size()&&camera_output.isContinuous()){
+                camera_accepted=true;
+                result.assign(camera_output.datastart,camera_output.dataend);
+            }else{
+                result.assign(input.begin(),input.end());
+                valid=true;
+            }
+        }else
+#endif
+#ifdef SIGHT_HAVE_DENSE_FLOW
         if(mode=="temporal_denoise"){
             valid=temporal.process(cv::Mat(int(height),int(width),CV_8UC4,input.data()),
                 request_when,request_generation,request_revision.binding,
@@ -502,6 +548,8 @@ void worker_main(Filter *filter)
             if (request_generation != filter->generation)
                 continue; // Model or mode changed. Never upload stale pixels.
             filter->temporal_reused.store(reused,std::memory_order_relaxed);
+            filter->stereo_valid.store(stereo_pixels,std::memory_order_relaxed);
+            filter->camera_accepted.store(camera_accepted,std::memory_order_relaxed);
             if (valid) {
                 std::lock_guard out_lock(filter->output_mutex);
                 filter->output_pixels.swap(result);
@@ -541,6 +589,11 @@ void stats_proc(void *data, calldata_t *args)
     calldata_set_int(args,"exact_reuses",f->exact_reuses.load());
 }
 
+void camera_stats_proc(void*data,calldata_t*args){
+    const auto*f=static_cast<Filter*>(data);
+    calldata_set_int(args,"stereo_valid_pixels",f->stereo_valid.load());
+    calldata_set_int(args,"accepted",f->camera_accepted.load()?1:0);
+}
 void temporal_stats_proc(void*data,calldata_t*args){
     const auto*f=static_cast<Filter*>(data);
     calldata_set_int(args,"reused_pixels",f->temporal_reused.load());
@@ -579,7 +632,7 @@ void update(void *data, obs_data_t *settings)
     // Missing or invalid saved modes resolve to passthrough. No imitation
     // of model-based semantics under the native provider.
     const std::string normalized = mode &&
-        (mode->backend == preprocessors::Backend::Native || mode->backend == preprocessors::Backend::Temporal ||
+        (mode->backend == preprocessors::Backend::Native || mode->backend == preprocessors::Backend::Temporal || mode->backend == preprocessors::Backend::Camera ||
          requested == "depth_anything_v2" ||
          requested == "teed" || requested == "pidinet" ||
          requested == "scribble_pidinet" || requested == "hed" ||
@@ -609,6 +662,14 @@ void update(void *data, obs_data_t *settings)
     opts.threshold_offset=finite_setting("enhance_offset",5.,-30.,30.);
     opts.temporal_strength=finite_setting("temporal_strength",.75,0.,.95);
     opts.temporal_tolerance=finite_setting("temporal_tolerance",24.,6.,64.);
+    opts.lens_strength=finite_setting("lens_strength",1.,0.,1.);
+    opts.lens_zoom=finite_setting("lens_zoom",1.,1.,2.);
+    opts.stereo_search=int(std::clamp<int64_t>(obs_data_get_int(settings,"stereo_search"),16,128))/16*16;
+    opts.stereo_metric=obs_data_get_bool(settings,"stereo_metric");
+    opts.stereo_focal=finite_setting("stereo_focal",0.,0.,19200.);
+    opts.stereo_baseline=finite_setting("stereo_baseline",0.,0.,10.);
+    opts.stereo_near=finite_setting("stereo_near",.3,.01,100.);
+    opts.stereo_far=finite_setting("stereo_far",5.,.02,1000.);
 
     opts.palette_size = std::clamp(static_cast<int>(
         obs_data_get_int(settings, "palette_size")), 4, 128);
@@ -617,6 +678,9 @@ void update(void *data, obs_data_t *settings)
         f->mode_id = normalized;
         f->temporal_mode=normalized=="temporal_denoise";
         f->temporal_reused=0;
+        f->stereo_valid=0;
+        f->camera_accepted=false;
+        f->camera_profile_path=obs_data_get_string(settings,"camera_profile_path");
         f->depth_model_path = obs_data_get_string(settings, "depth_model_path");
         f->teed_model_path = obs_data_get_string(settings, "teed_model_path");
         f->teed_resolution = std::clamp(
@@ -664,6 +728,8 @@ void *create(obs_data_t *settings, obs_source_t *source)
         "void sight_preprocessor_buffer_stats_v1(out int growths, out int uploads)",buffer_stats_proc,f.get());
     proc_handler_add(obs_source_get_proc_handler(source),
         "void sight_preprocessor_temporal_stats_v1(out int reused_pixels)",temporal_stats_proc,f.get());
+    proc_handler_add(obs_source_get_proc_handler(source),
+        "void sight_preprocessor_camera_stats_v1(out int stereo_valid_pixels, out int accepted)",camera_stats_proc,f.get());
     f->worker = std::thread(worker_main, f.get());
     return f.release();
 }
@@ -702,6 +768,15 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_double(settings,"enhance_offset",5.);
     obs_data_set_default_double(settings,"temporal_strength",.75);
     obs_data_set_default_double(settings,"temporal_tolerance",24.);
+    obs_data_set_default_string(settings,"camera_profile_path","");
+    obs_data_set_default_double(settings,"lens_strength",1.);
+    obs_data_set_default_double(settings,"lens_zoom",1.);
+    obs_data_set_default_int(settings,"stereo_search",32);
+    obs_data_set_default_bool(settings,"stereo_metric",false);
+    obs_data_set_default_double(settings,"stereo_focal",0.);
+    obs_data_set_default_double(settings,"stereo_baseline",0.);
+    obs_data_set_default_double(settings,"stereo_near",.3);
+    obs_data_set_default_double(settings,"stereo_far",5.);
 
     obs_data_set_default_string(settings, "depth_model_path", "");
     obs_data_set_default_string(settings, "teed_model_path", "");
@@ -733,6 +808,8 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
     visible("enhance_offset",mode=="adaptive_binary");
     visible("temporal_strength",mode=="temporal_denoise");
     visible("temporal_tolerance",mode=="temporal_denoise");
+    for(auto key:{"camera_profile_path","lens_strength","lens_zoom"})visible(key,mode=="lens_correction");
+    for(auto key:{"stereo_search","stereo_metric","stereo_focal","stereo_baseline","stereo_near","stereo_far","stereo_info"})visible(key,mode=="stereo_depth");
     if (auto *p = obs_properties_get(properties, "low"))
         obs_property_set_visible(p, edge);
     if (auto *p = obs_properties_get(properties, "high"))
@@ -772,7 +849,7 @@ obs_properties_t *properties(void *data)
         "Preprocessor", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
     std::string category;
     for (const auto &mode : preprocessors::catalog()) {
-        if (mode.backend != preprocessors::Backend::Native && mode.backend != preprocessors::Backend::Temporal &&
+        if (mode.backend != preprocessors::Backend::Native && mode.backend != preprocessors::Backend::Temporal && mode.backend != preprocessors::Backend::Camera &&
             std::strcmp(mode.id, "depth_anything_v2") != 0 &&
             std::strcmp(mode.id, "teed") != 0 &&
             std::strcmp(mode.id, "pidinet") != 0 &&
@@ -813,6 +890,18 @@ obs_properties_t *properties(void *data)
     obs_properties_add_float_slider(p,"temporal_tolerance","History color tolerance",6.,64.,1.);
 #endif
 
+#ifdef SIGHT_HAVE_CAMERA_GEOMETRY
+    obs_properties_add_path(p,"camera_profile_path","Camera calibration",OBS_PATH_FILE,"Sight camera (*.sightcam);;All files (*.*)",nullptr);
+    obs_properties_add_float_slider(p,"lens_strength","Correction strength",0.,1.,.01);
+    obs_properties_add_float_slider(p,"lens_zoom","Crop zoom",1.,2.,.01);
+    obs_properties_add_text(p,"stereo_info","Rectified synchronized left | right input. Output: depth preview | validity mask. No automatic camera sync or metric calibration. Invalid geometry or calibration passes input through.",OBS_TEXT_INFO);
+    obs_properties_add_int_slider(p,"stereo_search","Disparity range (analysis pixels)",16,128,16);
+    obs_properties_add_bool(p,"stereo_metric","Metric depth preview (calibrated pair)");
+    obs_properties_add_float(p,"stereo_focal","Rectified focal length (eye pixels)",0.,19200.,1.);
+    obs_properties_add_float(p,"stereo_baseline","Camera baseline (meters)",0.,10.,.001);
+    obs_properties_add_float(p,"stereo_near","Near white (meters)",.01,100.,.01);
+    obs_properties_add_float(p,"stereo_far","Far black (meters)",.02,1000.,.01);
+#endif
     obs_properties_add_path(p, "depth_model_path", "Depth Anything V2 ONNX",
                             OBS_PATH_FILE, "ONNX models (*.onnx)", sight_preferences::directory().c_str());
     obs_properties_add_path(p, "teed_model_path", "TEED ONNX model",

@@ -50,7 +50,7 @@ native interface contract, native SD preview flow and temporal policy,
 and neural render motion.
 
 OpenCV 5.x has not been qualified; this change retains 4.x compatibility.
-Camera calibration, stereo depth and further inference scheduling changes are separate future work.
+See [Camera Geometry](camera-geometry.md) for lens calibration and rectified stereo previews. Further inference scheduling remains separate future work.
 
 
 ## Motion-compensated Denoise

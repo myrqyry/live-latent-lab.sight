@@ -19,6 +19,9 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <filesystem>
+#include <fstream>
+#include <util/platform.h>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -89,6 +92,14 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
         }
     };
     if(temporal)temporal_frame(0);
+    if(std::getenv("SIGHT_PREPROCESSORS_CAMERA")){
+        auto pattern=[](unsigned x,unsigned y){return uint8_t(35+(((x*73856093u)^(y*19349663u))%185));};
+        for(unsigned y=0;y<H;++y)for(unsigned x=0;x<W;++x){
+            const unsigned eye_x=x%(W/2)+(x>=W/2?8:0);
+            auto i=(y*W+x)*4;
+            rgba[i]=rgba[i+1]=rgba[i+2]=pattern(eye_x,y);rgba[i+3]=255;
+        }
+    }
     const uint8_t *bytes = rgba.data();
     obs_enter_graphics();
     p->tex = gs_texture_create(W, H, GS_RGBA, 1, &bytes, 0);
@@ -338,6 +349,64 @@ int main(int argc, char **argv)
     if (!source || !render(source, baseline)) {
         std::cerr << "FAIL: source baseline readback\n";
         obs_shutdown(); return 1;
+    }
+
+    if(std::getenv("SIGHT_PREPROCESSORS_CAMERA")){
+        obs_source_inc_showing(source);obs_set_output_source(0,source);
+        const auto path=std::filesystem::temp_directory_path()/("sight-camera-"+std::to_string(os_gettime_ns())+".sightcam");
+        {std::ofstream file(path);file<<"SIGHT_CAMERA_V1 320 192 240 242 159.5 95.5 -0.28 0.08 0.001 -0.002 0\n";}
+        auto* cfg=obs_data_create();obs_data_set_string(cfg,"mode_id","lens_correction");
+        obs_data_set_string(cfg,"camera_profile_path",path.string().c_str());
+        auto* filter=obs_source_create_private("lll.sight.preprocessors_filter","Camera test",cfg);
+        if(!filter)return 1;
+        obs_source_filter_add(source,filter);
+        auto stats=[&](){
+            calldata_t d{};bool called=proc_handler_call(obs_source_get_proc_handler(filter),"sight_preprocessor_camera_stats_v1",&d);
+            auto result=std::make_pair(called&&calldata_int(&d,"accepted")==1,calldata_int(&d,"stereo_valid_pixels"));
+            calldata_free(&d);return result;
+        };
+        auto await=[&](auto predicate){
+            auto count=stat(filter,"completed");
+            for(int i=0;i<150;++i){
+                if(render(source,output)&&stat(filter,"completed")>count&&predicate())return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+            const auto [accepted,pixels]=stats();
+            std::cout<<"CAMERA_WAIT_FAIL count="<<count<<" completed="<<stat(filter,"completed")<<" captured="<<stat(filter,"captures")<<" accepted="<<accepted<<" pixels="<<pixels<<" diff="<<changed(output,baseline)<<std::endl;
+            return false;
+        };
+        bool lens=await([&]{return stats().first&&changed(output,baseline)>W*H/5;});
+        obs_data_set_double(cfg,"lens_strength",0);obs_source_update(filter,cfg);
+        bool zero=await([&]{return stats().first&&output==baseline;});
+        obs_data_set_double(cfg,"lens_strength",1);obs_data_set_string(cfg,"camera_profile_path","/nonexistent.sightcam");obs_source_update(filter,cfg);
+        bool invalid=await([&]{return !stats().first&&output==baseline;});
+        obs_data_set_string(cfg,"mode_id","stereo_depth");obs_data_set_int(cfg,"stereo_search",32);obs_source_update(filter,cfg);
+        bool disparity=await([&]{
+            auto [ok,n]=stats();
+            if(!ok||n<W*H/8)return false;
+            double mean=0,mask=0;int count=0;
+            for(unsigned y=20;y<H-20;++y)for(unsigned x=48;x<116;++x){
+                mean+=output[(y*W+x)*4];mask+=output[(y*W+x+W/2)*4];++count;
+            }
+            return std::abs(mean/count-63.75)<6&&mask/count>245;
+        });
+        obs_data_set_bool(cfg,"stereo_metric",true);obs_data_set_double(cfg,"stereo_focal",160.);
+        obs_data_set_double(cfg,"stereo_baseline",.1);obs_data_set_double(cfg,"stereo_near",1.);obs_data_set_double(cfg,"stereo_far",3.);
+        obs_source_update(filter,cfg);
+        bool metric=await([&]{
+            if(!stats().first)return false;
+            double sum=0;int n=0;
+            for(unsigned y=20;y<H-20;++y)for(unsigned x=48;x<116;++x){sum+=output[(y*W+x)*4];++n;}
+            return std::abs(sum/n-127.5)<8;
+        });
+        obs_data_set_double(cfg,"stereo_baseline",0.);obs_source_update(filter,cfg);
+        bool metric_reject=await([&]{return !stats().first&&output==baseline;});
+        auto props=obs_source_properties(filter);bool controls=props&&obs_properties_get(props,"stereo_search")&&obs_property_visible(obs_properties_get(props,"stereo_search"));
+        if(props)obs_properties_destroy(props);
+        std::cout<<"CAMERA_OBS lens="<<lens<<" zero="<<zero<<" invalid="<<invalid<<" disparity="<<disparity<<" metric="<<metric<<" rejected="<<metric_reject<<" controls="<<controls<<std::endl;
+        obs_set_output_source(0,nullptr);obs_source_dec_showing(source);obs_data_release(cfg);obs_source_filter_remove(source,filter);obs_source_release(filter);obs_source_release(source);
+        std::filesystem::remove(path);drain_ui();obs_shutdown();
+        return lens&&zero&&invalid&&disparity&&metric&&metric_reject&&controls?0:1;
     }
 
     if(std::getenv("SIGHT_PREPROCESSORS_TEMPORAL")){
