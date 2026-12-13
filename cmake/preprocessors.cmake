@@ -28,6 +28,14 @@ target_include_directories(sight_preprocessors_unit_test SYSTEM PRIVATE ${OpenCV
 target_link_libraries(sight_preprocessors_unit_test PRIVATE ${OpenCV_LIBS})
 target_compile_options(sight_preprocessors_unit_test PRIVATE -UNDEBUG)
 add_test(NAME sight_preprocessors_unit COMMAND sight_preprocessors_unit_test)
+if(SIGHT_HAVE_DENSE_FLOW)
+    target_compile_definitions(sight_preprocessors_unit_test PRIVATE SIGHT_HAVE_DENSE_FLOW)
+    add_executable(sight_temporal_denoise_test tests/temporal_denoise_test.cpp src/core/dense_motion.cpp)
+    target_include_directories(sight_temporal_denoise_test PRIVATE src)
+    target_include_directories(sight_temporal_denoise_test SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
+    target_link_libraries(sight_temporal_denoise_test PRIVATE ${OpenCV_LIBS})
+    add_test(NAME sight_temporal_denoise_unit COMMAND sight_temporal_denoise_test)
+endif()
 # Opt-in Rust tensor preparation. OBS graphics and ONNX execution remain
 # in C++. Cargo builds one dependency-free static archive and cannot reach
 # the network. No runtime loader, Python, or second OBS plugin.
@@ -67,6 +75,15 @@ if(SIGHT_XVFB_RUN)
             "$<TARGET_FILE:live-latent-lab-sight>"
             "${CMAKE_CURRENT_SOURCE_DIR}/data")
     set_tests_properties(sight_preprocessors_real_obs PROPERTIES TIMEOUT 50 ENVIRONMENT "SIGHT_PREPROCESSORS_REUSE=1")
+    if(SIGHT_HAVE_DENSE_FLOW)
+        add_test(NAME sight_preprocessors_temporal_obs
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+                "$<TARGET_FILE:live-latent-lab-sight>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_preprocessors_temporal_obs PROPERTIES TIMEOUT 50
+            ENVIRONMENT "SIGHT_PREPROCESSORS_TEMPORAL=1")
+    endif()
     add_test(NAME sight_preprocessors_enhancement_obs
         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
             "$<TARGET_FILE:sight_preprocessors_obs_smoke>"

@@ -50,5 +50,35 @@ native interface contract, native SD preview flow and temporal policy,
 and neural render motion.
 
 OpenCV 5.x has not been qualified; this change retains 4.x compatibility.
-Camera calibration, stereo depth, motion-compensated color denoising
-and further inference scheduling changes are separate future work.
+Camera calibration, stereo depth and further inference scheduling changes are separate future work.
+
+
+## Motion-compensated Denoise
+
+A sixth Enhancement mode is available when the existing dense-flow backend
+is built. Select **Motion-compensated Denoise** in Preprocessors.
+
+- History strength (0–0.95, default 0.75): maximum prior-frame contribution.
+- History color tolerance (6–64, default 24): RGB residual rejection limit.
+- Current source geometry and alpha remain unchanged. Only prior frames
+  are sampled along backward flow; low-confidence, transparent, occluded
+  or inconsistent pixels retain the current image. Both the previous raw
+  frame and accumulated history are checked against current RGB.
+- The worker owns history. Settings, source identity, certificate-generation
+  changes, geometry changes and capture gaps over 250 ms reset history.
+  Scene cuts and failed flow pass the new frame through. Duplicate inputs
+  reuse the existing temporal result instead of accumulating the same noise.
+- Captures older than 250 ms are not displayed by this mode. Analysis
+  is bounded to a 320-pixel long edge and full-image history to 3840×2160
+  pixels; unsupported geometry or zero strength returns exact dry pixels.
+- Requires OpenCV core/imgproc/video and the existing DIS flow implementation.
+  This is a CPU worker algorithm, not neural or GPU denoising; no new models.
+
+On a deterministic 320×192 translated textured scene with independent
+added noise, the accumulated squared error ratio was 0.378 relative to the
+noisy input (approximately 62% lower error). This is a synthetic result,
+not a camera quality or frame-rate guarantee. Unit tests cover motion,
+cuts, settings/source changes, gaps, alpha, duplicate captures and bypass.
+The isolated OBS test confirms actual moving-frame history blending,
+visible controls and byte-exact dry output. High-resolution throughput,
+real camera quality and cross-platform packaging remain unqualified.

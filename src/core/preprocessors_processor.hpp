@@ -6,7 +6,7 @@
 
 namespace preprocessors {
 
-enum class Backend { Native, ModelRequired };
+enum class Backend { Native, Temporal, ModelRequired };
 struct ModeSpec {
     const char *id;
     const char *label;
@@ -25,6 +25,8 @@ struct Settings {
     double range_sigma = 30.0;
     double contrast_limit = 3.0;
     double threshold_offset = 5.0;
+    double temporal_strength = .75;
+    double temporal_tolerance = 24.;
 
 };
 

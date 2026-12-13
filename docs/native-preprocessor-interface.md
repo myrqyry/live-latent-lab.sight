@@ -9,9 +9,9 @@ OBS procedure registration/callback outputs.
 
 ## OBS source-specific procedures
 
-All five procedures live on each individual Sight Preprocessors filter
+All six procedures live on each individual Sight Preprocessors filter
 instance. Call through that instance's obs_source_get_proc_handler(), not
-the global OBS procedure handler. They are read-only cumulative counters.
+the global OBS procedure handler. They are read-only diagnostics; all except the temporal gauge are cumulative counters.
 
 | Procedure | Output fields (all out int) | Meaning |
 | --- | --- | --- |
@@ -20,6 +20,7 @@ the global OBS procedure handler. They are read-only cumulative counters.
 | sight_preprocessor_teed_stats_v1 | teed_completed | Successful local TEED processing |
 | sight_preprocessor_pidinet_stats_v1 | pidinet_completed | Successful local PiDiNet processing (including Scribble) |
 | sight_preprocessor_hed_stats_v1 | hed_completed | Successful local five-scale HED model processing (including Scribble HED) |
+| sight_preprocessor_temporal_stats_v1 | reused_pixels | Pixel count accepted for history blending in the latest completed temporal result; retained for identical captures, reset on settings change; not a cumulative counter |
 
 Consumers must check proc_handler_call() for success and read each
 output through calldata_int(). Counters do not guarantee particular
@@ -88,7 +89,7 @@ revalidates it after rendering. The worker, completed output and uploaded
 texture preserve the same tag. Settings generation, geometry, binding and
 certificate availability must match before reuse. A changed or missing
 certificate cannot extend the ordinary output freshness limit. Unknown
-inputs retain normal live processing. Expired pending results cannot
+inputs retain normal live processing. Motion-compensated Denoise is stateful: it does not use the stateless certified-output shortcut and keeps a 250 ms capture-age limit. Identical captures retain the last temporal result without counting the same noise sample twice. Expired pending results cannot
 suppress new captures. The exact_reuses counter counts render decisions,
 not inference jobs saved or a measured frame-rate improvement.
 

@@ -23,7 +23,7 @@ int main()
         assert(ids.insert(mode.id).second && "preprocessor IDs must be unique");
         assert(mode.label && *mode.label && mode.category && *mode.category);
         if (mode.backend == Backend::Native) ++native;
-        else ++model;
+        else if(mode.backend==Backend::ModelRequired) ++model;
     }
     assert(native >= 10 && model >= 20);
     assert(find_mode("standard_lineart") && is_native("standard_lineart"));

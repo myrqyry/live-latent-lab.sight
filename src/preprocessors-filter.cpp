@@ -5,6 +5,9 @@
 #include <util/bmem.h>
 
 #include "core/preprocessors_processor.hpp"
+#ifdef SIGHT_HAVE_DENSE_FLOW
+#include "core/temporal_denoise.hpp"
+#endif
 #include "common/interop/revision_client.hpp"
 #include "common/interop/gpu_frame_client.hpp"
 #include "core/onnx_depth_processor.hpp"
@@ -59,6 +62,11 @@ struct Filter {
     sight::interop::GpuFrameClient gpu_frame_client;
     uint64_t revision_binding=1;
     bool certified=false;
+    uint64_t content_generation=0;
+    sight::interop::CaptureSource capture_target,capture_parent;
+    std::chrono::steady_clock::time_point incoming_when{};
+    std::atomic<bool> temporal_mode{false};
+    std::atomic<uint64_t> temporal_reused{0};
     RevisionTag incoming_revision,output_revision,upload_revision,texture_revision;
     std::atomic<uint64_t> exact_reuses{0};
     std::vector<uint8_t> capture_scratch,upload_scratch;
@@ -111,7 +119,7 @@ bool try_submit(Filter*f,uint64_t generation,uint32_t w,uint32_t h,const Revisio
     if(!lock||generation!=f->generation||f->stopping||!f->capture_in_flight||f->frame_queued||
         f->capture_scratch.size()!=size_t(w)*h*4)return false;
     f->capture_scratch.swap(f->incoming);
-    f->incoming_w=w;f->incoming_h=h;f->incoming_revision=revision;f->frame_queued=true;++f->captures;
+    f->incoming_w=w;f->incoming_h=h;f->incoming_revision=revision;f->incoming_when=std::chrono::steady_clock::now();f->frame_queued=true;++f->captures;
     lock.unlock();f->input_ready.notify_one();return true;
 }
 bool try_take_output(Filter*f,uint32_t&w,uint32_t&h,uint64_t&generation,std::chrono::steady_clock::time_point&when){
@@ -305,6 +313,9 @@ void worker_main(Filter *filter)
     std::string hed_loaded_path;
     uint64_t hed_last_attempt_generation = 0;
     Workspace work;
+#ifdef SIGHT_HAVE_DENSE_FLOW
+    sight::TemporalDenoise temporal;
+#endif
     std::vector<uint8_t> input,result;
     for (;;) {
         std::string mode;
@@ -319,6 +330,7 @@ void worker_main(Filter *filter)
         uint32_t width = 0, height = 0;
         uint64_t request_generation = 0;
         RevisionTag request_revision;
+        std::chrono::steady_clock::time_point request_when;
         {
             std::unique_lock lock(filter->input_mutex);
             filter->input_ready.wait(lock, [&] {
@@ -342,10 +354,21 @@ void worker_main(Filter *filter)
             hed_safe = filter->hed_safe;
             request_generation = filter->generation;
             request_revision=filter->incoming_revision;
+            request_when=filter->incoming_when;
             filter->frame_queued = false;
         }
         const auto old_capacity=result.capacity();
         bool valid = false;
+        uint64_t reused=0;
+#ifdef SIGHT_HAVE_DENSE_FLOW
+        if(mode!="temporal_denoise")temporal.reset();
+        if(mode=="temporal_denoise"){
+            valid=temporal.process(cv::Mat(int(height),int(width),CV_8UC4,input.data()),
+                request_when,request_generation,request_revision.binding,
+                {float(settings.temporal_strength),float(settings.temporal_tolerance)},result);
+            reused=temporal.reused_pixels();
+        }else
+#endif
         if (mode == "depth_anything_v2") {
             // Loading and inference stay on the worker: never block OBS
             // render, UI, or network. Retry a failed path only after an
@@ -478,6 +501,7 @@ void worker_main(Filter *filter)
             std::lock_guard lock(filter->input_mutex);
             if (request_generation != filter->generation)
                 continue; // Model or mode changed. Never upload stale pixels.
+            filter->temporal_reused.store(reused,std::memory_order_relaxed);
             if (valid) {
                 std::lock_guard out_lock(filter->output_mutex);
                 filter->output_pixels.swap(result);
@@ -485,7 +509,7 @@ void worker_main(Filter *filter)
                 filter->output_h = height;
                 filter->output_generation = request_generation;
                 filter->output_revision=request_revision;
-                filter->output_when = std::chrono::steady_clock::now();
+                filter->output_when = mode=="temporal_denoise"?request_when:std::chrono::steady_clock::now();
                 filter->upload_due = true;
                 ++filter->completed;
                 if (mode == "depth_anything_v2")
@@ -517,6 +541,10 @@ void stats_proc(void *data, calldata_t *args)
     calldata_set_int(args,"exact_reuses",f->exact_reuses.load());
 }
 
+void temporal_stats_proc(void*data,calldata_t*args){
+    const auto*f=static_cast<Filter*>(data);
+    calldata_set_int(args,"reused_pixels",f->temporal_reused.load());
+}
 void buffer_stats_proc(void*data,calldata_t*args){
     const auto*f=static_cast<Filter*>(data);
     calldata_set_int(args,"growths",f->growths.load());
@@ -551,7 +579,7 @@ void update(void *data, obs_data_t *settings)
     // Missing or invalid saved modes resolve to passthrough. No imitation
     // of model-based semantics under the native provider.
     const std::string normalized = mode &&
-        (mode->backend == preprocessors::Backend::Native ||
+        (mode->backend == preprocessors::Backend::Native || mode->backend == preprocessors::Backend::Temporal ||
          requested == "depth_anything_v2" ||
          requested == "teed" || requested == "pidinet" ||
          requested == "scribble_pidinet" || requested == "hed" ||
@@ -579,12 +607,16 @@ void update(void *data, obs_data_t *settings)
     opts.range_sigma=finite_setting("enhance_range",30.,1.,100.);
     opts.contrast_limit=finite_setting("enhance_contrast",3.,1.,8.);
     opts.threshold_offset=finite_setting("enhance_offset",5.,-30.,30.);
+    opts.temporal_strength=finite_setting("temporal_strength",.75,0.,.95);
+    opts.temporal_tolerance=finite_setting("temporal_tolerance",24.,6.,64.);
 
     opts.palette_size = std::clamp(static_cast<int>(
         obs_data_get_int(settings, "palette_size")), 4, 128);
     {
         std::lock_guard lock(f->input_mutex);
         f->mode_id = normalized;
+        f->temporal_mode=normalized=="temporal_denoise";
+        f->temporal_reused=0;
         f->depth_model_path = obs_data_get_string(settings, "depth_model_path");
         f->teed_model_path = obs_data_get_string(settings, "teed_model_path");
         f->teed_resolution = std::clamp(
@@ -630,6 +662,8 @@ void *create(obs_data_t *settings, obs_source_t *source)
         hed_stats_proc, f.get());
     proc_handler_add(obs_source_get_proc_handler(source),
         "void sight_preprocessor_buffer_stats_v1(out int growths, out int uploads)",buffer_stats_proc,f.get());
+    proc_handler_add(obs_source_get_proc_handler(source),
+        "void sight_preprocessor_temporal_stats_v1(out int reused_pixels)",temporal_stats_proc,f.get());
     f->worker = std::thread(worker_main, f.get());
     return f.release();
 }
@@ -666,6 +700,8 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_double(settings,"enhance_range",30.);
     obs_data_set_default_double(settings,"enhance_contrast",3.);
     obs_data_set_default_double(settings,"enhance_offset",5.);
+    obs_data_set_default_double(settings,"temporal_strength",.75);
+    obs_data_set_default_double(settings,"temporal_tolerance",24.);
 
     obs_data_set_default_string(settings, "depth_model_path", "");
     obs_data_set_default_string(settings, "teed_model_path", "");
@@ -695,6 +731,8 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
     visible("enhance_range",mode=="edge_denoise");
     visible("enhance_contrast",mode=="local_contrast");
     visible("enhance_offset",mode=="adaptive_binary");
+    visible("temporal_strength",mode=="temporal_denoise");
+    visible("temporal_tolerance",mode=="temporal_denoise");
     if (auto *p = obs_properties_get(properties, "low"))
         obs_property_set_visible(p, edge);
     if (auto *p = obs_properties_get(properties, "high"))
@@ -734,7 +772,7 @@ obs_properties_t *properties(void *data)
         "Preprocessor", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
     std::string category;
     for (const auto &mode : preprocessors::catalog()) {
-        if (mode.backend != preprocessors::Backend::Native &&
+        if (mode.backend != preprocessors::Backend::Native && mode.backend != preprocessors::Backend::Temporal &&
             std::strcmp(mode.id, "depth_anything_v2") != 0 &&
             std::strcmp(mode.id, "teed") != 0 &&
             std::strcmp(mode.id, "pidinet") != 0 &&
@@ -770,6 +808,10 @@ obs_properties_t *properties(void *data)
     obs_properties_add_float_slider(p,"enhance_range","Color tolerance",1.,100.,1.);
     obs_properties_add_float_slider(p,"enhance_contrast","Contrast limit",1.,8.,.1);
     obs_properties_add_float_slider(p,"enhance_offset","Threshold offset",-30.,30.,1.);
+#ifdef SIGHT_HAVE_DENSE_FLOW
+    obs_properties_add_float_slider(p,"temporal_strength","History strength",0.,.95,.01);
+    obs_properties_add_float_slider(p,"temporal_tolerance","History color tolerance",6.,64.,1.);
+#endif
 
     obs_properties_add_path(p, "depth_model_path", "Depth Anything V2 ONNX",
                             OBS_PATH_FILE, "ONNX models (*.onnx)", sight_preferences::directory().c_str());
@@ -831,6 +873,12 @@ void render(void *data, gs_effect_t *)
     bool changed=false;
     const gs_color_space spaces[]={GS_CS_SRGB,GS_CS_SRGB_16F,GS_CS_709_EXTENDED};
     auto* parent=obs_filter_get_parent(f->source);
+    if(!sight::interop::matches_source(f->capture_target,target)||
+       !sight::interop::matches_source(f->capture_parent,parent)){
+        f->capture_target=sight::interop::capture_source(target);
+        f->capture_parent=sight::interop::capture_source(parent);
+        ++f->revision_binding;
+    }
     const bool direct=target==parent;
     const bool settled_filter=!direct&&obs_source_get_type(target)==OBS_SOURCE_TYPE_FILTER&&
         obs_filter_get_parent(target)==parent&&obs_source_enabled(target);
@@ -841,7 +889,9 @@ void render(void *data, gs_effect_t *)
     }else{
         f->revision_client.reset();changed=f->certified;
     }
-    if(changed||f->certified!=content.valid())++f->revision_binding;
+    if(changed||f->certified!=content.valid()||
+       (content.valid()&&f->content_generation!=content.generation))++f->revision_binding;
+    f->content_generation=content.generation;
     f->certified=content.valid();
     // A publication sequence is not an exact Renderloom revision. Prefer
     // the certified capture route, and never borrow past an upstream filter.
@@ -855,6 +905,7 @@ void render(void *data, gs_effect_t *)
             gs_texture_get_width(f->output_texture)==w&&gs_texture_get_height(f->output_texture)==h&&
             f->texture_revision.matches(current);
     };
+    const bool temporal_mode=f->temporal_mode.load();
     bool capture_due=false,off=false;
     uint64_t request_generation=0;
     {
@@ -868,7 +919,7 @@ void render(void *data, gs_effect_t *)
                 f->cancelled_capture=0;
             }
             off=f->mode_id=="off";
-            if(!off&&exact_output()){
+            if(!off&&!temporal_mode&&exact_output()){
                 ++f->exact_reuses;
             }else if(!off&&!f->capture_in_flight){
                 bool pending=false;
@@ -930,12 +981,14 @@ void render(void *data, gs_effect_t *)
                     resize_pixels(f,frame,size_t(w)*h*4);
                     for(uint32_t y=0;y<h;++y)
                         std::memcpy(frame.data()+size_t(y)*w*4,mapped+size_t(y)*pitch,w*4);
-                    RevisionTag tag{};
+                    RevisionTag tag{current.binding,{}};
                     if(!borrowed&&content.valid()&&obs_filter_get_target(f->source)==target&&
                         f->revision_client.read_bound(target,w,h)==content)tag=current;
-                    if(!borrowed||(obs_filter_get_target(f->source)==target&&
-                                   obs_filter_get_parent(f->source)==target))
+                    if(obs_filter_get_target(f->source)==target&&obs_filter_get_parent(f->source)==parent&&
+                        (!borrowed||parent==target)){
+                        if(content.valid()&&!tag.content.valid())tag.binding=0;
                         submitted=try_submit(f,request_generation,w,h,tag);
+                    }
                 }
                 gs_stagesurface_unmap(f->stage);
             }
@@ -961,6 +1014,7 @@ void render(void *data, gs_effect_t *)
     const bool output_active=f->output_texture&&f->texture_generation==f->generation&&
         f->texture_when.time_since_epoch().count()!=0&&
         (exact_current||(!content.valid()&&millis_since(f->texture_when)<=kMaxOutputAgeMs))&&
+        (!temporal_mode||(f->texture_revision.binding==current.binding&&millis_since(f->texture_when)<=250))&&
         gs_texture_get_width(f->output_texture)==w&&gs_texture_get_height(f->output_texture)==h;
 
     if (!output_active) {

@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -78,6 +79,16 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
             }
             rgba[i + 3] = 255;
         }
+    const bool temporal=std::getenv("SIGHT_PREPROCESSORS_TEMPORAL")!=nullptr;
+    auto base=[](int x,int y){return int(128+50*std::sin(x*.17)*std::cos(y*.19)+30*std::sin(x*.41+y*.23));};
+    auto temporal_frame=[&](int shift){
+        for(unsigned y=0;y<H;++y)for(unsigned x=0;x<W;++x){
+            const int v=base(int(x)-shift,int(y))+int(((x*13+y*19+shift*7)%17))-8;
+            const auto i=(y*W+x)*4;
+            rgba[i]=uint8_t(std::clamp(v,0,255));rgba[i+1]=uint8_t(std::clamp(v+10,0,255));rgba[i+2]=uint8_t(std::clamp(v-10,0,255));rgba[i+3]=255;
+        }
+    };
+    if(temporal)temporal_frame(0);
     const uint8_t *bytes = rgba.data();
     obs_enter_graphics();
     p->tex = gs_texture_create(W, H, GS_RGBA, 1, &bytes, 0);
@@ -95,6 +106,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
                     std::swap(rgba[(y*W+x)*4+c],rgba[(y*W+W-1-x)*4+c]);
         p->alternate=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);
     }
+    if(temporal){temporal_frame(2);p->alternate=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);}
     obs_leave_graphics();
     if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")||std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
         proc_handler_add(obs_source_get_proc_handler(source),RENDERLOOM_REVISION_DECL_V1,
@@ -326,6 +338,57 @@ int main(int argc, char **argv)
     if (!source || !render(source, baseline)) {
         std::cerr << "FAIL: source baseline readback\n";
         obs_shutdown(); return 1;
+    }
+
+    if(std::getenv("SIGHT_PREPROCESSORS_TEMPORAL")){
+        obs_source_inc_showing(source);obs_set_output_source(0,source);
+        std::vector<uint8_t> alternate;
+        alternate_requested=true;
+        bool switched=false;
+        for(int i=0;i<80;++i){
+            if(render(source,alternate)&&alternate!=baseline){switched=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        alternate_requested=false;
+        bool returned=false;
+        for(int i=0;i<80;++i){
+            if(render(source,output)&&output==baseline){returned=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        auto* cfg=obs_data_create();obs_data_set_string(cfg,"mode_id","temporal_denoise");
+        obs_data_set_double(cfg,"temporal_strength",.85);obs_data_set_double(cfg,"temporal_tolerance",32);
+        auto* filter=obs_source_create_private("lll.sight.preprocessors_filter","Temporal test",cfg);
+        if(!filter)return 1;
+        obs_source_filter_add(source,filter);
+        auto reused=[&](){
+            calldata_t d{};const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_preprocessor_temporal_stats_v1",&d);
+            const auto n=calldata_int(&d,"reused_pixels");calldata_free(&d);return ok?n:0;
+        };
+        bool first=false;
+        for(int i=0;i<100;++i){
+            if(render(source,output)&&stat(filter,"completed")>0&&output==baseline){first=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        alternate_requested=true;
+        bool wet=false;
+        for(int i=0;i<150;++i){
+            if(render(source,output)&&reused()>W*H/10&&changed(output,alternate)>W*H/20&&changed(output,baseline)>W*H/20){wet=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        auto* props=obs_source_properties(filter);
+        bool controls=props&&obs_properties_get(props,"temporal_strength")&&obs_property_visible(obs_properties_get(props,"temporal_strength"))&&obs_properties_get(props,"temporal_tolerance")&&obs_property_visible(obs_properties_get(props,"temporal_tolerance"));
+        if(props)obs_properties_destroy(props);
+        auto count=stat(filter,"completed");
+        obs_data_set_double(cfg,"temporal_strength",0);obs_source_update(filter,cfg);obs_data_release(cfg);
+        bool dry=false;
+        for(int i=0;i<100;++i){
+            if(render(source,output)&&stat(filter,"completed")>count&&output==alternate&&reused()==0){dry=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        std::cout<<"TEMPORAL_OBS switched="<<switched<<" returned="<<returned<<" first="<<first<<" wet="<<wet<<" dry="<<dry<<" controls="<<controls<<std::endl;
+        obs_set_output_source(0,nullptr);obs_source_dec_showing(source);obs_source_filter_remove(source,filter);
+        obs_source_release(filter);obs_source_release(source);drain_ui();obs_shutdown();
+        return switched&&returned&&first&&wet&&dry&&controls?0:1;
     }
 
     if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")){

@@ -33,6 +33,10 @@ const std::vector<ModeSpec> kModes = {
     {"adaptive_binary", "Adaptive Threshold", "Enhancement", Backend::Native},
     {"detail_map", "Gradient Detail Map", "Enhancement", Backend::Native},
 
+#ifdef SIGHT_HAVE_DENSE_FLOW
+    {"temporal_denoise", "Motion-compensated Denoise", "Enhancement", Backend::Temporal},
+#endif
+
     // Exactly one filter type. Neural modes are in the inventory but not
     // advertised as functional without a tested backend and model.
     {"lineart_realistic", "Realistic Lineart (model)", "Lines", Backend::ModelRequired},

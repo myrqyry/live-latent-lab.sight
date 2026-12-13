@@ -192,6 +192,12 @@
       "outputs": [
         "hed_completed"
       ]
+    },
+    "sight_preprocessor_temporal_stats_v1": {
+      "callback": "temporal_stats_proc",
+      "outputs": [
+        "reused_pixels"
+      ]
     }
   }
 }
