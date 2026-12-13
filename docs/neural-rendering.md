@@ -168,7 +168,9 @@ HUD strokes, tones, texture/radius, flat-area correction limits,
 ellipse/inverse/feather and missing matte. Separate native Small31 CUDA
 tests verify live control changes and HUD preservation without a worker
 restart; actual U²-NetP CPU inference and the existing GPU matte lease
-verify both selection directions, disabling the producer and recovery.
+verify both selection directions, disabling the producer and recovery. Switching to frame-locked synchronization
+produced an unchanged original and returning to live mode restored
+the selected enhancement.
 On the portrait fixture the mean absolute RGB changes in sampled subject
 and background interiors were 8.06 and 7.72; subject selection reduced
 background change to zero, and background selection reduced subject

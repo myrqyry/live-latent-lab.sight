@@ -497,10 +497,21 @@ int main(int argc,char **argv)
         bool missing=surround&&pump(5,[&]{return out==baseline;});
         obs_source_set_enabled(matte_producer,true);
         bool recovered=missing&&pump(15,[&]{return error(background)>bg*.45&&error(foreground)<fg*.12;});
-        bool ok=recovered&&starts()==1;
+        const auto live_starts=starts();
+        auto submitted_mode=[&](){calldata_t d{};
+            const bool called=proc_handler_call(obs_source_get_proc_handler(filter),"sight_neural_rendering_sync_stats_v1",&d);
+            const auto value=called?calldata_int(&d,"submitted_mode"):-1;calldata_free(&d);return value;};
+        obs_data_set_int(settings,"sync_mode",2);obs_source_update(filter,settings);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        bool locked_dry=recovered&&pump(25,[&]{return submitted_mode()==2&&out==baseline;});
+        obs_data_set_int(settings,"sync_mode",0);obs_source_update(filter,settings);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        bool live_again=locked_dry&&pump(25,[&]{return submitted_mode()==0&&error(background)>bg*.45&&error(foreground)<fg*.12;});
+        bool ok=live_again&&live_starts==1;
         std::cout<<"NR_MATTE ready="<<ready<<" fg="<<fg<<" bg="<<bg<<" subject="<<subject<<" values="<<sfg<<","<<sbg
             <<" background="<<surround<<" values="<<bfg<<","<<bbg<<" absent="<<missing<<" recovered="<<recovered
-            <<" worker_starts="<<starts()<<" pass="<<ok<<"\n";
+            <<" locked_dry="<<locked_dry<<" live_again="<<live_again
+            <<" live_worker_starts="<<live_starts<<" pass="<<ok<<"\n";
         obs_set_output_source(0,nullptr);obs_source_dec_showing(source);
         obs_source_filter_remove(source,filter);obs_source_release(filter);
         obs_source_filter_remove(source,matte_producer);obs_source_release(matte_producer);
