@@ -126,6 +126,63 @@ one request. Missing/invalid local configuration and expired corrections
 pass through rather than synthesizing a result. The filter is experimental;
 1080p/4K sustained performance and arbitrary webcam quality are not proven.
 
+### Neural finishing and preservation
+
+All finishing controls operate on the signed neural residual, after inference.
+They leave source geometry unchanged and do not restart the worker.
+
+| Control | Effect |
+| --- | --- |
+| HUD / fine text protection | Attenuate correction on narrow high-contrast strokes at source resolution; not OCR or semantic text recognition. |
+| Preserve bright / dark areas | Independently preserve source luminance ranges. |
+| Artifact guard | Limit excessive changes in locally flat regions. |
+| Preserve original texture | Reduce high-frequency luminance corrections while retaining broad relighting. |
+| Relighting separation radius | Adjust sparse edge-aware separation from 0.5–32 correction pixels (default 4). |
+| Enhance region | Whole image, feathered ellipse, inverse ellipse, subject or background. |
+
+Color, relighting and surface-detail gains already allow independent
+control of chroma, low-frequency and fine luminance changes. Zero
+preservation, whole image and the default radius retain existing behavior.
+These are spatial heuristics, not guaranteed artifact detection or an
+HDR pipeline.
+
+For subject/background, put **Subject Cutout** immediately upstream, use
+its **Analysis only** diagnostic view and a compatible stateless model
+such as U²-NetP. The filter borrows the existing immutable GPU matte,
+requiring compatible source dimensions and capture age at most 250 ms.
+No second segmentation model or consumer matte upload is introduced.
+If the map is missing, disabled, expired or incompatible, enhancement
+is suppressed rather than applied globally. Frame-locked mode also
+suppresses matte-dependent enhancement because the live matte cannot
+certify alignment to a locked frame. Live/motion-compensated masks can
+lag fast movement.
+
+Inspired by the finishing controls of
+[4x4-Tools-DLSS-5](https://github.com/Insider4444/4x4-Tools-DLSS-5),
+implemented independently on Sight's existing residual compositor.
+This port contains only project source and tests, not third-party
+runtime files, weights, private configuration or proprietary binaries.
+
+Linux qualification: actual libobs OpenGL residual tests cover
+HUD strokes, tones, texture/radius, flat-area correction limits,
+ellipse/inverse/feather and missing matte. Separate native Small31 CUDA
+tests verify live control changes and HUD preservation without a worker
+restart; actual U²-NetP CPU inference and the existing GPU matte lease
+verify both selection directions, disabling the producer and recovery.
+On the portrait fixture the mean absolute RGB changes in sampled subject
+and background interiors were 8.06 and 7.72; subject selection reduced
+background change to zero, and background selection reduced subject
+change to zero. A spatial HUD fixture reduced total stroke error from
+3178 to zero while preserving the sampled scene error of 3214.
+These measurements concern selected fixtures, not arbitrary footage.
+
+With the optional trusted local `SIGHT_NR_TEST_CONFIG`, run:
+
+    ctest --test-dir build-public -R 'sight_neural_(upsample_gpu|rendering_(registration|finishing_obs|hud_obs|matte_obs))$' --output-on-failure
+
+The matte test additionally requires local `SIGHT_U2NETP_MODEL` and
+`SIGHT_CUTOUT_PORTRAIT` fixtures. These are not included in the repository.
+
 ### Render-budget protection
 
 The optional manual maximum inference cadence is unrestricted by default

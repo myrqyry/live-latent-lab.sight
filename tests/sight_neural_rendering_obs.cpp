@@ -2,6 +2,7 @@
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <callback/proc.h>
+#include "../src/core/sight_matte_v1.h"
 
 #include <algorithm>
 #include <atomic>
@@ -75,9 +76,23 @@ void *pattern_create(obs_data_t *, obs_source_t *)
             rgba[i + 2] = block ? 60 : static_cast<uint8_t>(30 + y / 7);
             rgba[i + 3] = 255;
         }
+    if(std::getenv("SIGHT_NR_HUD_ONLY")){
+        for(unsigned y=0;y<H;++y)for(unsigned x=0;x<W;++x){
+            auto i=(y*W+x)*4;
+            const int value=(y>=30&&y<100&&x==100)?220:
+                (y>=30&&y<100&&x>=400&&x<=402)?30:(x<W/2?100:160);
+            rgba[i]=rgba[i+1]=rgba[i+2]=uint8_t(value);rgba[i+3]=255;
+        }
+    }
     const uint8_t *bytes = rgba.data();
     obs_enter_graphics();
     p->tex = gs_texture_create(W, H, GS_RGBA, 1, &bytes, 0);
+    if(const char*path=std::getenv("SIGHT_NR_MATTE_IMAGE")){
+        auto*photo=gs_texture_create_from_file(path);
+        if(!photo){gs_texture_destroy(p->tex);p->tex=nullptr;}
+        else{gs_texture_destroy(p->tex);p->tex=photo;}
+    }
+
     for(size_t i=0;i<rgba.size();i+=4){
         rgba[i]=uint8_t(255-rgba[i]);
         rgba[i+1]=uint8_t(255-rgba[i+1]);
@@ -240,6 +255,13 @@ int main(int argc,char **argv)
         controls=controls&&slider&&obs_property_float_max(slider)>=5.;
     }
     controls=controls&&props&&obs_properties_get(props,"highlight_protection");
+    auto*hud_prop=props?obs_properties_get(props,"hud_protection"):nullptr;
+    controls=controls&&hud_prop&&obs_property_float_max(hud_prop)==1.;
+    auto*finish_group=props?obs_properties_get(props,"grading_finish"):nullptr;
+    auto*finish_props=finish_group?obs_property_group_content(finish_group):nullptr;
+    for(const char*key:{"preserve_highlights","preserve_shadows","artifact_guard","texture_hold","grading_radius",
+                        "grading_region","region_x","region_y","region_width","region_height","region_feather"})
+        controls=controls&&finish_props&&obs_properties_get(finish_props,key);
     auto *input_group=props?obs_properties_get(props,"neural_input"):nullptr;
     auto *input_props=input_group?obs_property_group_content(input_group):nullptr;
     bool conditioning=input_props!=nullptr;
@@ -298,6 +320,17 @@ int main(int argc,char **argv)
         obs_data_release(depth_settings);
         if(!depth_producer){obs_source_release(source);obs_shutdown();return 1;}
         obs_source_filter_add(source,depth_producer);
+    }
+    obs_source_t*matte_producer=nullptr;
+    if(const char*model=std::getenv("SIGHT_NR_MATTE_MODEL")){
+        auto*opts=obs_data_create();
+        obs_data_set_string(opts,"model_path",model);
+        obs_data_set_int(opts,"matte_view",4);
+        obs_data_set_int(opts,"cutout_device",1);
+        matte_producer=obs_source_create("lll.sight.u2net_filter","Matte upstream",opts,nullptr);
+        obs_data_release(opts);
+        if(!matte_producer){obs_source_release(source);obs_shutdown();return 1;}
+        obs_source_filter_add(source,matte_producer);
     }
     auto *settings=obs_data_create();
     if(depth_producer)obs_data_set_double(settings,"depth_guidance",1.);
@@ -414,6 +447,126 @@ int main(int argc,char **argv)
     }
 #endif
 
+    if(std::getenv("SIGHT_NR_MATTE_ONLY")){
+        using Clock=std::chrono::steady_clock;
+        if(!matte_producer)return 2;
+        obs_source_inc_showing(source);obs_set_output_source(0,source);
+        sight_matte_v1 matte{};matte.abi_version=SIGHT_MATTE_ABI_V1;matte.struct_size=sizeof(matte);
+        auto read_matte=[&](){
+            calldata_t d{};calldata_set_int(&d,"max_age_ms",250);calldata_set_int(&d,"known_sequence",0);
+            calldata_set_ptr(&d,"snapshot",&matte);
+            const bool available=proc_handler_call(obs_source_get_proc_handler(matte_producer),"sight_matte_read_v1",&d)&&calldata_bool(&d,"available");
+            calldata_free(&d);
+            return available&&matte.source_width==W&&matte.source_height==H&&matte.width&&matte.height&&
+                matte.width<=320&&matte.height<=320;
+        };
+        auto starts=[&](){calldata_t d{};const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),
+            "sight_neural_rendering_worker_v1",&d);auto n=ok?calldata_int(&d,"starts"):-1;calldata_free(&d);return n;};
+        auto pump=[&](int seconds,auto done){const auto end=Clock::now()+std::chrono::seconds(seconds);while(Clock::now()<end){
+            if(!render(source,out))return false;
+            if(drawn_at(filter,320,180)&&done())return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));}return false;};
+        std::vector<uint32_t> foreground,background;
+        auto classify=[&](){
+            if(!read_matte())return false;
+            foreground.clear();background.clear();
+            for(unsigned y=8;y<H-8;y+=2)for(unsigned x=8;x<W-8;x+=2){
+                const int mx=int(uint64_t(x)*matte.width/W),my=int(uint64_t(y)*matte.height/H);
+                if(mx<2||my<2||mx+2>=int(matte.width)||my+2>=int(matte.height))continue;
+                int lo=255,hi=0;
+                for(int dy=-2;dy<=2;++dy)for(int dx=-2;dx<=2;++dx){
+                    int v=matte.pixels[(my+dy)*matte.width+mx+dx];lo=std::min(lo,v);hi=std::max(hi,v);
+                }
+                if(lo>=250)foreground.push_back((y*W+x)*4);
+                if(hi<=5)background.push_back((y*W+x)*4);
+            }
+            return foreground.size()>100&&background.size()>100;
+        };
+        auto error=[&](const auto& positions){double sum=0;for(auto i:positions)for(unsigned c=0;c<3;++c)
+            sum+=std::abs(int(out[i+c])-int(baseline[i+c]));return positions.empty()?0.:sum/(positions.size()*3);};
+        auto region=[&](int mode){obs_data_set_int(settings,"grading_region",mode);obs_source_update(filter,settings);};
+        bool ready=pump(25,[&]{return classify()&&error(foreground)>.1&&error(background)>.1;});
+        const auto fg=error(foreground),bg=error(background);
+        region(3);
+        bool subject=ready&&pump(15,[&]{return error(foreground)>fg*.45&&error(background)<bg*.12;});
+        const auto sfg=error(foreground),sbg=error(background);
+        region(4);
+        bool surround=subject&&pump(10,[&]{return error(foreground)<fg*.12&&error(background)>bg*.45;});
+        const auto bfg=error(foreground),bbg=error(background);
+        obs_source_set_enabled(matte_producer,false);
+        bool missing=surround&&pump(5,[&]{return out==baseline;});
+        obs_source_set_enabled(matte_producer,true);
+        bool recovered=missing&&pump(15,[&]{return error(background)>bg*.45&&error(foreground)<fg*.12;});
+        bool ok=recovered&&starts()==1;
+        std::cout<<"NR_MATTE ready="<<ready<<" fg="<<fg<<" bg="<<bg<<" subject="<<subject<<" values="<<sfg<<","<<sbg
+            <<" background="<<surround<<" values="<<bfg<<","<<bbg<<" absent="<<missing<<" recovered="<<recovered
+            <<" worker_starts="<<starts()<<" pass="<<ok<<"\n";
+        obs_set_output_source(0,nullptr);obs_source_dec_showing(source);
+        obs_source_filter_remove(source,filter);obs_source_release(filter);
+        obs_source_filter_remove(source,matte_producer);obs_source_release(matte_producer);
+        obs_data_release(settings);obs_source_release(source);drain_ui();obs_shutdown();return ok?0:1;
+    }
+    if(std::getenv("SIGHT_NR_FINISH_ONLY")){
+        using Clock=std::chrono::steady_clock;
+        auto starts=[&](){calldata_t d{};const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),
+            "sight_neural_rendering_worker_v1",&d);auto n=ok?calldata_int(&d,"starts"):-1;calldata_free(&d);return n;};
+        auto pump=[&](int seconds,auto done){const auto end=Clock::now()+std::chrono::seconds(seconds);while(Clock::now()<end){
+            if(!render(source,out))return false;
+            if(drawn_at(filter,320,180)&&done())return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));}return false;};
+        auto error=[&](bool center){uint64_t sum=0;for(unsigned y=0;y<H;++y)for(unsigned x=0;x<W;++x){
+            const bool in=x>=W*3/8&&x<W*5/8&&y>=H*3/8&&y<H*5/8;
+            const bool corner=(x<W/8||x>=W*7/8)&&(y<H/8||y>=H*7/8);
+            if(center?!in:!corner)continue;
+            for(unsigned c=0;c<3;++c){auto i=(y*W+x)*4+c;sum+=std::abs(int(out[i])-int(baseline[i]));}
+        }return sum;};
+        bool ready=pump(25,[&]{return error(true)>100&&error(false)>100;});
+        const auto center=ready?error(true):0,corner=ready?error(false):0;
+        auto region=[&](int mode){obs_data_set_int(settings,"grading_region",mode);
+            obs_source_update(filter,settings);};
+        region(1);
+        bool inside=ready&&pump(5,[&]{return error(true)>center/2&&error(false)==0;});
+        region(2);
+        bool outside=inside&&pump(5,[&]{return error(true)==0&&error(false)>corner/2;});
+        region(0);
+        bool restored=outside&&pump(5,[&]{return error(true)>center/2&&error(false)>corner/2;});
+        obs_data_set_double(settings,"strength",5.);
+        obs_source_update(filter,settings);
+        bool strong=restored&&pump(5,[&]{return error(true)>center*2;});
+        const auto strong_error=strong?error(true):0;
+        obs_data_set_double(settings,"artifact_guard",1.);
+        obs_source_update(filter,settings);
+        bool guard=strong&&pump(5,[&]{return error(true)>0&&error(true)<strong_error;});
+        bool ok=guard&&starts()==1;
+        std::cout<<"NR_FINISH ready="<<ready<<" inside="<<inside<<" outside="<<outside
+            <<" restored="<<restored<<" strong="<<strong<<" guard="<<guard
+            <<" worker_starts="<<starts()<<" pass="<<ok<<"\n";
+        obs_source_filter_remove(source,filter);obs_source_release(filter);
+        obs_data_release(settings);obs_source_release(source);drain_ui();obs_shutdown();return ok?0:1;
+    }
+    if(std::getenv("SIGHT_NR_HUD_ONLY")){
+        using Clock=std::chrono::steady_clock;
+        auto starts=[&](){calldata_t d{};const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),
+            "sight_neural_rendering_worker_v1",&d);auto n=ok?calldata_int(&d,"starts"):-1;calldata_free(&d);return n;};
+        auto pump=[&](int seconds,auto done){const auto end=Clock::now()+std::chrono::seconds(seconds);while(Clock::now()<end){
+            if(!render(source,out))return false;
+            if(drawn_at(filter,320,180)&&done())return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));}return false;};
+        auto stroke_error=[&](const auto& pixels){uint64_t sum=0;for(unsigned y=36;y<94;++y)for(unsigned x:{100u,400u,401u,402u})
+            for(unsigned c=0;c<3;++c){auto i=(y*W+x)*4+c;sum+=std::abs(int(pixels[i])-int(baseline[i]));}return sum;};
+        auto scene_error=[&](const auto& pixels){uint64_t sum=0;for(unsigned y=36;y<94;++y)for(unsigned x:{160u,250u,500u,550u})
+            for(unsigned c=0;c<3;++c){auto i=(y*W+x)*4+c;sum+=std::abs(int(pixels[i])-int(baseline[i]));}return sum;};
+        bool ok=pump(20,[&]{return stroke_error(out)>100&&scene_error(out)>100;});
+        auto before=ok?stroke_error(out):0,scene_before=ok?scene_error(out):0;
+        obs_data_set_double(settings,"hud_protection",1.);obs_source_update(filter,settings);
+        ok=ok&&pump(5,[&]{return stroke_error(out)<before/10&&scene_error(out)>scene_before/2;})&&starts()==1;
+        auto after=ok?stroke_error(out):0,scene_after=ok?scene_error(out):0;
+        obs_data_set_double(settings,"hud_protection",0.);obs_source_update(filter,settings);
+        ok=ok&&pump(5,[&]{return stroke_error(out)>before/2;})&&starts()==1;
+        std::cout<<"NR_HUD stroke_before="<<before<<" stroke_after="<<after<<" scene_before="<<scene_before<<" scene_after="<<scene_after<<" worker_starts="<<starts()<<" pass="<<ok<<"\n";
+        obs_source_filter_remove(source,filter);obs_source_release(filter);
+        obs_data_release(settings);obs_source_release(source);drain_ui();obs_shutdown();return ok?0:1;
+    }
     if(std::getenv("SIGHT_NR_ADAPTIVE_RESOLUTION_ONLY")){
         using Clock=std::chrono::steady_clock;
         auto set_ns=reinterpret_cast<void(*)(uint64_t)>(dlsym(RTLD_DEFAULT,"sight_fixture_set_render_ns"));

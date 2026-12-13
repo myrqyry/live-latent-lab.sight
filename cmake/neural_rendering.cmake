@@ -148,6 +148,30 @@ if(SIGHT_ENABLE_NEURAL_RENDERING)
                 "$<TARGET_FILE:sight_neural_rendering_obs_test>"
                 "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
             set_tests_properties(sight_neural_rendering_obs PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+            foreach(mode IN ITEMS finishing hud)
+                if(mode STREQUAL "finishing")
+                    set(finish_mode "FINISH")
+                else()
+                    set(finish_mode "HUD")
+                endif()
+                add_test(NAME sight_neural_rendering_${mode}_obs
+                    COMMAND "${CMAKE_COMMAND}" -E env "SIGHT_NR_CONFIG=${SIGHT_NR_TEST_CONFIG}"
+                    "SIGHT_NR_${finish_mode}_ONLY=1"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                    "$<TARGET_FILE:sight_neural_rendering_obs_test>"
+                    "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                set_tests_properties(sight_neural_rendering_${mode}_obs PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+            endforeach()
+            if(EXISTS "${SIGHT_U2NETP_MODEL}" AND EXISTS "${SIGHT_CUTOUT_PORTRAIT}")
+                add_test(NAME sight_neural_rendering_matte_obs
+                    COMMAND "${CMAKE_COMMAND}" -E env "SIGHT_NR_CONFIG=${SIGHT_NR_TEST_CONFIG}"
+                    "SIGHT_NR_MATTE_ONLY=1" "SIGHT_NR_MATTE_MODEL=${SIGHT_U2NETP_MODEL}"
+                    "SIGHT_NR_MATTE_IMAGE=${SIGHT_CUTOUT_PORTRAIT}" "SIGHT_ONNX_DEVICE=cpu"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                    "$<TARGET_FILE:sight_neural_rendering_obs_test>"
+                    "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                set_tests_properties(sight_neural_rendering_matte_obs PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+            endif()
             add_test(NAME sight_neural_rendering_custom_draw_obs
                 COMMAND "${CMAKE_COMMAND}" -E env "SIGHT_NR_CONFIG=${SIGHT_NR_TEST_CONFIG}"
                 "SIGHT_NR_CUSTOM_DRAW=1"

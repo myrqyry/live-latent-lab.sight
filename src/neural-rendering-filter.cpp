@@ -8,6 +8,7 @@
 #include "core/render-pressure-cadence.hpp"
 #include "core/neural_render_residual.hpp"
 #include "core/neural_render_depth.hpp"
+#include "core/sight_matte_gpu_v1.h"
 #include "core/native_sd_temporal.hpp"
 #include "core/analysis_capture.hpp"
 #include "core/neural_render_motion.hpp"
@@ -95,8 +96,12 @@ struct Filter {
     std::atomic<float> drawn_history_weight{0.f};
     std::atomic<uint64_t> drawn_size{0};
     std::atomic<uint64_t> submitted_sequence{0};
+    std::atomic<int64_t> worker_starts{0};
     std::atomic<int> submitted_mode{-1};
-    std::atomic<float> strength{1.f},relighting{1.f},surface_detail{1.f},color_strength{1.f},highlight_protection{0.f},edge_aware{0.f},depth_guidance{0.f};
+    std::atomic<float> strength{1.f},relighting{1.f},surface_detail{1.f},color_strength{1.f},highlight_protection{0.f},hud_protection{0.f},edge_aware{0.f},depth_guidance{0.f};
+    std::atomic<float> preserve_highlights{0.f},preserve_shadows{0.f},artifact_guard{0.f},texture_hold{0.f},grading_radius{4.f};
+    std::atomic<int> grading_region{0};
+    std::atomic<float> region_x{.5f},region_y{.5f},region_width{.5f},region_height{.5f},region_feather{.1f};
     std::mutex input_mutex,output_mutex;
     std::condition_variable wake;
     bool queued=false;
@@ -267,7 +272,7 @@ void worker(Filter*f){
                 blog(LOG_WARNING,"[Sight/NR] local worker setup failed: %s",e.what());
                 failed=r;failed.rgb.clear();failed.alpha.clear();f->busy=false;continue;
             }
-            active=r;active.rgb.clear();active.alpha.clear();first=true;
+            active=r;active.rgb.clear();active.alpha.clear();first=true;++f->worker_starts;
         }
         std::vector<uint8_t> rendered;
         const size_t response_size=r.residual?4+size_t(r.w)*r.h*12:0;
@@ -338,6 +343,7 @@ void defaults(obs_data_t*s){
     obs_data_set_default_double(s,"surface_detail",1.);
     obs_data_set_default_double(s,"color_strength",1.);
     obs_data_set_default_double(s,"highlight_protection",0.);
+    obs_data_set_default_double(s,"hud_protection",0.);
     obs_data_set_default_int(s,"sync_mode",1);
     obs_data_set_default_double(s,"structure_preservation",1.);
     obs_data_set_default_double(s,"input_clarity",0.);
@@ -346,6 +352,17 @@ void defaults(obs_data_t*s){
     obs_data_set_default_double(s,"temporal_stability",0.);
     obs_data_set_default_double(s,"edge_aware",0.);
     obs_data_set_default_double(s,"depth_guidance",0.);
+    obs_data_set_default_int(s,"grading_region",0);
+    obs_data_set_default_double(s,"preserve_highlights",0.0);
+    obs_data_set_default_double(s,"preserve_shadows",0.0);
+    obs_data_set_default_double(s,"artifact_guard",0.0);
+    obs_data_set_default_double(s,"texture_hold",0.0);
+    obs_data_set_default_double(s,"grading_radius",4.0);
+    obs_data_set_default_double(s,"region_x",0.5);
+    obs_data_set_default_double(s,"region_y",0.5);
+    obs_data_set_default_double(s,"region_width",0.5);
+    obs_data_set_default_double(s,"region_height",0.5);
+    obs_data_set_default_double(s,"region_feather",0.1);
 }
 void update(void*data,obs_data_t*s){
     auto*f=static_cast<Filter*>(data);
@@ -384,8 +401,20 @@ void update(void*data,obs_data_t*s){
         f->surface_detail=slider("surface_detail",5.,1.);
         f->color_strength=slider("color_strength",5.,1.);
         f->highlight_protection=slider("highlight_protection",1.,0.);
+        f->hud_protection=slider("hud_protection",1.,0.);
         f->edge_aware=slider("edge_aware",1.,0.);
         f->depth_guidance=slider("depth_guidance",1.,0.);
+        f->grading_region=int(std::clamp<int64_t>(obs_data_get_int(s,"grading_region"),0,4));
+        f->preserve_highlights=slider("preserve_highlights",1.0,0.0);
+        f->preserve_shadows=slider("preserve_shadows",1.0,0.0);
+        f->artifact_guard=slider("artifact_guard",1.0,0.0);
+        f->texture_hold=slider("texture_hold",1.0,0.0);
+        f->grading_radius=slider("grading_radius",32.0,4.0);
+        f->region_x=slider("region_x",1.0,0.5);
+        f->region_y=slider("region_y",1.0,0.5);
+        f->region_width=slider("region_width",1.0,0.5);
+        f->region_height=slider("region_height",1.0,0.5);
+        f->region_feather=slider("region_feather",1.0,0.1);
     }
 }
 void render_stats(void *data,calldata_t *args){
@@ -443,6 +472,9 @@ void* create(obs_data_t*s,obs_source_t*source){
         "void sight_neural_rendering_temporal_stats_v1(out float history_weight)",temporal_stats,f);
     proc_handler_add(obs_source_get_proc_handler(source),
         "void sight_neural_rendering_depth_stats_v1(out bool active)",depth_stats,f);
+    proc_handler_add(obs_source_get_proc_handler(source),
+        "void sight_neural_rendering_worker_v1(out int starts)",
+        [](void*data,calldata_t*d){calldata_set_int(d,"starts",static_cast<Filter*>(data)->worker_starts.load());},f);
     if(const char *env=std::getenv("SIGHT_NR_CONFIG"))f->config=env;
     else if(char *path=obs_module_config_path("neural-rendering.json")){
         f->config=path;bfree(path);
@@ -795,8 +827,33 @@ obs_properties_t*properties(void*data){
     obs_property_set_long_description(edge_aware,"Guide the low-resolution neural correction with full-resolution source color and alpha. Reduces correction bleed at visible boundaries. Zero uses ordinary interpolation; native inference is unchanged. No model restart.");
     auto*depth=obs_properties_add_float_slider(p,"depth_guidance","Depth guidance",0.,1.,.05);
     obs_property_set_long_description(depth,"Reuse a Depth Camera filter immediately upstream in Original source mode. Fresh relative depth guides correction interpolation and relighting separation. Live/motion-compensated only; falls back to RGB guidance if unavailable. No additional model.");
+    auto*hud=obs_properties_add_float_slider(p,"hud_protection","HUD / fine text protection",0.,1.,.05);
+    obs_property_set_long_description(hud,"Suppresses neural corrections on narrow high-contrast light or dark strokes at source resolution. A spatial heuristic, not text recognition; fine scene detail can also be protected. Zero disables it; no worker restart.");
     auto *protect=obs_properties_add_float_slider(p,"highlight_protection","Highlight / shadow protection",0.,1.,.01);
     obs_property_set_long_description(protect,"Softly compresses amplified corrections near RGB limits to reduce clipping without changing their color direction.");
+    auto*finish=obs_properties_create();
+    auto finish_slider=[&](const char*key,const char*label,const char*help,double max=1.,double min=0.,double step=.05){
+        auto*prop=obs_properties_add_float_slider(finish,key,label,min,max,step);
+        obs_property_set_long_description(prop,help);
+    };
+    finish_slider("preserve_highlights","Preserve bright areas","Suppress neural changes in bright source areas, independently of clipping protection.");
+    finish_slider("preserve_shadows","Preserve dark areas","Suppress neural changes in dark source areas, independently of inference shadow recovery.");
+    finish_slider("artifact_guard","Artifact guard","Limit strong neural corrections in locally flat source regions. Spatial heuristic, not semantic recognition.");
+    finish_slider("texture_hold","Preserve original texture","Attenuate high-frequency luminance corrections while retaining broad relighting. Does not sharpen the source.");
+    finish_slider("grading_radius","Relighting separation radius","Sampling radius in correction pixels for broad versus fine luminance changes. Only used when their gains differ.",32.,.5,.5);
+    auto*region=obs_properties_add_list(finish,"grading_region","Enhance region",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(region,"Whole image",0);
+    obs_property_list_add_int(region,"Inside ellipse",1);
+    obs_property_list_add_int(region,"Outside ellipse",2);
+    obs_property_list_add_int(region,"Subject (upstream matte)",3);
+    obs_property_list_add_int(region,"Background (upstream matte)",4);
+    obs_property_set_long_description(region,"Subject/background requires a fresh analysis-only Subject Cutout immediately upstream. Live/motion modes only; missing or incompatible matte leaves the source unenhanced.");
+    finish_slider("region_x","Center X","Normalized horizontal center.",1.,0.,.01);
+    finish_slider("region_y","Center Y","Normalized vertical center.",1.,0.,.01);
+    finish_slider("region_width","Width","Fraction of source width.",1.,.01,.01);
+    finish_slider("region_height","Height","Fraction of source height.",1.,.01,.01);
+    finish_slider("region_feather","Feather","Fraction of ellipse radius used for the soft boundary.");
+    obs_properties_add_group(p,"grading_finish","Neural finishing and preservation",OBS_GROUP_NORMAL,finish);
     auto*t=obs_properties_add_text(p,"local_backend","Experimental: local Small31 CUDA worker. Supply a compatible local checkpoint in neural-rendering.json; packaged runtimes need no Python or graph path. Missing backend passes through.",OBS_TEXT_INFO);
     obs_property_text_set_info_type(t,OBS_TEXT_INFO_NORMAL);
     return p;
@@ -910,6 +967,39 @@ bool update_depth(Filter*f,obs_source_t*target,const Request&key){
     }
     return true;
 }
+// Borrow the existing immutable GPU map only for this render and its
+// optional comparison passes. Never retain or destroy producer textures.
+struct GradingMatteLease {
+    obs_source_t* owner=nullptr;
+    sight_matte_gpu_provider_v1 provider{};
+    sight_matte_gpu_view_v1 view{};
+    bool acquired=false;
+    GradingMatteLease()=default;
+    GradingMatteLease(const GradingMatteLease&)=delete;
+    GradingMatteLease&operator=(const GradingMatteLease&)=delete;
+    ~GradingMatteLease(){
+        if(acquired)provider.release(provider.context);
+        if(owner)obs_source_release(owner);
+    }
+    gs_texture_t* acquire(obs_source_t*target,uint32_t w,uint32_t h,int sync,int region){
+        if(region<3||sync==2||!target||
+            std::strcmp(obs_source_get_unversioned_id(target),"lll.sight.u2net_filter")!=0||
+            !obs_source_enabled(target))return nullptr;
+        owner=obs_source_get_ref(target);
+        if(!owner)return nullptr;
+        provider.abi_version=SIGHT_MATTE_GPU_ABI_V1;provider.struct_size=sizeof(provider);
+        calldata_t args{};calldata_set_ptr(&args,"provider",&provider);
+        const bool called=proc_handler_call(obs_source_get_proc_handler(owner),SIGHT_MATTE_GPU_PROC_V1,&args);
+        calldata_free(&args);
+        if(!called||provider.abi_version!=SIGHT_MATTE_GPU_ABI_V1||provider.struct_size!=sizeof(provider)||
+           !provider.context||!provider.acquire||!provider.release)return nullptr;
+        view.abi_version=SIGHT_MATTE_GPU_ABI_V1;view.struct_size=sizeof(view);
+        acquired=provider.acquire(provider.context,250,&view)!=0;
+        if(!acquired||!view.texture||!view.sequence||view.source_width!=w||view.source_height!=h||
+           !view.width||!view.height||view.width>320||view.height>320)return nullptr;
+        return static_cast<gs_texture_t*>(view.texture);
+    }
+};
 void render(void*data,gs_effect_t*){
     auto*f=static_cast<Filter*>(data);
     auto*target=obs_filter_get_target(f->source);
@@ -1040,7 +1130,8 @@ void render(void*data,gs_effect_t*){
     auto*correction=gs_effect_get_param_by_name(f->effect,"correction");
     auto*strength=gs_effect_get_param_by_name(f->effect,"strength");
     if(!correction||!strength){passthrough();return;}
-    vec2 correction_size{},proxy_size{};
+    vec2 correction_size{},source_size{},proxy_size{};
+    vec2_set(&source_size,float(w),float(h));
     vec2_set(&correction_size,float(key.w),float(key.h));
     vec2_set(&proxy_size,float(key.w),float(key.h));
     auto*reference=f->texture;auto*flow=f->texture;
@@ -1057,19 +1148,47 @@ void render(void*data,gs_effect_t*){
     }
     const bool depth_ready=update_depth(f,target,key);
     const float relighting=f->relighting.load(),detail=f->surface_detail.load(),color=f->color_strength.load(),
-        highlight=f->highlight_protection.load(),
+        highlight=f->highlight_protection.load(),hud=f->hud_protection.load(),
         edge=(key.w<w||key.h<h)?f->edge_aware.load():0.f,depth=depth_ready?f->depth_guidance.load():0.f,
         live_strength=f->strength.load();
+    const int grading_region=f->grading_region.load();
+    GradingMatteLease matte_lease;
+    auto*grading_matte=matte_lease.acquire(target,w,h,key.sync,grading_region);
+    const float preserve_highlights=f->preserve_highlights.load();
+    const float preserve_shadows=f->preserve_shadows.load();
+    const float artifact_guard=f->artifact_guard.load();
+    const float texture_hold=f->texture_hold.load();
+    const float grading_radius=f->grading_radius.load();
+    const float region_x=f->region_x.load();
+    const float region_y=f->region_y.load();
+    const float region_width=f->region_width.load();
+    const float region_height=f->region_height.load();
+    const float region_feather=f->region_feather.load();
     // OBS clears effect parameter values at technique end. Bind the same
     // captured controls and textures for program and each preview pass.
     auto bind=[&](float amount){
         auto param=[&](const char*name){return gs_effect_get_param_by_name(f->effect,name);};
         gs_effect_set_vec2(param("correction_size"),&correction_size);
+        gs_effect_set_vec2(param("source_size"),&source_size);
         gs_effect_set_vec2(param("proxy_size"),&proxy_size);
         gs_effect_set_float(param("relighting"),relighting);
         gs_effect_set_float(param("surface_detail"),detail);
         gs_effect_set_float(param("color_strength"),color);
         gs_effect_set_float(param("highlight_protection"),highlight);
+        gs_effect_set_float(param("hud_protection"),hud);
+        gs_effect_set_int(param("grading_region"),grading_region);
+        gs_effect_set_texture(param("grading_matte"),grading_matte?grading_matte:f->texture);
+        gs_effect_set_float(param("matte_available"),grading_matte?1.f:0.f);
+        gs_effect_set_float(param("preserve_highlights"),preserve_highlights);
+        gs_effect_set_float(param("preserve_shadows"),preserve_shadows);
+        gs_effect_set_float(param("artifact_guard"),artifact_guard);
+        gs_effect_set_float(param("texture_hold"),texture_hold);
+        gs_effect_set_float(param("grading_radius"),grading_radius);
+        gs_effect_set_float(param("region_x"),region_x);
+        gs_effect_set_float(param("region_y"),region_y);
+        gs_effect_set_float(param("region_width"),region_width);
+        gs_effect_set_float(param("region_height"),region_height);
+        gs_effect_set_float(param("region_feather"),region_feather);
         gs_effect_set_int(param("sync_mode"),key.sync);
         gs_effect_set_float(param("edge_aware"),edge);
         gs_effect_set_float(param("flow_enabled"),flow_enabled);

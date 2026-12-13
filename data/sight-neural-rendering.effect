@@ -13,10 +13,25 @@ uniform float relighting;
 uniform float surface_detail;
 uniform float color_strength;
 uniform float highlight_protection;
+uniform float hud_protection;
+uniform float2 source_size;
 uniform float2 correction_size;
 uniform float edge_aware;
 uniform texture2d depth_image;
 uniform float depth_guidance;
+uniform float preserve_highlights;
+uniform float preserve_shadows;
+uniform float artifact_guard;
+uniform float texture_hold;
+uniform float grading_radius;
+uniform int grading_region;
+uniform float region_x;
+uniform float region_y;
+uniform float region_width;
+uniform float region_height;
+uniform float region_feather;
+uniform texture2d grading_matte;
+uniform float matte_available;
 sampler_state linear_sample {Filter=Linear;AddressU=Clamp;AddressV=Clamp;};
 sampler_state depth_sample {Filter=Point;AddressU=Clamp;AddressV=Clamp;};
 struct VSInput {float4 pos:POSITION;float2 uv:TEXCOORD0;};
@@ -62,6 +77,21 @@ float3 guided_correction(float2 uv,float2 source_uv,float4 guide) {
     sum+=guided_tap(origin+step,uv,source_uv,guide,part.x*part.y);
     return sum.rgb/max(sum.a,0.000001);
 }
+// Opposing contrast identifies narrow strokes, not ordinary one-sided
+// scene edges. This is a spatial heuristic, not semantic text detection.
+float stroke_axis(float center,float a,float b) {
+    float d0=center-a,d1=center-b;
+    return smoothstep(0.16,0.32,max(min(d0,d1),min(-d0,-d1)));
+}
+float hud_mask(float2 uv,float3 original) {
+    float2 step=3.0/max(source_size,1.0);
+    float center=luma(original);
+    float h=stroke_axis(center,luma(image.Sample(linear_sample,uv-float2(step.x,0.0)).rgb),
+        luma(image.Sample(linear_sample,uv+float2(step.x,0.0)).rgb));
+    float v=stroke_axis(center,luma(image.Sample(linear_sample,uv-float2(0.0,step.y)).rgb),
+        luma(image.Sample(linear_sample,uv+float2(0.0,step.y)).rgb));
+    return max(h,v);
+}
 float4 PSMain(VSOutput v_in):TARGET {
     float4 original=image.Sample(linear_sample,v_in.uv);
     float2 uv=v_in.uv;
@@ -95,11 +125,12 @@ float4 PSMain(VSOutput v_in):TARGET {
         delta=lerp(delta,guided_correction(uv,v_in.uv,original),max(edge_aware,depth_guidance));
     // Neutral settings preserve the old shader exactly. Spatial separation
     // is evaluated only if the two luminance gains differ.
-    if(relighting!=1.0||surface_detail!=1.0||color_strength!=1.0) {
+    float detail_gain=surface_detail*(1.0-texture_hold);
+    if(relighting!=1.0||detail_gain!=1.0||color_strength!=1.0) {
         float y=luma(delta);
         float low=y;
-        if(relighting!=surface_detail) {
-            float2 step=4.0/correction_size;
+        if(relighting!=detail_gain) {
+            float2 step=max(grading_radius,0.5)/correction_size;
             float2 sum=float2(2.0*y,2.0);
             sum+=residual_tap(uv,v_in.uv,float2(step.x,0.0),original.rgb);
             sum+=residual_tap(uv,v_in.uv,float2(-step.x,0.0),original.rgb);
@@ -111,7 +142,7 @@ float4 PSMain(VSOutput v_in):TARGET {
             sum+=residual_tap(uv,v_in.uv,float2(-step.x,step.y),original.rgb);
             low=sum.x/sum.y;
         }
-        float adjusted_y=relighting*low+surface_detail*(y-low);
+        float adjusted_y=relighting*low+detail_gain*(y-low);
         delta=color_strength*(delta-float3(y,y,y))+float3(adjusted_y,adjusted_y,adjusted_y);
     }
     float3 boost=strength*confidence*original.a*delta;
@@ -123,6 +154,40 @@ float4 PSMain(VSOutput v_in):TARGET {
         float peak=max(ratio.r,max(ratio.g,ratio.b));
         float scale=1.0/(1.0+max(0.0,peak-0.75));
         boost*=lerp(1.0,scale,highlight_protection);
+    }
+    if(hud_protection>0.0)boost*=1.0-hud_protection*hud_mask(v_in.uv,original.rgb);
+    // Source-domain protection. Only the signed neural correction changes;
+    // no source coordinate displacement or separate processing pass.
+    if(preserve_highlights>0.0||preserve_shadows>0.0||artifact_guard>0.0) {
+        float y=luma(original.rgb)/max(original.a,0.00001);
+        boost*=1.0-preserve_highlights*smoothstep(0.70,0.95,y);
+        boost*=1.0-preserve_shadows*(1.0-smoothstep(0.05,0.20,y));
+        if(artifact_guard>0.0) {
+            float2 px=1.0/max(source_size,1.0);
+            float contrast=0.0;
+            float4 n=image.Sample(linear_sample,v_in.uv+float2(px.x,0.0));
+            contrast=max(contrast,abs(y-luma(n.rgb)/max(n.a,0.00001)));
+            n=image.Sample(linear_sample,v_in.uv-float2(px.x,0.0));
+            contrast=max(contrast,abs(y-luma(n.rgb)/max(n.a,0.00001)));
+            n=image.Sample(linear_sample,v_in.uv+float2(0.0,px.y));
+            contrast=max(contrast,abs(y-luma(n.rgb)/max(n.a,0.00001)));
+            n=image.Sample(linear_sample,v_in.uv-float2(0.0,px.y));
+            contrast=max(contrast,abs(y-luma(n.rgb)/max(n.a,0.00001)));
+            float3 magnitude=abs(boost);
+            float peak=max(magnitude.r,max(magnitude.g,magnitude.b));
+            float limit=original.a*(0.025+2.5*contrast);
+            boost*=lerp(1.0,min(1.0,limit/max(peak,0.000001)),artifact_guard);
+        }
+    }
+    if(grading_region==1||grading_region==2) {
+        float2 extent=max(float2(region_width,region_height)*0.5,0.005);
+        float r=length((v_in.uv-float2(region_x,region_y))/extent);
+        float inside=1.0-smoothstep(1.0-max(region_feather,0.001),1.0,r);
+        boost*=grading_region==1?inside:1.0-inside;
+    }
+    if(grading_region>=3) {
+        float mask=matte_available>0.5?saturate(grading_matte.Sample(linear_sample,v_in.uv).r):0.0;
+        boost*=matte_available>0.5?(grading_region==3?mask:1.0-mask):0.0;
     }
     return float4(saturate(original.rgb+boost),original.a);
 }
