@@ -177,6 +177,23 @@ background change to zero, and background selection reduced subject
 change to zero. A spatial HUD fixture reduced total stroke error from
 3178 to zero while preserving the sampled scene error of 3214.
 These measurements concern selected fixtures, not arbitrary footage.
+Subsequent qualification passed all three render-pressure and adaptive
+resolution tests, the 59-test unit/safety selection (one initially
+unbuilt test executable was built and passed separately), and the
+existing isolated install-contents rehearsal with the optional managed
+neural runtime. That staging check reported 20,895 files and
+6,805,113,963 bytes, verified MediaPipe and native SD CUDA packs,
+and no included checkpoint. This does not grant redistribution rights
+or constitute a full repository test run.
+
+As of 2026-12-12, NVIDIA's
+[developer forum SDK access response](https://forums.developer.nvidia.com/t/official-dlss-5-neural-rendering-plugin-access-for-unreal-engine-5-8-2/382731)
+states that the official DLSS 5 SDK is restricted to developer partners.
+A [December 10 developer report](https://forums.developer.nvidia.com/t/rotviz-render-dlss-5-3d-guided-neural-rendering-sdk-access-rtx-dynamic-vibrance-production-authorization-and-a-streamline-application-id/391728)
+also identifies missing public Streamline integration components.
+Retain the existing local worker and independent finishing path until a
+documented, authorized runtime and supported host integration can be
+qualified; no modified DLL is required or included by this port.
 
 With the optional trusted local `SIGHT_NR_TEST_CONFIG`, run:
 
