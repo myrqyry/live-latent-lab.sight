@@ -570,6 +570,16 @@ void update(void *data, obs_data_t *settings)
         std::swap(opts.low_threshold, opts.high_threshold);
     opts.sigma = std::clamp(obs_data_get_double(settings, "sigma"), 0.25, 15.0);
     opts.invert = obs_data_get_bool(settings, "invert");
+    auto finite_setting=[&](const char* key,double fallback,double lo,double hi){
+        double value=obs_data_get_double(settings,key);
+        return std::isfinite(value)?std::clamp(value,lo,hi):fallback;
+    };
+    opts.strength=finite_setting("enhance_strength",1.,0.,1.);
+    opts.radius=int(std::clamp<int64_t>(obs_data_get_int(settings,"enhance_radius"),1,5));
+    opts.range_sigma=finite_setting("enhance_range",30.,1.,100.);
+    opts.contrast_limit=finite_setting("enhance_contrast",3.,1.,8.);
+    opts.threshold_offset=finite_setting("enhance_offset",5.,-30.,30.);
+
     opts.palette_size = std::clamp(static_cast<int>(
         obs_data_get_int(settings, "palette_size")), 4, 128);
     {
@@ -651,6 +661,12 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_double(settings, "sigma", 2.0);
     obs_data_set_default_bool(settings, "invert", false);
     obs_data_set_default_int(settings, "palette_size", 32);
+    obs_data_set_default_double(settings,"enhance_strength",1.);
+    obs_data_set_default_int(settings,"enhance_radius",3);
+    obs_data_set_default_double(settings,"enhance_range",30.);
+    obs_data_set_default_double(settings,"enhance_contrast",3.);
+    obs_data_set_default_double(settings,"enhance_offset",5.);
+
     obs_data_set_default_string(settings, "depth_model_path", "");
     obs_data_set_default_string(settings, "teed_model_path", "");
     obs_data_set_default_int(settings, "teed_resolution", 256);
@@ -672,6 +688,13 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
                       mode == "scribble_canny" || mode == "scribble_xdog" ||
                       mode == "binary" || mode == "standard_lineart";
     const bool blur = mode == "standard_lineart" || mode == "scribble_xdog";
+    const bool enhancement=preprocessors::is_enhancement(mode);
+    auto visible=[&](const char* key,bool show){if(auto*p=obs_properties_get(properties,key))obs_property_set_visible(p,show);};
+    visible("enhance_strength",enhancement);
+    visible("enhance_radius",enhancement&&mode!="local_contrast");
+    visible("enhance_range",mode=="edge_denoise");
+    visible("enhance_contrast",mode=="local_contrast");
+    visible("enhance_offset",mode=="adaptive_binary");
     if (auto *p = obs_properties_get(properties, "low"))
         obs_property_set_visible(p, edge);
     if (auto *p = obs_properties_get(properties, "high"))
@@ -680,7 +703,7 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
     if (auto *p = obs_properties_get(properties, "sigma"))
         obs_property_set_visible(p, blur);
     if (auto *p = obs_properties_get(properties, "invert"))
-        obs_property_set_visible(p, edge);
+        obs_property_set_visible(p, edge||mode=="adaptive_binary"||mode=="detail_map");
     if (auto *p = obs_properties_get(properties, "palette_size"))
         obs_property_set_visible(p, mode == "color_palette");
     if (auto *p = obs_properties_get(properties, "depth_model_path"))
@@ -742,6 +765,12 @@ obs_properties_t *properties(void *data)
     obs_properties_add_float_slider(p, "sigma", "Line softness", 0.25, 15.0, 0.25);
     obs_properties_add_bool(p, "invert", "Invert black/white");
     obs_properties_add_int_slider(p, "palette_size", "Palette grid", 4, 128, 1);
+    obs_properties_add_float_slider(p,"enhance_strength","Strength",0.,1.,.01);
+    obs_properties_add_int_slider(p,"enhance_radius","Radius",1,5,1);
+    obs_properties_add_float_slider(p,"enhance_range","Color tolerance",1.,100.,1.);
+    obs_properties_add_float_slider(p,"enhance_contrast","Contrast limit",1.,8.,.1);
+    obs_properties_add_float_slider(p,"enhance_offset","Threshold offset",-30.,30.,1.);
+
     obs_properties_add_path(p, "depth_model_path", "Depth Anything V2 ONNX",
                             OBS_PATH_FILE, "ONNX models (*.onnx)", sight_preferences::directory().c_str());
     obs_properties_add_path(p, "teed_model_path", "TEED ONNX model",

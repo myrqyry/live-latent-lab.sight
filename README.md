@@ -115,7 +115,8 @@ it is not a guarantee of anonymity or complete redaction.
 
 On Linux, with OpenCV available, add **lll.sight Preprocessors**. The
 single filter includes native Canny, binary, lineart, PyraCanny, scribble,
-luminance, intensity, palette and tile shuffle modes, plus local Depth
+luminance, intensity, palette and tile shuffle modes, plus five adjustable
+[OpenCV enhancement modes](docs/opencv-enhancements.md) and local Depth
 Anything V2, TEED, PiDiNet and HED ONNX inference. Model-backed modes
 require compatible local ONNX files; unavailable modes do not fabricate
 outputs. No ComfyUI or Python service is required at runtime.

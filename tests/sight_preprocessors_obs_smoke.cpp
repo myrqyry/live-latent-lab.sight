@@ -1268,6 +1268,38 @@ int main(int argc, char **argv)
         previous = output;
     }
 
+    if(std::getenv("SIGHT_PREPROCESSORS_ENHANCEMENT")){
+        for(const char* mode:{"local_contrast","edge_denoise","detail_sharpen","adaptive_binary","detail_map"}){
+            auto* cfg=obs_data_create();obs_data_set_string(cfg,"mode_id",mode);
+            obs_data_set_double(cfg,"enhance_strength",1.);
+            obs_source_update(filter,cfg);
+            auto initial=stat(filter,"completed");
+            bool wet=false;
+            for(int attempt=0;attempt<150;++attempt){
+                if(!render(source,output))break;
+                if(stat(filter,"completed")>initial&&changed(output,baseline)>W*H/200){wet=true;break;}
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            auto props=obs_source_properties(filter);
+            auto* strength=props?obs_properties_get(props,"enhance_strength"):nullptr;
+            bool controls=strength&&obs_property_visible(strength);
+            if(props)obs_properties_destroy(props);
+            obs_data_set_double(cfg,"enhance_strength",0.);
+            obs_source_update(filter,cfg);obs_data_release(cfg);
+            initial=stat(filter,"completed");
+            bool dry=false;
+            for(int attempt=0;attempt<150;++attempt){
+                if(!render(source,output))break;
+                if(stat(filter,"completed")>initial&&output==baseline){dry=true;break;}
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            std::cout<<"ENHANCEMENT_OBS mode="<<mode<<" wet="<<wet<<" dry="<<dry<<" controls="<<controls<<std::endl;
+            if(!(wet&&dry&&controls)){
+                obs_source_filter_remove(source,filter);obs_source_release(filter);obs_source_release(source);drain_ui();obs_shutdown();return 1;
+            }
+        }
+    }
+
     if (const char *model = std::getenv("SIGHT_PREPROCESSORS_DEPTH_MODEL")) {
         auto *depth_settings = obs_data_create();
         obs_data_set_string(depth_settings, "mode_id", "depth_anything_v2");

@@ -76,6 +76,57 @@ int main()
     assert(luma != intensity);
     assert(luma[0] == luma[1] && luma[1] == luma[2]);
 
+    // New enhancement modes preserve alpha, accept padded rows, and
+    // give exact dry pixels at strength zero. The noisy gradient exercises
+    // denoising and local contrast rather than a perfectly flat test pattern.
+    constexpr int pitch=w*4+16;
+    std::vector<uint8_t> noisy(pitch*h,0xFA),tight(w*h*4);
+    for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+        const int v=60+x/2+(x*13+y*19)%17-8;
+        auto* px=&noisy[y*pitch+x*4];px[0]=v;px[1]=v+10;px[2]=v-10;px[3]=(x+y)%256;
+        std::copy_n(px,4,&tight[(y*w+x)*4]);
+    }
+    for(auto mode:{"local_contrast","edge_denoise","detail_sharpen","adaptive_binary","detail_map"}){
+        assert(is_native(mode));
+        Settings opts;opts.strength=1;
+        std::vector<uint8_t> wet,dry,weak;
+        assert(process_rgba(noisy.data(),w,h,pitch,mode,opts,wet)&&wet.size()==tight.size());
+        assert(wet!=tight);
+        for(size_t i=3;i<wet.size();i+=4)assert(wet[i]==tight[i]);
+        opts.strength=0;assert(process_rgba(noisy.data(),w,h,pitch,mode,opts,dry)&&dry==tight);
+        opts.strength=.5;assert(process_rgba(noisy.data(),w,h,pitch,mode,opts,weak)&&weak!=wet&&weak!=dry);
+    }
+    auto differs=[&](const char* mode,const Settings& a,const Settings& b){
+        std::vector<uint8_t> x,y;
+        return process_rgba(noisy.data(),w,h,pitch,mode,a,x)&&
+            process_rgba(noisy.data(),w,h,pitch,mode,b,y)&&x!=y;
+    };
+    Settings a,b;
+    a.radius=1;b.radius=5;
+    for(auto mode:{"edge_denoise","detail_sharpen","adaptive_binary","detail_map"})
+        assert(differs(mode,a,b));
+    a=Settings{};b=a;a.range_sigma=1;b.range_sigma=100;
+    assert(differs("edge_denoise",a,b));
+    a=Settings{};b=a;a.contrast_limit=1;b.contrast_limit=8;
+    assert(differs("local_contrast",a,b));
+    a=Settings{};b=a;a.threshold_offset=-30;b.threshold_offset=30;
+    assert(differs("adaptive_binary",a,b));
+    a=Settings{};b=a;b.invert=true;
+    assert(differs("adaptive_binary",a,b)&&differs("detail_map",a,b));
+    Settings denoise;denoise.strength=1;denoise.radius=3;denoise.range_sigma=30;
+    std::vector<uint8_t> cleaned;
+    assert(process_rgba(noisy.data(),w,h,pitch,"edge_denoise",denoise,cleaned));
+    double before=0,after=0;
+    for(int y=4;y<h-4;++y)for(int x=4;x<w-4;++x){
+        auto i=(y*w+x)*4;int expected=60+x/2;
+        before+=std::pow(int(tight[i])-expected,2);after+=std::pow(int(cleaned[i])-expected,2);
+    }
+    assert(after<before*.65 && "edge-preserving denoise reduces synthetic noise");
+    Settings invalid;invalid.strength=std::nan("");
+    std::vector<uint8_t> rejected{1,2,3};
+    assert(!process_rgba(noisy.data(),w,h,pitch,"local_contrast",invalid,rejected));
+    assert(rejected==std::vector<uint8_t>({1,2,3}));
+
     // A missing neural model is never simulated with an unrelated edge map.
     const std::vector<uint8_t> sentinel{5, 4, 3};
     auto output = sentinel;

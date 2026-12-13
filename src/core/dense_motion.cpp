@@ -8,19 +8,25 @@ bool DenseMotion::estimate(const cv::Mat& previous,const cv::Mat& current,sight_
        previous.type()!=CV_8UC1||current.type()!=CV_8UC1||
        current.cols<32||current.rows<32||current.cols>640||current.rows>640)return false;
     try {
-        if(!engine_)engine_=cv::DISOpticalFlow::create(cv::DISOpticalFlow::PRESET_MEDIUM);
+        // Equal pixel content proves zero displacement wherever the local
+        // texture is informative. Do not run two expensive DIS passes.
+        // norm respects row strides; pointer identity alone is insufficient.
+        const bool exact=cv::norm(previous,current,cv::NORM_INF)==0.;
         cv::Mat backward,forward;
-        engine_->calc(current,previous,backward);
-        engine_->calc(previous,current,forward);
+        if(!exact){
+            if(!engine_)engine_=cv::DISOpticalFlow::create(cv::DISOpticalFlow::PRESET_MEDIUM);
+            engine_->calc(current,previous,backward);
+            engine_->calc(previous,current,forward);
+        }
         const int w=current.cols,h=current.rows;
         unsigned accepted=0;
         for(unsigned y=0;y<SIGHT_FLOW_HEIGHT;++y)for(unsigned x=0;x<SIGHT_FLOW_WIDTH;++x) {
             const int cx=int((x+.5)*w/SIGHT_FLOW_WIDTH),cy=int((y+.5)*h/SIGHT_FLOW_HEIGHT);
-            const auto v=backward.at<cv::Vec2f>(cy,cx);
+            const auto v=exact?cv::Vec2f(0.f,0.f):backward.at<cv::Vec2f>(cy,cx);
             if(!std::isfinite(v[0])||!std::isfinite(v[1])||std::abs(v[0])>w/4.f||std::abs(v[1])>h/4.f)continue;
             const int px=int(std::lround(cx+v[0])),py=int(std::lround(cy+v[1]));
             if(px<3||py<3||px>=w-3||py>=h-3||cx<3||cy<3||cx>=w-3||cy>=h-3)continue;
-            const auto f=forward.at<cv::Vec2f>(py,px);
+            const auto f=exact?cv::Vec2f(0.f,0.f):forward.at<cv::Vec2f>(py,px);
             const float consistency=std::hypot(v[0]+f[0],v[1]+f[1]);
             if(!std::isfinite(consistency)||consistency>1.5f)continue;
             int lo=255,hi=0,residual=0;

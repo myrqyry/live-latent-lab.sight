@@ -27,6 +27,12 @@ const std::vector<ModeSpec> kModes = {
     {"tile_shuffle", "Tile Shuffle", "Color", Backend::Native},
     {"tile", "Tile (original pixels)", "Color", Backend::Native},
 
+    {"local_contrast", "Local Contrast (CLAHE)", "Enhancement", Backend::Native},
+    {"edge_denoise", "Edge-preserving Denoise", "Enhancement", Backend::Native},
+    {"detail_sharpen", "Detail Sharpen", "Enhancement", Backend::Native},
+    {"adaptive_binary", "Adaptive Threshold", "Enhancement", Backend::Native},
+    {"detail_map", "Gradient Detail Map", "Enhancement", Backend::Native},
+
     // Exactly one filter type. Neural modes are in the inventory but not
     // advertised as functional without a tested backend and model.
     {"lineart_realistic", "Realistic Lineart (model)", "Lines", Backend::ModelRequired},
@@ -211,6 +217,46 @@ cv::Mat shuffle_tiles(const cv::Mat &rgba)
     return result;
 }
 
+// All transforms retain the original pixel geometry. Work on color or
+// luminance only; final alpha restoration is shared with existing modes.
+cv::Mat enhance(const cv::Mat& rgba,std::string_view mode,const Settings& s)
+{
+    cv::Mat bgr,processed;
+    cv::cvtColor(rgba,bgr,cv::COLOR_RGBA2BGR);
+    const int radius=std::clamp(s.radius,1,5);
+    const int diameter=2*radius+1;
+    if(mode=="local_contrast"){
+        cv::Mat lab;cv::cvtColor(bgr,lab,cv::COLOR_BGR2Lab);
+        std::vector<cv::Mat> channels;cv::split(lab,channels);
+        auto clahe=cv::createCLAHE(std::clamp(s.contrast_limit,1.,8.),cv::Size(8,8));
+        clahe->apply(channels[0],channels[0]);cv::merge(channels,lab);
+        cv::cvtColor(lab,processed,cv::COLOR_Lab2BGR);
+    }else if(mode=="edge_denoise"){
+        cv::bilateralFilter(bgr,processed,diameter,std::clamp(s.range_sigma,1.,100.),radius);
+    }else if(mode=="detail_sharpen"){
+        cv::Mat blur;cv::GaussianBlur(bgr,blur,{diameter,diameter},std::max(.5,radius/2.));
+        cv::addWeighted(bgr,2.,blur,-1.,0.,processed);
+    }else{
+        cv::Mat gray=gray_from_rgba(rgba),map;
+        if(mode=="adaptive_binary"){
+            const int block=2*radius*3+1;
+            cv::adaptiveThreshold(gray,map,255,cv::ADAPTIVE_THRESH_GAUSSIAN_C,
+                s.invert?cv::THRESH_BINARY_INV:cv::THRESH_BINARY,block,std::clamp(s.threshold_offset,-30.,30.));
+        }else{
+            cv::Mat x,y,magnitude;
+            cv::GaussianBlur(gray,gray,{diameter,diameter},std::max(.5,radius/2.));
+            cv::Sobel(gray,x,CV_32F,1,0,3);cv::Sobel(gray,y,CV_32F,0,1,3);
+            cv::magnitude(x,y,magnitude);
+            magnitude.convertTo(map,CV_8U,2.0);
+            invert_if(map,s.invert);
+        }
+        cv::cvtColor(map,processed,cv::COLOR_GRAY2BGR);
+    }
+    cv::addWeighted(bgr,1.-std::clamp(s.strength,0.,1.),processed,
+                    std::clamp(s.strength,0.,1.),0.,processed);
+    return processed;
+}
+
 } // namespace
 
 const std::vector<ModeSpec> &catalog() { return kModes; }
@@ -228,6 +274,12 @@ bool is_native(std::string_view id)
     return mode && mode->backend == Backend::Native;
 }
 
+bool is_enhancement(std::string_view id)
+{
+    return id=="local_contrast"||id=="edge_denoise"||id=="detail_sharpen"||
+        id=="adaptive_binary"||id=="detail_map";
+}
+
 bool process_rgba(const uint8_t *input, int width, int height, int stride,
                   std::string_view mode_id, const Settings &s,
                   std::vector<uint8_t> &result)
@@ -239,7 +291,11 @@ bool process_rgba(const uint8_t *input, int width, int height, int stride,
         cv::Mat rgba(height, width, CV_8UC4, const_cast<uint8_t *>(input), stride);
         cv::Mat processed;
         const std::string mode(mode_id);
-        if (mode == "off" || mode == "tile") {
+        if(is_enhancement(mode)){
+            if(!std::isfinite(s.strength)||!std::isfinite(s.range_sigma)||
+                !std::isfinite(s.contrast_limit)||!std::isfinite(s.threshold_offset))return false;
+            processed=s.strength<=0?rgba.clone():enhance(rgba,mode,s);
+        } else if (mode == "off" || mode == "tile") {
             processed = rgba.clone();
         } else if (mode == "canny" || mode == "scribble_canny") {
             cv::Canny(gray_from_rgba(rgba), processed, s.low_threshold, s.high_threshold);

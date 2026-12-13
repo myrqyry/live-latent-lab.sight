@@ -20,12 +20,19 @@ struct Settings {
     double sigma = 2.0;
     bool invert = false;
     int palette_size = 32;
+    double strength = 1.0;
+    int radius = 3;
+    double range_sigma = 30.0;
+    double contrast_limit = 3.0;
+    double threshold_offset = 5.0;
+
 };
 
 // Stable IDs: mode choice is saved by ID, not by display name or list index.
 const std::vector<ModeSpec> &catalog();
 const ModeSpec *find_mode(std::string_view id);
 bool is_native(std::string_view id);
+bool is_enhancement(std::string_view id);
 
 // Returns false and leaves result untouched on invalid input/unsupported
 // models. This is not a silent neural or approximate substitute.
