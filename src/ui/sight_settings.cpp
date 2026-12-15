@@ -1,5 +1,6 @@
 #include "plugin-settings-page.hpp"
 #include "../common/preferences.hpp"
+#include "../common/model-diagnostics.hpp"
 #include <obs-module.h>
 #include <util/bmem.h>
 #include <QSettings>
@@ -53,6 +54,26 @@ QWidget* makePage(QWidget*parent){
         QObject::connect(edit,&QLineEdit::textChanged,page,[page]{if(section)section->markDirty(page);});
     };
     picker("models","Model library");picker("runtimes","Runtime library");
+    auto* runtimeRow=new QWidget(body);auto* runtimeLayout=new QHBoxLayout(runtimeRow);
+    runtimeLayout->setContentsMargins(0,0,0,0);
+    auto* sharedRuntime=new QLineEdit(pref("RuntimeOverrides/mediapipe"),runtimeRow);
+    sharedRuntime->setObjectName("shared-mediapipe-runtime");
+    sharedRuntime->setPlaceholderText("Automatic / existing source settings");
+    auto* runtimeBrowse=new QPushButton("Browse…",runtimeRow);
+    auto* runtimeReset=new QPushButton("Reset",runtimeRow);
+    runtimeReset->setObjectName("reset-shared-mediapipe-runtime");
+    runtimeLayout->addWidget(sharedRuntime,1);runtimeLayout->addWidget(runtimeBrowse);runtimeLayout->addWidget(runtimeReset);
+    form->addRow("MediaPipe 1.2.3 runtime (all trackers)",runtimeRow);
+    auto* runtimeHint=new QLabel("One compatible runtime for every Tracking filter. Changes take effect when filters next update or are recreated. Reset restores automatic discovery and existing per-source selections.",body);
+    runtimeHint->setWordWrap(true);layout->addWidget(runtimeHint);
+    QObject::connect(sharedRuntime,&QLineEdit::textChanged,page,[page]{if(section)section->markDirty(page);});
+    QObject::connect(runtimeReset,&QPushButton::clicked,sharedRuntime,&QLineEdit::clear);
+    QObject::connect(runtimeBrowse,&QPushButton::clicked,page,[page,sharedRuntime]{
+        auto start=sharedRuntime->text();if(start.isEmpty())start=QString::fromStdString(sight_preferences::directory(true));
+        auto path=QFileDialog::getOpenFileName(page,"Choose MediaPipe 1.2.3 runtime",start,"Shared library (*.so)");
+        if(!path.isEmpty())sharedRuntime->setText(path);
+    });
+
     auto*note=new QLabel("Changes apply to newly opened file pickers. Use OBS Apply or OK to save.",body);note->setWordWrap(true);note->setObjectName("sight-preferences-status");layout->addWidget(note);
     link(layout,body,"Model compatibility and licensing guide",docs+"model-downloads.md");
     link(layout,body,"Portrait Sketch · AnimeGANv3 ONNX (usage restrictions apply)","https://huggingface.co/vumichien/AnimeGANv3_PortraitSketch");
@@ -88,7 +109,17 @@ QWidget* makePage(QWidget*parent){
 }
 bool savePage(QWidget*page){
     auto path=configPath();if(path.isEmpty())return false;
+    auto runtime=page->findChild<QLineEdit*>("shared-mediapipe-runtime")->text();
+    if(!runtime.isEmpty()){
+        auto check=sight_diagnostics::check(runtime.toUtf8().toStdString(),sight_diagnostics::Format::MediaPipe123);
+        if(!QDir::isAbsolutePath(runtime)||check.type!=OBS_TEXT_INFO_NORMAL){
+            page->findChild<QLabel*>("sight-preferences-status")->setText(
+                !QDir::isAbsolutePath(runtime)?"Choose an absolute runtime path.":QString::fromStdString(check.text));
+            return false;
+        }
+    }
     QSettings settings(path,QSettings::IniFormat);
+    settings.setValue("RuntimeOverrides/mediapipe",runtime);
     for(auto key:{"models","runtimes"})settings.setValue(key,page->findChild<QLineEdit*>(key)->text());
     settings.sync();
     bool ok=settings.status()==QSettings::NoError;
@@ -97,6 +128,10 @@ bool savePage(QWidget*page){
 }
 }
 namespace sight_preferences {
+std::string managed_mediapipe_runtime(){
+    auto value=pref("RuntimeOverrides/mediapipe");
+    return QDir::isAbsolutePath(value)?value.toUtf8().toStdString():std::string{};
+}
 std::string configured_directory(bool runtime){
     auto dir=pref(runtime?"runtimes":"models");
     return QFileInfo(dir).isDir()&&!dir.isEmpty()?QDir::cleanPath(dir).toUtf8().toStdString():std::string{};

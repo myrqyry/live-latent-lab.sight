@@ -78,8 +78,11 @@ SIGHT_MODNET_MODEL, SIGHT_LONGPIPE_MODEL and SIGHT_CUTOUT_PORTRAIT
 
 The candidate build's **lll.sight Tracking → Holistic**
 OBS filter uses the [official Holistic float16 bundle](https://storage.googleapis.com/mediapipe-models/holistic_landmarker/holistic_landmarker/float16/latest/holistic_landmarker.task).
-Download it manually and select it in the model picker. Also select
-the verified native MediaPipe 1.2.3 runtime in its separate picker.
+Download it manually and select it in the model picker. In a Settings-enabled
+build, choose the verified native MediaPipe 1.2.3 runtime once in
+**OBS Settings → lll.sight → MediaPipe 1.2.3 runtime (all trackers)**.
+When no shared path is configured, the legacy per-filter runtime picker
+and automatic discovery remain available.
 One graph emits face, pose and both hands but **no classified gestures**.
 See the [SHA-256 and test results](mediapipe-1.2.3.md). No models bundled.
 

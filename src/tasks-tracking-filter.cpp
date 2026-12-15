@@ -1394,10 +1394,12 @@ void mode_defaults(obs_data_t* d,Mode mode){
 }
 void unified_defaults(obs_data_t* d){
     obs_data_set_default_string(d,"tracking_mode","face");
+    const auto managed=sight_preferences::tracking_runtime_override();
     for(auto mode:sight::tracking_modes){
         auto* tmp=obs_data_create();mode_defaults(tmp,mode);
         for(auto k:string_keys)if(obs_data_has_default_value(tmp,k))
-            obs_data_set_default_string(d,sight::tracking_mode_key(mode,k).c_str(),obs_data_get_string(tmp,k));
+            obs_data_set_default_string(d,sight::tracking_mode_key(mode,k).c_str(),
+                std::strcmp(k,RUNTIME_PATH)==0&&!managed.empty()?managed.c_str():obs_data_get_string(tmp,k));
         for(auto k:int_keys)if(obs_data_has_default_value(tmp,k))
             obs_data_set_default_int(d,sight::tracking_mode_key(mode,k).c_str(),obs_data_get_int(tmp,k));
         for(auto k:bool_keys)if(obs_data_has_default_value(tmp,k))
@@ -1410,6 +1412,8 @@ obs_data_t* unified_selection(obs_data_t* d,Mode mode){
     if(mode==Mode::None)return tmp;
     for(auto k:string_keys)
         obs_data_set_string(tmp,k,obs_data_get_string(d,sight::tracking_mode_key(mode,k).c_str()));
+    const auto managed=sight_preferences::tracking_runtime_override();
+    if(!managed.empty())obs_data_set_string(tmp,RUNTIME_PATH,managed.c_str());
     for(auto k:int_keys)
         obs_data_set_int(tmp,k,obs_data_get_int(d,sight::tracking_mode_key(mode,k).c_str()));
     for(auto k:bool_keys)
@@ -1427,11 +1431,15 @@ void update_unified(void* data,obs_data_t* d){
     auto* tmp=unified_selection(d,mode);update_mode(static_cast<TrackingFilter*>(data),tmp,mode);obs_data_release(tmp);
 }
 void unified_visibility(obs_properties_t* p,Mode selected){
+    const bool managed=!sight_preferences::tracking_runtime_override().empty();
     for(auto mode:sight::tracking_modes){
         const auto prefix=std::string(sight::tracking_mode_id(mode))+"_";
         for(auto* field=obs_properties_first(p);field;obs_property_next(&field)){
             const std::string key=obs_property_name(field);
-            if(key.rfind(prefix,0)==0)obs_property_set_visible(field,mode==selected);
+            if(key.rfind(prefix,0)==0){
+                const bool runtimeField=key==prefix+RUNTIME_PATH||key==prefix+RUNTIME_PATH+"_diagnostic";
+                obs_property_set_visible(field,mode==selected&&!(managed&&runtimeField));
+            }
         }
     }
 }
@@ -1470,6 +1478,8 @@ obs_properties_t* unified_properties(void* data){
     obs_property_set_modified_callback(selector,unified_changed);
     unified_visibility(p,selected);
     sight_backend::add(p,static_cast<TrackingFilter*>(data));
+    if(!sight_preferences::tracking_runtime_override().empty())
+        obs_properties_add_text(p,"shared_runtime_note","MediaPipe runtime is managed in OBS Settings → lll.sight.",OBS_TEXT_INFO);
     obs_properties_add_text(p,"unified_note","One model pipeline at a time. Switching releases the previous model and its channels. Add another Tracking filter to run trackers simultaneously.",OBS_TEXT_INFO);
     return p;
 }

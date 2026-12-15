@@ -17,10 +17,19 @@ inline std::string default_directory(bool runtime=false){
 }
 #ifdef SIGHT_WITH_SETTINGS_PAGE
 std::string configured_directory(bool runtime=false);
+// One optional, installation-wide MediaPipe 1.2.3 path.
+std::string managed_mediapipe_runtime();
 inline std::string directory(bool runtime=false){auto configured=configured_directory(runtime);return configured.empty()?default_directory(runtime):configured;}
 #else
 inline std::string directory(bool runtime=false){return default_directory(runtime);}
 #endif
+inline std::string tracking_runtime_override(){
+#ifdef SIGHT_WITH_SETTINGS_PAGE
+    return managed_mediapipe_runtime();
+#else
+    return {};
+#endif
+}
 inline std::string browse(std::string fallback={},bool runtime=false){
  #ifdef SIGHT_WITH_SETTINGS_PAGE
     auto configured=configured_directory(runtime);

@@ -189,8 +189,14 @@ With Qt6 Widgets available, open **Settings → Plugins → lll.sight**
 to choose model and runtime browsing folders and access model download,
 setup and licensing resources. Sound and Sight share one Plugins category
 when both are installed, but maintain independent preferences. Apply or OK
-saves; Cancel discards unapplied edits. Existing selected models and
-automatic tracking discovery are unchanged. Build with
+saves; Cancel discards unapplied edits. Choose one MediaPipe 1.2.3
+runtime for all Tracking filters in this tab. The duplicated runtime
+pickers and diagnostics are hidden while the shared path is configured;
+each filter resolves it when created or next updated. Reset restores
+automatic discovery and existing per-source runtime selections. Selected
+models, tracker modes, thresholds and signal channels remain independent.
+The runtime selection checks the supported host, ELF header and exact
+ABI-family size; actual runtime loading still determines compatibility. Build with
 `-DSIGHT_SETTINGS_PAGE=OFF` to omit this optional Qt integration.
 The OBS 32.2 dialog integration uses a private widget layout and is not an
 official frontend API; other versions are unqualified.
