@@ -4,11 +4,11 @@
 need from their publishers and select the local files in the matching OBS
 filter. Sight does not automatically download, mirror, or upload model files.
 
-Suggested location on Linux:
+Default model browser location on Linux (created on first use):
 
     ~/.config/obs-studio/plugin_config/live-latent-lab-sight/models/
 
-You can use any stable local folder. The OBS file picker does not require a
+The model picker opens this writable plugin-owned directory when no custom library is configured. You can use any stable local folder. The OBS file picker does not require a
 specific model filename, but the correct model **architecture and format** are
 important.
 

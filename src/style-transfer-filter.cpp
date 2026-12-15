@@ -1,3 +1,4 @@
+#include "common/preferences.hpp"
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <thread>
@@ -2224,16 +2225,16 @@ static obs_properties_t *get_properties(void *data) {
     
     // === Model and presets ===
     obs_property_t *p = obs_properties_add_path(props, S_MODEL_PATH, "Model", 
-                                                 OBS_PATH_FILE, "*.gguf *.ckpt *.safetensors", NULL);
+                                                 OBS_PATH_FILE, "*.gguf *.ckpt *.safetensors", sight_preferences::directory().c_str());
     obs_property_set_long_description(p, "Stable Diffusion model (GGUF recommended for speed)");
     obs_property_set_modified_callback(p, model_path_changed);
 
     obs_property_t *vae = obs_properties_add_path(props, S_VAE_PATH, "Standalone VAE (Optional)",
-                                                  OBS_PATH_FILE, "*.safetensors *.ckpt *.pt", NULL);
+                                                  OBS_PATH_FILE, "*.safetensors *.ckpt *.pt", sight_preferences::directory().c_str());
     obs_property_set_long_description(vae, "Optional standalone VAE. Leave empty to use the checkpoint's built-in VAE.");
     
     obs_property_t *lora_p = obs_properties_add_path(props, S_LORA_PATH, "LoRA Model",
-                                                      OBS_PATH_FILE, "*.safetensors *.ckpt", NULL);
+                                                      OBS_PATH_FILE, "*.safetensors *.ckpt", sight_preferences::directory().c_str());
     obs_property_set_long_description(lora_p, "Optional LoRA model (e.g. LCM or style)");
     
     obs_property_t *lora_s = obs_properties_add_float_slider(props, S_LORA_STRENGTH, "LoRA Strength", 0.0, 2.0, 0.05);
@@ -2286,7 +2287,7 @@ static obs_properties_t *get_properties(void *data) {
     obs_property_t* f_enable = obs_properties_add_bool(props, S_FAST_STYLE_ENABLED, "Enable Fast Style (Bypass SD)");
     
     obs_property_t* f_model = obs_properties_add_path(props, S_FAST_STYLE_MODEL, "Fast Style Model (.onnx)", 
-                                                       OBS_PATH_FILE, "*.onnx", NULL);
+                                                       OBS_PATH_FILE, "*.onnx", sight_preferences::directory().c_str());
     obs_property_set_long_description(f_model, "Select a PINTO/ONNX style transfer model");
     
     // === Output and runtime ===
@@ -2320,7 +2321,7 @@ static obs_properties_t *get_properties(void *data) {
     obs_properties_add_bool(props, S_VAE_TILING, "Low VRAM Mode (VAE Tiling)");
     
     obs_property_t *taesd = obs_properties_add_path(props, S_TAESD_PATH, "TAESD Path (Optional)", 
-                                                 OBS_PATH_FILE, "*.safetensors *.pth", NULL);
+                                                 OBS_PATH_FILE, "*.safetensors *.pth", sight_preferences::directory().c_str());
     obs_property_set_long_description(taesd, "Tiny AutoEncoder for faster decoding");
     
     obs_property_t *threads_prop = obs_properties_add_int_slider(props, S_THREAD_COUNT, "CPU Threads", 0, 32, 1);
@@ -2399,7 +2400,7 @@ static obs_properties_t *get_properties(void *data) {
         "Face Mesh=MediaPipe landmarks. Use matching ControlNet model.");
     
     obs_property_t *cn_path = obs_properties_add_path(controlnet_group, S_CONTROLNET_PATH, "ControlNet Model",
-                                                       OBS_PATH_FILE, "*.gguf *.safetensors *.ckpt", NULL);
+                                                       OBS_PATH_FILE, "*.gguf *.safetensors *.ckpt", sight_preferences::directory().c_str());
     obs_property_set_long_description(cn_path, "Path to ControlNet model (e.g., control_v11p_sd15_canny.gguf)");
     
     obs_property_t *cn_strength = obs_properties_add_float_slider(controlnet_group, S_CONTROLNET_STRENGTH, "ControlNet Strength", 0.0, 2.0, 0.05);

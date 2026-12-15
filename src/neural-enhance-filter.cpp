@@ -1,3 +1,4 @@
+#include "common/preferences.hpp"
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <thread>
@@ -415,7 +416,7 @@ static void enhance_update(void *data, obs_data_t *settings) {
 static obs_properties_t *enhance_properties(void *data) {
     obs_properties_t *props = obs_properties_create();
     
-    obs_properties_add_path(props, S_MODEL_PATH, "Model (GGUF/ONNX)", OBS_PATH_FILE, "Models (*.gguf *.onnx);;All Files (*.*)", nullptr);
+    obs_properties_add_path(props, S_MODEL_PATH, "Model (GGUF/ONNX)", OBS_PATH_FILE, "Models (*.gguf *.onnx);;All Files (*.*)", sight_preferences::directory().c_str());
     
     obs_property_t *p_strength = obs_properties_add_float_slider(props, S_STRENGTH, "Enhancement Strength", 0.0, 0.5, 0.01);
     obs_property_set_long_description(p_strength, "How much to hallucinate details. Lower is safer.");

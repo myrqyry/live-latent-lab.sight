@@ -132,3 +132,21 @@ The optional Portrait Sketch detail test verifies 768-pixel inference loads
 and renders successfully. The default setting is 512 px and a 256 px
 quick option remains available. Higher resolution increases inference time.
 The full-size image and custom shader must not trigger OBS/GL errors.
+
+
+### Model picker defaults (Linux native SDK)
+
+Build the public module, then compile and run `verify-model-picker-defaults.cpp`
+against that same libobs SDK and an isolated empty module configuration root.
+For the local /usr/local SDK, for example:
+
+```sh
+scratch=$(mktemp -d)
+c++ -std=c++17 -I/usr/local/include/obs tests/verify-model-picker-defaults.cpp \
+    -L/usr/local/lib -Wl,-rpath,/usr/local/lib -lobs -o "$scratch/pickers"
+xvfb-run -a "$scratch/pickers" "$PWD/build-public/live-latent-lab-sight.so" \
+    "$PWD/data" "$scratch/config"
+```
+
+This checks actual registered OBS model-picker metadata, not model inference.
+Use a build that includes the depth, neural enhancement and VRM sources.

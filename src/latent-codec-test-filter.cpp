@@ -1,3 +1,4 @@
+#include "common/preferences.hpp"
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <thread>
@@ -270,8 +271,8 @@ static void codec_video_render(void *data, gs_effect_t *effect) {
 static obs_properties_t *codec_properties(void *data) {
     obs_properties_t *props = obs_properties_create();
     
-    obs_properties_add_path(props, S_MODEL_PATH, "Model Path", OBS_PATH_FILE, "SD Models (*.safetensors *.ckpt)", nullptr);
-    obs_properties_add_path(props, S_VAE_PATH, "VAE Path (Optional)", OBS_PATH_FILE, "VAE Models (*.safetensors *.ckpt *.pt)", nullptr);
+    obs_properties_add_path(props, S_MODEL_PATH, "Model Path", OBS_PATH_FILE, "SD Models (*.safetensors *.ckpt)", sight_preferences::directory().c_str());
+    obs_properties_add_path(props, S_VAE_PATH, "VAE Path (Optional)", OBS_PATH_FILE, "VAE Models (*.safetensors *.ckpt *.pt)", sight_preferences::directory().c_str());
 
     return props;
 }

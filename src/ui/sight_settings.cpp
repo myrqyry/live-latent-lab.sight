@@ -45,10 +45,10 @@ QWidget* makePage(QWidget*parent){
     auto*form=new QFormLayout;layout->addLayout(form);
     auto picker=[&](const char*key,const QString&title){
         auto*row=new QWidget(body);auto*h=new QHBoxLayout(row);h->setContentsMargins(0,0,0,0);
-        auto*edit=new QLineEdit(pref(key),row);edit->setObjectName(key);edit->setReadOnly(true);edit->setPlaceholderText("System default");
+        auto*edit=new QLineEdit(pref(key),row);edit->setObjectName(key);edit->setReadOnly(true);edit->setPlaceholderText(QString::fromStdString(sight_preferences::default_directory(std::string(key)=="runtimes")));
         auto*browse=new QPushButton("Browse…",row);auto*clear=new QPushButton("Clear",row);
         h->addWidget(edit,1);h->addWidget(browse);h->addWidget(clear);form->addRow(title,row);
-        QObject::connect(browse,&QPushButton::clicked,row,[page,edit]{auto dir=QFileDialog::getExistingDirectory(page,"Choose folder",edit->text());if(!dir.isEmpty())edit->setText(dir);});
+        QObject::connect(browse,&QPushButton::clicked,row,[page,edit,key]{auto dir=QFileDialog::getExistingDirectory(page,"Choose folder",edit->text().isEmpty()?QString::fromStdString(sight_preferences::directory(std::string(key)=="runtimes")):edit->text());if(!dir.isEmpty())edit->setText(dir);});
         QObject::connect(clear,&QPushButton::clicked,edit,&QLineEdit::clear);
         QObject::connect(edit,&QLineEdit::textChanged,page,[page]{if(section)section->markDirty(page);});
     };
@@ -97,7 +97,7 @@ bool savePage(QWidget*page){
 }
 }
 namespace sight_preferences {
-std::string directory(bool runtime){
+std::string configured_directory(bool runtime){
     auto dir=pref(runtime?"runtimes":"models");
     return QFileInfo(dir).isDir()&&!dir.isEmpty()?QDir::cleanPath(dir).toUtf8().toStdString():std::string{};
 }

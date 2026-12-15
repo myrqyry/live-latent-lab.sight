@@ -1,3 +1,4 @@
+#include "common/preferences.hpp"
 /**
  * Latent Virtual Dolly - 2.5D Parallax Filter
  * 
@@ -317,11 +318,11 @@ static obs_properties_t* parallax_properties(void* data) {
     obs_property_list_add_int(depth_src, "Neural Depth (Accurate)", 1);
     
      obs_properties_add_path(props, S_DEPTH_MODEL_PATH, "Depth Model (LiteRT)",
-                            OBS_PATH_FILE, "LiteRT Models (*.tflite)", nullptr);
+                            OBS_PATH_FILE, "LiteRT Models (*.tflite)", sight_preferences::directory().c_str());
                            
     obs_properties_add_bool(props, S_HEAD_TRACKING, "Auto Parallax (Head Tracking)");
      obs_properties_add_path(props, S_POSE_MODEL_PATH, "Pose Model (LiteRT)",
-                            OBS_PATH_FILE, "LiteRT Models (*.tflite)", nullptr);
+                            OBS_PATH_FILE, "LiteRT Models (*.tflite)", sight_preferences::directory().c_str());
     
     obs_property_t* inpaint = obs_properties_add_list(props, S_INPAINT_MODE, "Hole Filling",
                                                        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
