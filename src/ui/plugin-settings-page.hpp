@@ -67,7 +67,7 @@ class Section final : public QObject {
             for(int i=0;i<nav->count();++i)if(nav->item(i)->data(Qt::UserRole).toString()==groupId)return;
             tabs=new QTabWidget(stack);tabs->setObjectName(groupName);
             stack->addWidget(tabs);
-            auto*item=new QListWidgetItem("Plugins",nav);item->setData(Qt::UserRole,groupId);
+            auto*item=new QListWidgetItem("Live Latent Lab",nav);item->setData(Qt::UserRole,groupId);
             item->setIcon(QIcon::fromTheme("preferences-plugin",qApp->style()->standardIcon(QStyle::SP_FileDialogDetailedView)));
         }
         auto e=std::make_shared<Entry>();

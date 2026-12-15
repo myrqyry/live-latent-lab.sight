@@ -185,9 +185,9 @@ remain user-provisioned, not bundled.
 
 ## Plugin preferences
 
-With Qt6 Widgets available, open **Settings → Plugins → lll.sight**
+With Qt6 Widgets available, open **Settings → Live Latent Lab → lll.sight**
 to choose model and runtime browsing folders and access model download,
-setup and licensing resources. Sound and Sight share one Plugins category
+setup and licensing resources. Sound and Sight share one Live Latent Lab category
 when both are installed, but maintain independent preferences. Apply or OK
 saves; Cancel discards unapplied edits. Choose one MediaPipe 1.2.3
 runtime for all Tracking filters in this tab. The duplicated runtime
