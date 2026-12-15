@@ -1414,6 +1414,14 @@ obs_data_t* unified_selection(obs_data_t* d,Mode mode){
         obs_data_set_string(tmp,k,obs_data_get_string(d,sight::tracking_mode_key(mode,k).c_str()));
     const auto managed=sight_preferences::tracking_runtime_override();
     if(!managed.empty())obs_data_set_string(tmp,RUNTIME_PATH,managed.c_str());
+    else if(!obs_data_has_user_value(d,sight::tracking_mode_key(mode,RUNTIME_PATH).c_str())){
+        // A source created while central management was enabled can have a
+        // stale cached default. Recompute discovery without touching saved
+        // user values when the shared runtime is reset.
+        auto* fresh=obs_data_create();mode_defaults(fresh,mode);
+        obs_data_set_string(tmp,RUNTIME_PATH,obs_data_get_string(fresh,RUNTIME_PATH));
+        obs_data_release(fresh);
+    }
     for(auto k:int_keys)
         obs_data_set_int(tmp,k,obs_data_get_int(d,sight::tracking_mode_key(mode,k).c_str()));
     for(auto k:bool_keys)
