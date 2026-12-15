@@ -68,12 +68,18 @@ if [[ -n "${SIGHT_SMOKE_ROUTER_GATE:-}" ]] &&
     exit 1
 fi
 if [[ "${SIGHT_SMOKE_EFFECT:-}" == "lll.sight.tracking_receiver_filter" ]]; then
-    if [[ -n "${SIGHT_SMOKE_AUTO_FRAME:-}" ]]; then
+    if [[ -n "${SIGHT_SMOKE_FRAME_ASPECT:-}" ]]; then
+        grep -Fq "SIGHT_FRAME_ASPECT_RESTORE PASS=1" "$log"
+    elif [[ -n "${SIGHT_SMOKE_AUTO_FRAME:-}" ]]; then
         grep -Eq 'SIGHT_AUTO_FRAME_PIXELS .*PASS=1' "$log"
         grep -Fq 'SIGHT_AUTO_FRAME_LOSS exact_dry=1' "$log"
         grep -Fq 'SIGHT_AUTO_FRAME_CONTROLS PASS=1' "$log"
         grep -Fq 'SIGHT_AUTO_FRAME_IDENTITY tracking=1 foreign_dry=1 status_ui=1' "$log"
         grep -Eq 'SIGHT_AUTO_FRAME_AREA .*PASS=1' "$log"
+        if [[ -n "${SIGHT_SMOKE_TRACKED_ASPECT:-}" ]]; then
+            grep -Eq 'SIGHT_FRAME_ASPECT_FOREIGN_FIT .*PASS=1' "$log"
+            grep -Eq 'SIGHT_TRACKED_ASPECT .*restored=1 PASS=1' "$log"
+        fi
     elif ! grep -Fq 'First shared tracking signal' "$log"; then
         echo "FAIL: no cross-instance tracking signal consumed" >&2
         exit 1

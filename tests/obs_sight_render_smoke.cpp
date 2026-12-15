@@ -245,7 +245,7 @@ obs_source_info pattern_info = {
 #include "../src/core/sight_gpu_map_v2.h"
 #include "../src/core/sight_depth_gpu_v1.h"
 #include "../src/core/sight_matte_gpu_v1.h"
-bool render_image(obs_source_t *source, std::vector<uint8_t> &frame);
+bool render_image(obs_source_t *source, std::vector<uint8_t> &frame, uint32_t w=0, uint32_t h=0);
 template<class Provider,class View,class Snapshot>
 bool gpu_map_probe(obs_source_t* source,obs_source_t* filter,const char* proc1,const char* proc2,
                    const char* stats,const char* cpu,uint32_t abi){
@@ -344,17 +344,18 @@ bool gpu_map_probe(obs_source_t* source,obs_source_t* filter,const char* proc1,c
              <<" zero="<<zero<<" idle="<<idle<<" PASS="<<ok<<std::endl;
     return ok;
 }
-bool render_image(obs_source_t *source, std::vector<uint8_t> &frame)
+bool render_image(obs_source_t *source, std::vector<uint8_t> &frame, uint32_t w, uint32_t h)
 {
+    if(!w)w=W;if(!h)h=H;
     bool success = false;
     obs_enter_graphics();
     auto *texrender = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-    auto *stage = gs_stagesurface_create(W, H, GS_RGBA);
-    if (texrender && stage && gs_texrender_begin(texrender, W, H)) {
+    auto *stage = gs_stagesurface_create(w, h, GS_RGBA);
+    if (texrender && stage && gs_texrender_begin(texrender, w, h)) {
         gs_projection_push();
         gs_matrix_push();
         gs_matrix_identity();
-        gs_ortho(0, static_cast<float>(W), 0, static_cast<float>(H), -100, 100);
+        gs_ortho(0, static_cast<float>(w), 0, static_cast<float>(h), -100, 100);
         obs_source_video_render(source);
         gs_matrix_pop();
         gs_projection_pop();
@@ -365,10 +366,10 @@ bool render_image(obs_source_t *source, std::vector<uint8_t> &frame)
             uint8_t *data = nullptr;
             uint32_t pitch = 0;
             if (gs_stagesurface_map(stage, &data, &pitch)) {
-                if (pitch >= W * 4) {
-                    frame.resize(W * H * 4);
-                    for (uint32_t y = 0; y < H; ++y)
-                        std::memcpy(frame.data() + y * W * 4, data + y * pitch, W * 4);
+                if (pitch >= w * 4) {
+                    frame.resize(w * h * 4);
+                    for (uint32_t y = 0; y < h; ++y)
+                        std::memcpy(frame.data() + y * w * 4, data + y * pitch, w * 4);
                     success = true;
                 }
                 gs_stagesurface_unmap(stage);
@@ -1144,6 +1145,57 @@ int main(int argc, char **argv)
         obs_source_release(source);
         obs_shutdown();
         return 1;
+    }
+    if(signal_receiver&&std::getenv("SIGHT_SMOKE_FRAME_ASPECT")){
+        // Actual filter-chain dimensions and independent native-pixel crop
+        // oracle. The input is a non-square real OBS image source.
+        obs_source_filter_add(source,filter);
+        obs_source_inc_showing(source);obs_set_output_source(0,source);
+        auto configure=[&](int mode,bool enabled){
+            auto* cfg=obs_source_get_settings(filter);
+            obs_data_set_bool(cfg,"auto_frame",enabled);
+            obs_data_set_string(cfg,"signal_channel","absent");
+            obs_data_set_int(cfg,"frame_output_aspect",mode);
+            obs_data_set_double(cfg,"frame_zoom_seconds",0);
+            obs_data_set_double(cfg,"frame_pan_seconds",0);
+            obs_data_set_double(cfg,"frame_hold_seconds",0);
+            obs_source_update(filter,cfg);obs_data_release(cfg);
+            for(int i=0;i<8;++i){render_image(source,current);std::this_thread::sleep_for(std::chrono::milliseconds(35));}
+        };
+        bool pass=true;
+        for(int mode:{1,2,3,0}){
+            const unsigned rw=mode==1?9:mode==3?16:1,rh=mode==1?16:mode==3?9:1;
+            const unsigned scale=std::min(W/rw,H/rh);
+            const unsigned ow=mode?scale*rw:W,oh=mode?scale*rh:H;
+            configure(mode,true);
+            const bool dimensions=obs_source_get_width(source)==ow&&obs_source_get_height(source)==oh&&
+                obs_source_get_width(filter)==ow&&obs_source_get_height(filter)==oh;
+            const bool rendered=render_image(source,current,ow,oh);
+            double error=0;
+            if(rendered)for(unsigned j=0;j<oh;++j)for(unsigned i=0;i<ow;++i){
+                double u=(W-ow)*.5+i,v=(H-oh)*.5+j;
+                const unsigned a=unsigned(u),b=unsigned(v),a1=std::min(a+1,W-1),b1=std::min(b+1,H-1);
+                for(unsigned k=0;k<3;++k){
+                    auto at=[&](unsigned px,unsigned py){return double(baseline[(size_t(py)*W+px)*4+k]);};
+                    const double expected=(at(a,b)*(1-(u-a))+at(a1,b)*(u-a))*(1-(v-b))+
+                        (at(a,b1)*(1-(u-a))+at(a1,b1)*(u-a))*(v-b);
+                    error+=std::abs(expected-current[(size_t(j)*ow+i)*4+k]);
+                }
+            }
+            error/=double(ow)*oh*3;
+            const bool ok=dimensions&&rendered&&error<2&&(mode!=0||current==baseline);
+            std::cout<<"SIGHT_FRAME_ASPECT mode="<<mode<<" expected="<<ow<<"x"<<oh<<" actual="
+                <<obs_source_get_width(source)<<"x"<<obs_source_get_height(source)
+                <<" filter="<<obs_source_get_width(filter)<<"x"<<obs_source_get_height(filter)<<" dimensions="<<dimensions<<" error="<<error<<" PASS="<<ok<<std::endl;
+            pass &= ok;
+        }
+        configure(1,false);
+        const bool restored=obs_source_get_width(source)==W&&obs_source_get_height(source)==H&&
+            render_image(source,current)&&current==baseline;
+        std::cout<<"SIGHT_FRAME_ASPECT_RESTORE PASS="<<(pass&&restored)<<std::endl;
+        obs_set_output_source(0,nullptr);obs_source_dec_showing(source);
+        obs_source_filter_remove(source,filter);obs_source_release(filter);obs_source_release(source);obs_shutdown();
+        return !(pass&&restored);
     }
     if(std::strcmp(selected_filter,"lll.sight.depth_filter")==0&&std::getenv("SIGHT_SMOKE_DEPTH_BRIDGE")){
         auto* settings=obs_data_create();obs_data_set_int(settings,"view_mode",2);
@@ -3216,9 +3268,81 @@ int main(int argc, char **argv)
             const bool status_ui=refresh&&status_prop&&obs_property_button_clicked(refresh,foreign_receiver)&&
                 std::string(obs_property_description(status_prop)).find("Wrong camera")!=std::string::npos;
             obs_properties_destroy(props);
+            if(std::getenv("SIGHT_SMOKE_TRACKED_ASPECT")){
+                // Wrong-camera signals still bypass tracking, but the chosen
+                // output dimensions remain stable and fit the whole source.
+                auto* opts=obs_source_get_settings(foreign_receiver);
+                obs_data_set_int(opts,"frame_output_aspect",1);
+                obs_source_update(foreign_receiver,opts);obs_data_release(opts);
+                obs_source_inc_showing(foreign);
+                const unsigned factor=std::min(W/9,H/16),ow=factor*9,oh=factor*16;
+                const double scale=std::min(double(ow)/W,double(oh)/H);
+                const double ox=(ow-W*scale)/2,oy=(oh-H*scale)/2;
+                bool fitted=false;double mean=255;
+                for(int tries=0;tries<50&&!fitted;++tries){
+                    if(render_image(foreign,foreign_frame,ow,oh)&&obs_source_get_width(foreign)==ow&&
+                       obs_source_get_height(foreign)==oh&&status_of(foreign_receiver)=="wrong_source"){
+                        double error=0;size_t n=0;
+                        for(unsigned j=0;j<oh;++j)for(unsigned i=0;i<ow;++i){
+                            const double u=(i+.5-ox)/scale-.5,v=(j+.5-oy)/scale-.5;
+                            if(u<1||v<1||u>=W-2||v>=H-2)continue;
+                            const unsigned a=unsigned(u),b=unsigned(v);
+                            for(unsigned k=0;k<3;++k){
+                                auto at=[&](unsigned px,unsigned py){return double(foreign_baseline[(size_t(py)*W+px)*4+k]);};
+                                const double expected=(at(a,b)*(1-(u-a))+at(a+1,b)*(u-a))*(1-(v-b))+
+                                    (at(a,b+1)*(1-(u-a))+at(a+1,b+1)*(u-a))*(v-b);
+                                error+=std::abs(expected-foreign_frame[(size_t(j)*ow+i)*4+k]);++n;
+                            }
+                        }
+                        mean=n?error/n:255;fitted=mean<4;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(35));
+                }
+                obs_source_dec_showing(foreign);
+                std::cout<<"SIGHT_FRAME_ASPECT_FOREIGN_FIT error="<<mean<<" PASS="<<fitted<<std::endl;
+                if(!fitted)return 1;
+            }
             obs_source_filter_remove(foreign,foreign_receiver);obs_source_release(foreign_receiver);obs_source_release(foreign);
             std::cout<<"SIGHT_AUTO_FRAME_IDENTITY tracking="<<tracking<<" foreign_dry="<<rejected<<" status_ui="<<status_ui<<std::endl;
             if(!tracking||!rejected||!status_ui)return 1;
+            if(std::getenv("SIGHT_SMOKE_TRACKED_ASPECT")){
+                const unsigned factor=std::min(W/9,H/16),ow=factor*9,oh=factor*16;
+                const double fx=double(ow)/W,fy=double(oh)/H;
+                const double size=std::clamp(2.*std::max((right-left)/fx,(bottom-top)/fy),.4,1.);
+                const double cw=size*fx,ch=size*fy;
+                const double cx=std::clamp(double((left+right)*.5f),cw/2,1-cw/2)-cw/2;
+                const double cy=std::clamp(double((top+bottom)*.5f),ch/2,1-ch/2)-ch/2;
+                auto* settings=obs_source_get_settings(filter);
+                obs_data_set_int(settings,"frame_output_aspect",1);
+                obs_source_update(filter,settings);obs_data_release(settings);
+                bool correct=false;double error=255;
+                for(int tries=0;tries<60&&!correct;++tries){
+                    if(render_image(source,current,ow,oh)&&obs_source_get_width(source)==ow&&
+                        obs_source_get_height(source)==oh&&status_of(filter)=="tracking"){
+                        error=0;
+                        for(unsigned j=0;j<oh;++j)for(unsigned i=0;i<ow;++i){
+                            double u=std::clamp((cx+(i+.5)/ow*cw)*W-.5,0.,double(W-1));
+                            double v=std::clamp((cy+(j+.5)/oh*ch)*H-.5,0.,double(H-1));
+                            unsigned a=unsigned(u),b=unsigned(v),a1=std::min(a+1,W-1),b1=std::min(b+1,H-1);
+                            for(unsigned k=0;k<3;++k){
+                                auto at=[&](unsigned px,unsigned py){return double(baseline[(size_t(py)*W+px)*4+k]);};
+                                const double expected=(at(a,b)*(1-(u-a))+at(a1,b)*(u-a))*(1-(v-b))+
+                                    (at(a,b1)*(1-(u-a))+at(a1,b1)*(u-a))*(v-b);
+                                error+=std::abs(expected-current[(size_t(j)*ow+i)*4+k]);
+                            }
+                        }
+                        error/=double(ow)*oh*3;correct=error<6;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                }
+                settings=obs_source_get_settings(filter);
+                obs_data_set_int(settings,"frame_output_aspect",0);
+                obs_source_update(filter,settings);obs_data_release(settings);
+                for(int i=0;i<12;++i){render_image(source,current);std::this_thread::sleep_for(std::chrono::milliseconds(35));}
+                const bool restored=obs_source_get_width(source)==W&&obs_source_get_height(source)==H&&status_of(filter)=="tracking";
+                std::cout<<"SIGHT_TRACKED_ASPECT dimensions="<<ow<<"x"<<oh<<" error="<<error<<" restored="<<restored<<" PASS="<<(correct&&restored)<<std::endl;
+                if(!correct||!restored)return 1;
+            }
             obs_source_set_enabled(producer,false);
             bool dry=false;
             for(int i=0;i<70&&!dry;++i){

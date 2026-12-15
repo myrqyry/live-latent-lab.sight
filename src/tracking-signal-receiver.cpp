@@ -31,6 +31,7 @@ struct Receiver {
     uint32_t edge = 512;
 
     bool auto_frame=false;
+    std::atomic<sight::OutputAspect> output_aspect{sight::OutputAspect::Source};
     sight::AutoFrameConfig framing;
     sight::AutoFrame camera;
     std::chrono::steady_clock::time_point frame_time{};
@@ -96,6 +97,7 @@ void get_defaults(obs_data_t* settings) {
     obs_data_set_default_int(settings, Timeout, 750);
     obs_data_set_default_int(settings, OverlayEdge, 512);
     obs_data_set_default_bool(settings,"auto_frame",false);
+    obs_data_set_default_int(settings,"frame_output_aspect",0);
     obs_data_set_default_double(settings,"frame_margin",.65);
     obs_data_set_default_double(settings,"frame_max_zoom",2.5);
     obs_data_set_default_double(settings,"frame_pan_seconds",.35);
@@ -120,6 +122,8 @@ void update(void* data, obs_data_t* settings) {
     f->max_age = max_age;
     f->edge = edge;
     f->auto_frame=obs_data_get_bool(settings,"auto_frame");
+    f->output_aspect.store(f->auto_frame?static_cast<sight::OutputAspect>(
+        std::clamp<int64_t>(obs_data_get_int(settings,"frame_output_aspect"),0,3)):sight::OutputAspect::Source);
     f->status_time.store(0);
     f->framing={float(obs_data_get_double(settings,"frame_margin")),
         float(obs_data_get_double(settings,"frame_max_zoom")),
@@ -233,9 +237,15 @@ obs_properties_t* properties(void* data) {
     obs_property_list_add_int(size,"1024 px",1024);
     auto* framing=obs_properties_create();
     obs_properties_add_text(framing,"frame_help",
-        "Uses the selected Face, Body or WholeBody channel. Place after its tracking filter on the same camera, turn off the producer overlay, and keep matching coordinates. No additional model. Preserves source dimensions; SDR only.",OBS_TEXT_INFO);
+        "Uses the selected Face, Body or WholeBody channel. Place after its tracking filter on the same camera, turn off the producer overlay, and keep matching coordinates. No additional model. Choose source aspect or a cropped output format; SDR tracking only.",OBS_TEXT_INFO);
     obs_properties_add_text(framing,"frame_status",status_label(current_status(f)),OBS_TEXT_INFO);
     obs_properties_add_button2(framing,"frame_status_refresh","Refresh camera status",refresh_frame_status,f);
+    auto* aspect=obs_properties_add_list(framing,"frame_output_aspect","Output aspect",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(aspect,"Source (unchanged)",0);
+    obs_property_list_add_int(aspect,"Portrait (9:16)",1);
+    obs_property_list_add_int(aspect,"Square (1:1)",2);
+    obs_property_list_add_int(aspect,"Landscape (16:9)",3);
+    obs_property_set_long_description(aspect,"Changes output dimensions to the largest matching rectangle within the source. Bypassed tracking fits the source without stretching.");
     auto* preset=obs_properties_add_list(framing,"frame_preset","Apply framing preset",
         OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
     obs_property_list_add_int(preset,"Choose a preset…",0);
@@ -258,7 +268,7 @@ obs_properties_t* properties(void* data) {
     obs_properties_add_float_slider(framing,"frame_dead_zone","Dead zone (view fraction)",0,.5,.01);
     obs_properties_add_float_slider(framing,"frame_hold_seconds","Hold after subject loss (s)",0,5,.1);
     auto* area=obs_properties_add_float_slider(framing,"frame_area_scale","Allowed area (source fraction)",.25,1,.01);
-    obs_property_set_long_description(area,"Preserves source aspect. When tracking is lost, returns to this area rather than the full image.");
+    obs_property_set_long_description(area,"When tracking is lost, returns to the selected output aspect within this area.");
     obs_property_set_modified_callback(area,frame_visibility);
     obs_properties_add_float_slider(framing,"frame_area_x","Area position left / right",-1,1,.025);
     obs_properties_add_float_slider(framing,"frame_area_y","Area position up / down",-1,1,.025);
@@ -297,11 +307,32 @@ gs_texture_t* capture(Receiver* f,obs_source_t* target,uint32_t w,uint32_t h) {
     gs_matrix_pop();gs_projection_pop();gs_texrender_end(f->source_render);
     return gs_texrender_get_texture(f->source_render);
 }
+sight::FrameSize output_size(Receiver* f,uint32_t w,uint32_t h){
+    return sight::frame_output_size(w,h,f->output_aspect.load());
+}
+sight::FrameSize output_size(Receiver* f){
+    auto* target=obs_filter_get_target(f->context);
+    return target?output_size(f,obs_source_get_base_width(target),obs_source_get_base_height(target)):sight::FrameSize{0,0};
+}
+uint32_t get_width(void* data){return output_size(static_cast<Receiver*>(data)).w;}
+uint32_t get_height(void* data){return output_size(static_cast<Receiver*>(data)).h;}
+// Preserve all upstream pixels on a tracking/render failure. A non-native
+// output fits the original inside the selected dimensions, without stretching.
+void bypass_frame(Receiver* f,uint32_t w,uint32_t h,sight::FrameSize out){
+    if(w==out.w&&h==out.h){obs_source_skip_video_filter(f->context);return;}
+    const float scale=std::min(float(out.w)/w,float(out.h)/h);
+    gs_matrix_push();
+    gs_matrix_translate3f((out.w-w*scale)/2,(out.h-h*scale)/2,0);
+    gs_matrix_scale3f(scale,scale,1);
+    obs_source_skip_video_filter(f->context);
+    gs_matrix_pop();
+}
 void render_framing(Receiver* f,obs_source_t* target,uint32_t w,uint32_t h,
-                    const std::string& channel,unsigned max_age,const sight::AutoFrameConfig& config, sight::SourceIdentity source_id) {
+                    const std::string& channel,unsigned max_age,sight::AutoFrameConfig config, sight::SourceIdentity source_id,sight::FrameSize out) {
+    config.crop_x=float(out.w)/w;config.crop_y=float(out.h)/h;
     const gs_color_space preferred=GS_CS_SRGB;
     if(gs_get_color_space()!=GS_CS_SRGB||obs_source_get_color_space(target,1,&preferred)!=GS_CS_SRGB){
-        reset_camera(f);set_status(f,"hdr");obs_source_skip_video_filter(f->context);return;
+        reset_camera(f);set_status(f,"hdr");bypass_frame(f,w,h,out);return;
     }
     if(f->camera_w!=w||f->camera_h!=h||f->camera_channel!=channel||f->camera_source!=source_id){
         reset_camera(f);f->camera_w=w;f->camera_h=h;f->camera_channel=channel;f->camera_source=source_id;
@@ -313,11 +344,11 @@ void render_framing(Receiver* f,obs_source_t* target,uint32_t w,uint32_t h,
         reset_camera(f);
         set_status(f,status==sight::FramingRead::WrongSource?"wrong_source":
             status==sight::FramingRead::UnknownSource?"unknown_source":"unsupported");
-        obs_source_skip_video_filter(f->context);return;
+        bypass_frame(f,w,h,out);return;
     }
     if(status==sight::FramingRead::Ready){
         if(signal.width!=w||signal.height!=h){
-            reset_camera(f);set_status(f,"dimensions");obs_source_skip_video_filter(f->context);return;
+            reset_camera(f);set_status(f,"dimensions");bypass_frame(f,w,h,out);return;
         }
         if(f->camera_publisher&&f->camera_publisher!=signal.publisher)f->camera.reset();
         f->camera_publisher=signal.publisher;
@@ -329,17 +360,17 @@ void render_framing(Receiver* f,obs_source_t* target,uint32_t w,uint32_t h,
     set_status(f,f->camera.tracking()?"tracking":f->camera.holding()?"holding":
         status==sight::FramingRead::Missing?"missing":status==sight::FramingRead::Expired?"expired":
         status==sight::FramingRead::Busy?"busy":"idle");
-    if(crop.w>=.99999f){obs_source_skip_video_filter(f->context);return;}
-    if(!ensure_shader(f)){set_status(f,"render_error");obs_source_skip_video_filter(f->context);return;}
+    if(crop.w>=.99999f&&crop.h>=.99999f&&out.w==w&&out.h==h){obs_source_skip_video_filter(f->context);return;}
+    if(!ensure_shader(f)){set_status(f,"render_error");bypass_frame(f,w,h,out);return;}
     auto* technique=gs_effect_get_technique(f->shader,"AutoFrame");
     auto* frame=gs_effect_get_param_by_name(f->shader,"original_frame");
     auto* param=gs_effect_get_param_by_name(f->shader,"camera_crop");
-    if(!technique||!frame||!param){set_status(f,"render_error");obs_source_skip_video_filter(f->context);return;}
+    if(!technique||!frame||!param){set_status(f,"render_error");bypass_frame(f,w,h,out);return;}
     auto* texture=capture(f,target,w,h);
-    if(!texture){set_status(f,"render_error");obs_source_skip_video_filter(f->context);return;}
+    if(!texture){set_status(f,"render_error");bypass_frame(f,w,h,out);return;}
     vec4 rect;vec4_set(&rect,crop.x,crop.y,crop.w,crop.h);
     gs_effect_set_texture(frame,texture);gs_effect_set_vec4(param,&rect);
-    while(gs_effect_loop(f->shader,"AutoFrame"))gs_draw_sprite(texture,0,w,h);
+    while(gs_effect_loop(f->shader,"AutoFrame"))gs_draw_sprite(texture,0,out.w,out.h);
     if(!f->framing_announced){
         blog(LOG_INFO,"[Sight/Signals] SIGHT_AUTO_FRAME_20261206 crop=%.4f,%.4f,%.4f",crop.x,crop.y,crop.w);
         f->framing_announced=true;
@@ -364,19 +395,20 @@ void render(void* data, gs_effect_t*) {
     unsigned max_age=0;
     uint32_t edge=0;
     bool framing=false;
+    sight::FrameSize out{w,h};
     sight::AutoFrameConfig config;
     {
         std::unique_lock lock(f->settings_mutex,std::try_to_lock);
-        if(!lock){obs_source_skip_video_filter(f->context);return;}
+        if(!lock){bypass_frame(f,w,h,output_size(f,w,h));return;}
         channel=f->channel;
         max_age=f->max_age;
         edge=f->edge;
-        framing=f->auto_frame;config=f->framing;
+        framing=f->auto_frame;config=f->framing;out=output_size(f,w,h);
     }
 
     if(framing){
         const char* uuid=obs_source_get_uuid(parent);
-        render_framing(f,target,w,h,channel,max_age,config,sight::source_identity(uuid?uuid:""));return;
+        render_framing(f,target,w,h,channel,max_age,config,sight::source_identity(uuid?uuid:""),out);return;
     }
     set_status(f,"overlay");
     if(f->frame_time.time_since_epoch().count())reset_camera(f);
@@ -496,6 +528,8 @@ struct obs_source_info sight_tracking_receiver_filter_info = {
     .get_name=get_name,
     .create=create,
     .destroy=destroy,
+    .get_width=get_width,
+    .get_height=get_height,
     .get_defaults=get_defaults,
     .get_properties=properties,
     .update=update,

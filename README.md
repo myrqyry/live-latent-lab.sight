@@ -62,8 +62,9 @@ payload on every render. See [signal bus verification](tests/README-signals.md).
 Enable **Auto-frame instead of overlay** in the receiver to follow face,
 body or WholeBody landmarks from an upstream Tracking filter on the same
 camera. Disable the producer overlay. Presets, subject composition,
-motion smoothing, dead zone and loss hold are configurable; the
-source aspect is preserved. Unknown or foreign source identities are
+motion smoothing, dead zone and loss hold are configurable. Output
+aspect can preserve the source or use portrait (9:16), square (1:1) or
+landscape (16:9) dimensions without stretching. Unknown or foreign source identities are
 rejected. See [autoframing qualification](docs/autoframing.md).
 
 

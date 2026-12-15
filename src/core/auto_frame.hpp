@@ -1,11 +1,12 @@
 #pragma once
 // Detector-independent virtual camera. Normalized source coordinates;
-// equal normalized crop width/height preserves the native source aspect.
+// rectangular normalized crop extents derive from the output pixel aspect.
 // Inspired by the MIT obs-face-autoframe framing/motion separation; this
 // implementation uses an exact critically damped step, not its polynomial.
 #include "tasks_tracker.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <span>
 namespace sight {
@@ -24,9 +25,24 @@ inline std::optional<FrameRect> subject_bounds(std::span<const TrackedPoint> poi
     FrameRect r{x,y,right-x,bottom-y};
     return n>=3&&valid_subject(r)?std::optional<FrameRect>(r):std::nullopt;
 }
+enum class OutputAspect {Source,Portrait,Square,Landscape};
+struct FrameSize {uint32_t w,h;};
+inline FrameSize frame_output_size(uint32_t w,uint32_t h,OutputAspect aspect){
+    if(aspect==OutputAspect::Source||!w||!h)return {w,h};
+    uint32_t rw=1,rh=1;
+    switch(aspect){
+    case OutputAspect::Portrait:rw=9;rh=16;break;
+    case OutputAspect::Landscape:rw=16;rh=9;break;
+    case OutputAspect::Square:break;
+    default:return {w,h};
+    }
+    const auto scale=std::min(w/rw,h/rh);
+    return scale?FrameSize{scale*rw,scale*rh}:FrameSize{w,h};
+}
 struct AutoFrameConfig {
     float margin=.65f,max_zoom=2.5f,pan_seconds=.35f,zoom_seconds=.55f,dead_zone=.08f,hold_seconds=.75f;
     float area_scale=1,area_x=0,area_y=0,subject_x=0,subject_y=0;
+    float crop_x=1,crop_y=1;
     bool operator==(const AutoFrameConfig&) const=default;
 };
 // Presets change framing/motion only; callers retain area and composition.
@@ -80,7 +96,10 @@ public:
         c.area_y=bounded(c.area_y,-1,1,0);
         c.subject_x=bounded(c.subject_x,-.5f,.5f,0);
         c.subject_y=bounded(c.subject_y,-.5f,.5f,0);
+        c.crop_x=bounded(c.crop_x,.000001f,1,1);
+        c.crop_y=bounded(c.crop_y,.000001f,1,1);
         const double extent=c.area_scale;
+        const double fx=c.crop_x,fy=c.crop_y;
         const double ax=(1-extent)*(1+c.area_x)/2,ay=(1-extent)*(1+c.area_y)/2;
         const double minimum=extent/c.max_zoom;
         // Ignore subjects wholly outside the allowed region; partial subjects
@@ -100,11 +119,11 @@ public:
         if(subject&&valid_subject(*subject)){
             const bool regained=missing_>0;missing_=0;
             const auto b=*subject;
-            const double size=std::clamp(double(std::max(b.w,b.h))*(1+2*c.margin),minimum,extent);
-            const double tx=std::clamp(double(b.x+b.w*.5f)-c.subject_x*size,ax+size/2,ax+extent-size/2);
-            const double ty=std::clamp(double(b.y+b.h*.5f)-c.subject_y*size,ay+size/2,ay+extent-size/2);
-            if(changed||regained||std::abs(tx-gx_)>gw_*c.dead_zone)gx_=tx;
-            if(changed||regained||std::abs(ty-gy_)>gw_*c.dead_zone)gy_=ty;
+            const double size=std::clamp(std::max(double(b.w)/fx,double(b.h)/fy)*(1+2*c.margin),minimum,extent);
+            const double tx=std::clamp(double(b.x+b.w*.5f)-c.subject_x*size*fx,ax+size*fx/2,ax+extent-size*fx/2);
+            const double ty=std::clamp(double(b.y+b.h*.5f)-c.subject_y*size*fy,ay+size*fy/2,ay+extent-size*fy/2);
+            if(changed||regained||std::abs(tx-gx_)>gw_*fx*c.dead_zone)gx_=tx;
+            if(changed||regained||std::abs(ty-gy_)>gw_*fy*c.dead_zone)gy_=ty;
             if(changed||regained||std::abs(size-gw_)>gw_*c.dead_zone)gw_=size;
         }else{
             missing_+=dt;
@@ -117,10 +136,10 @@ public:
         gw_=std::clamp(gw_,minimum,extent);
         width_.step(gw_,c.zoom_seconds,spring_dt);
         width_.constrain(minimum,extent);
-        const auto half=width_.value/2;
+        const auto hx=width_.value*fx/2,hy=width_.value*fy/2;
         x_.step(gx_,c.pan_seconds,spring_dt);y_.step(gy_,c.pan_seconds,spring_dt);
-        x_.constrain(ax+half,ax+extent-half);y_.constrain(ay+half,ay+extent-half);
-        return {float(x_.value-half),float(y_.value-half),float(width_.value),float(width_.value)};
+        x_.constrain(ax+hx,ax+extent-hx);y_.constrain(ay+hy,ay+extent-hy);
+        return {float(x_.value-hx),float(y_.value-hy),float(width_.value*fx),float(width_.value*fy)};
     }
 };
 }

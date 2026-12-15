@@ -65,6 +65,20 @@ int main(){
     CHECK(near(r.x,.3f)&&near(r.y,0)&&near(r.w,.7f));
     rc.area_scale=std::numeric_limits<float>::quiet_NaN();rc.area_x=5;rc.subject_y=9;
     r=region.step({},.016f,rc);CHECK(near(r.x,0)&&near(r.w,1));
+    // Rectangular normalized crop produces the exact output pixel ratio.
+    const auto portrait=frame_output_size(640,360,OutputAspect::Portrait);
+    CHECK(portrait.w==198&&portrait.h==352);
+    const auto landscape=frame_output_size(360,640,OutputAspect::Landscape);
+    CHECK(landscape.w==352&&landscape.h==198);
+    CHECK(frame_output_size(1,1,OutputAspect::Portrait).w==1);
+    AutoFrame rectangular;AutoFrameConfig aspect;
+    aspect.crop_x=float(portrait.w)/640;aspect.crop_y=float(portrait.h)/360;
+    aspect.pan_seconds=aspect.zoom_seconds=0;aspect.margin=0;
+    r=rectangular.step(FrameRect{.1f,.1f,.1f,.2f},.016f,aspect);
+    CHECK(near((r.w*640)/(r.h*360),9.f/16));
+    CHECK(r.x>=0&&r.y>=0&&r.x+r.w<=1.00001&&r.y+r.h<=1.00001);
+    rectangular.reset();r=rectangular.step({},.016f,aspect);
+    CHECK(near(r.w,aspect.crop_x)&&near(r.h,aspect.crop_y));
     const auto close=framing_preset(1);
     const auto wide=framing_preset(2);
     CHECK(close&&wide&&close->margin<wide->margin&&close->max_zoom>wide->max_zoom);

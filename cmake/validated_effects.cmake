@@ -1585,6 +1585,18 @@ if(SIGHT_MEDIAPIPE_WHEEL AND SIGHT_XVFB_RUN AND TARGET sight_obs_effect_render_s
         endif()
     endforeach()
 endif()
+# Model-free output-dimension and native-pixel framing oracle.
+if(SIGHT_XVFB_RUN AND TARGET sight_obs_effect_render_smoke AND SIGHT_IMAGE_SOURCE_MODULE)
+    add_test(NAME sight_autoframe_output_aspects_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_obs_effect_render_smoke>"
+            "$<TARGET_FILE:live-latent-lab-sight>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data/placeholder-model-not-used.onnx"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_autoframe_output_aspects_obs PROPERTIES
+        TIMEOUT 45 ENVIRONMENT
+        "SIGHT_SMOKE_EFFECT=lll.sight.tracking_receiver_filter;SIGHT_SMOKE_FRAME_ASPECT=1;SIGHT_SMOKE_WIDTH=640;SIGHT_SMOKE_HEIGHT=360;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE}")
+endif()
 # Real receiver publication cadence on static image sources. Model/fixture
 # paths stay explicit and every registered case runs the current module.
 if(SIGHT_MEDIAPIPE_123_LIB AND SIGHT_IMAGE_SOURCE_MODULE AND
@@ -1636,7 +1648,7 @@ if(SIGHT_MEDIAPIPE_123_LIB AND SIGHT_IMAGE_SOURCE_MODULE AND
                         "${static_model}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
                 string(REPLACE ";SIGHT_SMOKE_STATIC_TRACKING=1" "" frame_environment "${static_environment}")
                 set_tests_properties(sight_autoframe_real_obs PROPERTIES
-                    TIMEOUT 90 ENVIRONMENT "${frame_environment};SIGHT_SMOKE_AUTO_FRAME=1")
+                    TIMEOUT 90 ENVIRONMENT "${frame_environment};SIGHT_SMOKE_AUTO_FRAME=1;SIGHT_SMOKE_TRACKED_ASPECT=1")
             endif()
         endif()
     endforeach()
