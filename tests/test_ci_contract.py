@@ -60,6 +60,76 @@ class Contract(unittest.TestCase):
             self.assertEqual((package / "live-latent-lab-sight.so").read_bytes(), b"live-latent-lab-sight.so")
             self.assertEqual((package / "libonnxruntime.so.1.17.1").read_bytes(), b"libonnxruntime.so.1.17.1")
             self.assertEqual((data / "locale.ini").read_bytes(), b"data")
+    def test_native_stage_requires_gpu_detail_asset_and_exact_payload(self):
+        # Fixture isolates the caller's real staging/inventory logic from the
+        # external platform SDK and native test runner.
+        import hashlib
+        import importlib.util
+        import shutil
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        def digest(path):
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+        def layout(stage, module, target, version):
+            return stage / "bin" / (module + ".dll"), stage / "data", None
+
+        spec = importlib.util.spec_from_file_location(
+            "sight_native_caller", ROOT / ".github/scripts/ci-native.py")
+        hook = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {
+                "native_ctest": SimpleNamespace(run=lambda *args, **kw: {"passed": list(kw["required"])}),
+                "native_caller": SimpleNamespace(layout=layout),
+                "native_sdk": SimpleNamespace(digest=digest)}):
+            spec.loader.exec_module(hook)
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            installed = work / "installed"
+            ort = work / "onnxruntime"
+            files = {
+                "licenses/sight/LICENSE": ROOT / "LICENSE",
+                "licenses/sight/LICENSING.md": ROOT / "LICENSING.md",
+                "licenses/onnxruntime/LICENSE": ort / "LICENSE",
+                "licenses/onnxruntime/ThirdPartyNotices.txt": ort / "ThirdPartyNotices.txt",
+                "licenses/libfacedetection/LICENSE": ROOT / "src/3rdparty/libfacedetection/LICENSE",
+                "licenses/tinygltf/LICENSE": ROOT / "src/vrm/vendor/tinygltf-LICENSE",
+                "licenses/stb/LICENSE": ROOT / "src/vrm/vendor/stb-LICENSE",
+                "licenses/nlohmann-json/LICENSE": work / "json/LICENSE.MIT",
+            }
+            for path in (ort / "LICENSE", ort / "ThirdPartyNotices.txt", work / "json/LICENSE.MIT"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(path.name.encode())
+            for name in ("locale/en-US.ini", "presets/anime.json", "sight-gpu-detail.effect",
+                         "sight-depth-camera.effect", "sight-privacy-conceal.effect",
+                         "sight-spatial-motion.effect", "sight-subject-matte.effect",
+                         "sight-text-obfuscation.effect", "sight-tracking-overlay.effect"):
+                files[name] = ROOT / "data" / name
+            for name, source in files.items():
+                dest = installed / "data" / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, dest)
+            (ort / "lib").mkdir()
+            (installed / "bin").mkdir()
+            for name in ("onnxruntime.dll", "onnxruntime_providers_shared.dll"):
+                (ort / "lib" / name).write_bytes(name.encode())
+                shutil.copyfile(ort / "lib" / name, installed / "bin" / name)
+            (installed / "bin/live-latent-lab-sight.dll").write_bytes(b"fixture module")
+            stage = work / "stage"
+            hook.stage(ROOT, installed, stage, "windows-x64", "32.2.0")
+            asset = installed / "data/sight-gpu-detail.effect"
+            self.assertEqual(digest(stage / "data/sight-gpu-detail.effect"), digest(files["sight-gpu-detail.effect"]))
+            asset.unlink()
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                hook.stage(ROOT, installed, work / "missing", "windows-x64", "32.2.0")
+            asset.write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "asset changed"):
+                hook.stage(ROOT, installed, work / "modified", "windows-x64", "32.2.0")
+            shutil.copyfile(files["sight-gpu-detail.effect"], asset)
+            (installed / "data/unreviewed.effect").write_bytes(b"unexpected")
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                hook.stage(ROOT, installed, work / "unexpected", "windows-x64", "32.2.0")
+
     def test_generated_cmake_script_uses_portable_paths(self):
         helper = PureWindowsPath(r"D:\a\sight project\cmake\obs-api-version.cmake")
         header = PureWindowsPath(r"C:\Users\Runner\Temp\obs-config.h")

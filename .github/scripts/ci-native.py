@@ -48,7 +48,7 @@ def stage(root, installed, stage_root, target, version):
                  'licenses/libfacedetection/LICENSE': root / 'src/3rdparty/libfacedetection/LICENSE',
                  'licenses/tinygltf/LICENSE': root / 'src/vrm/vendor/tinygltf-LICENSE', 'licenses/stb/LICENSE': root / 'src/vrm/vendor/stb-LICENSE',
                  'licenses/nlohmann-json/LICENSE': work / 'json/LICENSE.MIT'}
-    for name in ('locale/en-US.ini','presets/anime.json','sight-depth-camera.effect','sight-privacy-conceal.effect','sight-spatial-motion.effect','sight-subject-matte.effect','sight-text-obfuscation.effect','sight-tracking-overlay.effect'):
+    for name in ('locale/en-US.ini','presets/anime.json','sight-gpu-detail.effect','sight-depth-camera.effect','sight-privacy-conceal.effect','sight-spatial-motion.effect','sight-subject-matte.effect','sight-text-obfuscation.effect','sight-tracking-overlay.effect'):
         inventory[name] = root / 'data' / name
     paths = {module} | {installed / 'bin' / n for n in runtime} | {installed / 'data' / n for n in inventory}
     entries = list(installed.rglob('*'))
