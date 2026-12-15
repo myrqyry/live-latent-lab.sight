@@ -19,9 +19,14 @@ Neither test demonstrates stable FPS or true 3-D camera geometry on a live feed.
 
 ## Cadence and temporal smoothing
 
-Capture at most once every 1, 2, 4, or 8 **OBS render frames**; the worker never
-runs more than one inference concurrently. If inference takes longer than the
-cadence, the worker naturally runs slower.
+Capture at most once every 1, 2, 4, or 8 **OBS render frames**. The
+graphics thread stages the capture and maps it only on a later OBS video
+frame. Ordinary depth allows one in-flight inference plus a single
+replaceable pending frame; completing inference never overwrites the
+newer pending pixels. Exact-content reuse retains serial admission.
+The queue stays bounded when inference takes longer than the capture
+cadence. Graphics-driver mapping can still block; this is not zero-copy
+capture or a render-deadline guarantee.
 
 Temporal smoothing blends the last completed depth image into each **new**
 inference result. Intermediate OBS frames reuse the most recent texture.
@@ -55,7 +60,13 @@ already initialized model or reset unrelated controls. The geometry policy
 unit test covers initial/unchanged/unknown/resized dimensions, and the
 isolated native OBS test verifies a real resize without old-mask pixels.
 
-The temporal policy unit test verifies exact blending and frame cadence.
+The temporal policy unit test verifies exact blending, cadence, queue
+admission, and safe recycling of occupied/unoccupied input buffers.
+The real-model test `sight_depth_deferred_stage_obs` checks the
+`sight_depth_stage_stats_v1` procedure, successful submissions, no
+same-video-frame maps, and a bounded stage ticket. The buffer-reuse,
+resize, exact-content reuse and shared GPU-map tests exercise the same
+production module.
 The OBS shader tests verify depth-map and fog modes with real ONNX inference.
 Two additional real ONNX + OBS/Xvfb regressions exercise failure cases:
 

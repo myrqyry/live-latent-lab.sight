@@ -85,6 +85,9 @@ deadline on the tested GPU. This is backend/model-specific synthetic evidence,
 not universal zero-copy inference or a live streaming benchmark.
 
 Depth Camera retains its last successfully uploaded R8 visualization map.
+Capture readback is deferred to a later OBS video frame. Ordinary depth
+uses one replaceable pending input while inference runs; exact-content
+reuse retains serial admission.
 Byte-identical inference results reuse it without another GPU transfer;
 freshness, generation checks and the shared CPU depth ABI remain unchanged.
 See [depth frame exchange](docs/cuda-texture-interop.md#depth-camera-frame-exchange)

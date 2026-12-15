@@ -11,6 +11,15 @@ int main()
         lll::depth_capture_due(13,next) ||
         !lll::depth_capture_due(14,next))
         return 1;
+    // A slow worker must not swap its completed pixels over a newer
+    // queued frame; the pending buffer and its metadata are one mailbox.
+    std::vector<uint8_t> completed{1,2,3}, pending{4,5,6};
+    lll::recycle_depth_input(completed,pending,true);
+    if(pending!=std::vector<uint8_t>{4,5,6})return 1;
+    lll::recycle_depth_input(completed,pending,false);
+    if(pending!=std::vector<uint8_t>{1,2,3})return 1;
+    if(!lll::depth_can_queue(false,false,true)||lll::depth_can_queue(true,false,false)||
+       lll::depth_can_queue(true,true,true)||!lll::depth_can_queue(true,true,false))return 1;
     std::vector<uint8_t> fresh{100,255,0}, prior{200,0,255};
     lll::blend_depth_result(fresh, prior, 75);
     if (fresh != std::vector<uint8_t>{175,64,191})

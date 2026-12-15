@@ -5,8 +5,23 @@
 #include <vector>
 
 namespace lll {
+// Ordinary depth permits a single replaceable pending frame while the
+// worker runs. Exact reuse retains the serial admission policy to avoid
+// speculative captures of content already being inferred.
+inline bool depth_can_queue(bool serial,bool wants_frame,bool pending)
+{
+    return !serial||(wants_frame&&!pending);
+}
+// Worker completion can recycle its local buffer only if it cannot
+// overwrite a pending frame. Caller holds the input mutex.
+inline void recycle_depth_input(std::vector<uint8_t>& completed,
+                                std::vector<uint8_t>& pending,bool occupied)
+{
+    if(!occupied)completed.swap(pending);
+}
+
 // Gate new inference inputs by the number of OBS renders, not wall-clock
-// spinning on the graphics thread. In-flight inference separately gates.
+// spinning on the graphics thread.
 inline bool depth_capture_due(uint64_t render_index, uint64_t next_allowed)
 {
     return render_index >= next_allowed;

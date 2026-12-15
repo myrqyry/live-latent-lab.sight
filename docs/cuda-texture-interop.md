@@ -153,6 +153,14 @@ if busy, defer the change and pass through rather than wait or display
 a mismatched map. Generation checks discard obsolete captures/results
 and prevent displaying an obsolete texture.
 
+The graphics capture uses one deferred staging ticket. Mapping happens
+on a later OBS video frame; expired or generation/geometry-mismatched
+tickets are discarded. Ordinary depth overlaps capture with a single
+inference worker using one replaceable pending input. Exact-content
+reuse retains serial admission and certified source revision checks.
+This bounds pending work without changing the shared depth ABI. It
+does not eliminate graphics-driver readback stalls.
+
 Actual Depth Anything V2 inference in OBS passed on CPU and CUDA
 (320x180 source; 252x140 inference). Eight counted capacity growth
 requests remained unchanged across eight completed frames. Changing

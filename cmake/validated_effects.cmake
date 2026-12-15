@@ -1288,6 +1288,14 @@ if(SIGHT_ANIMEGAN_MODEL)
                     TIMEOUT 90
                     ENVIRONMENT
                       "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_DEPTH_EDGE=252;SIGHT_SMOKE_DEPTH_CADENCE=4;SIGHT_SMOKE_DEPTH_SMOOTH=65")
+                add_test(NAME sight_depth_deferred_stage_obs
+                    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                        "$<TARGET_FILE:sight_obs_effect_render_smoke>"
+                        "$<TARGET_FILE:live-latent-lab-sight>"
+                        "${SIGHT_DEPTH_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                set_tests_properties(sight_depth_deferred_stage_obs PROPERTIES
+                    TIMEOUT 90 ENVIRONMENT
+                    "SIGHT_SMOKE_WIDTH=750;SIGHT_SMOKE_HEIGHT=1000;SIGHT_SMOKE_EFFECT=lll.sight.depth_filter;SIGHT_SMOKE_DEPTH_EDGE=252;SIGHT_SMOKE_DEPTH_CADENCE=4;SIGHT_SMOKE_DEPTH_SMOOTH=65;SIGHT_SMOKE_DEPTH_STAGE=1")
                 # Verify that an old map cannot remain on screen indefinitely
                 # after inference stops. Native output must fail open.
                 add_test(NAME sight_depth_obs_expired_passthrough

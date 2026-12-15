@@ -3960,6 +3960,28 @@ int main(int argc, char **argv)
             return 1;
         }
     }
+    if(std::getenv("SIGHT_SMOKE_DEPTH_STAGE")){
+        int64_t staged=0,mapped=0,same=0,pending=0,submitted=0;
+        bool called=false;
+        auto end=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        while(std::chrono::steady_clock::now()<end){
+            calldata_t d{};
+            called=proc_handler_call(obs_source_get_proc_handler(filter),"sight_depth_stage_stats_v1",&d);
+            staged=calldata_int(&d,"staged");mapped=calldata_int(&d,"mapped");
+            same=calldata_int(&d,"same_frame");pending=calldata_int(&d,"pending");
+            submitted=calldata_int(&d,"submitted");calldata_free(&d);
+            if(!called||submitted>=3)break;
+            if(!render_image(source,current))break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        }
+        bool pass=called&&submitted>=3&&mapped>=submitted&&staged>=mapped&&
+                  same==0&&pending>=0&&pending<=1;
+        std::cout<<"DEPTH_STAGE_NATIVE staged="<<staged<<" mapped="<<mapped
+                 <<" same_frame="<<same<<" pending="<<pending<<" submitted="<<submitted
+                 <<" pass="<<pass<<"\n";
+        if(!pass){obs_source_filter_remove(source,filter);obs_source_release(filter);
+            obs_source_release(source);obs_shutdown();return 1;}
+    }
     if(std::strcmp(selected_filter,"lll.sight.depth_filter")==0&&std::getenv("SIGHT_SMOKE_DEPTH_REUSE")){
         int64_t captures=0,completed=0,growths=0,uploads=0,loads=0;
         auto stats=[&]{
