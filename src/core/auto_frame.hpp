@@ -5,6 +5,7 @@
 // implementation uses an exact critically damped step, not its polynomial.
 #include "tasks_tracker.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -24,6 +25,29 @@ inline std::optional<FrameRect> subject_bounds(std::span<const TrackedPoint> poi
     }
     FrameRect r{x,y,right-x,bottom-y};
     return n>=3&&valid_subject(r)?std::optional<FrameRect>(r):std::nullopt;
+}
+// Worker-side foreground envelope. Reject sparse noise and trim at most
+// one percent of foreground mass on each edge. No per-pixel allocation.
+inline std::optional<FrameRect> matte_subject_bounds(std::span<const uint8_t> mask,
+        uint32_t w,uint32_t h,uint8_t threshold){
+    if(!w||!h||w>4096||h>4096||mask.size()!=size_t(w)*h||!threshold)return {};
+    std::array<uint32_t,4096> cols{},rows{};
+    size_t count=0;
+    for(uint32_t y=0;y<h;++y)for(uint32_t x=0;x<w;++x)
+        if(mask[size_t(y)*w+x]>=threshold){++cols[x];++rows[y];++count;}
+    if(count<std::max<size_t>(4,mask.size()/1000))return {};
+    if(count==mask.size())return FrameRect{};
+    const auto trim=count/100;
+    auto limits=[trim](const auto& hist,uint32_t n){
+        uint32_t lo=0,hi=n;size_t mass=0;
+        while(lo<hi&&mass+hist[lo]<=trim)mass+=hist[lo++];
+        mass=0;while(hi>lo&&mass+hist[hi-1]<=trim)mass+=hist[--hi];
+        return std::pair{lo,hi};
+    };
+    const auto [x,r]=limits(cols,w);
+    const auto [y,b]=limits(rows,h);
+    const FrameRect box{float(x)/w,float(y)/h,float(r-x)/w,float(b-y)/h};
+    return valid_subject(box)?std::optional<FrameRect>(box):std::nullopt;
 }
 enum class OutputAspect {Source,Portrait,Square,Landscape};
 struct FrameSize {uint32_t w,h;};

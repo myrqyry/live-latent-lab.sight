@@ -61,6 +61,26 @@ bool TrackingSignalBus::publish(const std::string& channel, uint64_t publisher,
     return true;
 }
 
+bool TrackingSignalBus::publish_matte(const std::string& channel,uint64_t publisher,
+    std::optional<FrameRect> bounds,uint32_t width,uint32_t height,
+    SourceIdentity source,Clock::time_point captured){
+    if(channel.empty()||channel.size()>MaxChannelLength||!publisher||!width||!height||
+       source==SourceIdentity{}||captured.time_since_epoch().count()<=0||
+       captured>Clock::now()||(bounds&&!valid_subject(*bounds)))return false;
+    auto snapshot=std::make_shared<TrackingSignal>();
+    snapshot->matte=true;snapshot->matte_bounds=bounds;snapshot->publisher=publisher;
+    snapshot->source=source;snapshot->source_width=width;snapshot->source_height=height;
+    snapshot->updated=captured;
+    std::shared_ptr<const TrackingSignal> retired;
+    auto& state=bus();std::lock_guard lock(state.mutex);
+    auto it=state.channels.find(channel);
+    if(it==state.channels.end()?state.channels.size()>=MaxChannels:it->second->publisher!=publisher)return false;
+    snapshot->sequence=state.next_sequence++;
+    retired=std::move(state.channels[channel]);
+    state.channels[channel]=std::move(snapshot);
+    return true;
+}
+
 bool TrackingSignalBus::publish_group(
     const std::array<std::string,3>& channels,
     uint64_t publisher, const std::array<TrackingData,3>& data,
@@ -127,7 +147,7 @@ std::shared_ptr<const TrackingSignal> read_snapshot(
         if(!lock.try_lock()) return {};
     } else lock.lock();
     const auto it=state.channels.find(channel);
-    if(it==state.channels.end() || Clock::now()-it->second->updated>max_age) return {};
+    if(it==state.channels.end() || it->second->matte || Clock::now()-it->second->updated>max_age) return {};
     return it->second;
 }
 }
@@ -171,7 +191,7 @@ FramingRead TrackingSignalBus::try_read_framing(const std::string& channel,
     }
     if(Clock::now()-s.updated>max_age)return FramingRead::Expired;
     if(s.kind==TrackingKind::Hand)return FramingRead::Unsupported;
-    out={subject_bounds(s.data.landmarks),s.source_width,s.source_height,s.publisher};
+    out={s.matte?s.matte_bounds:subject_bounds(s.data.landmarks),s.source_width,s.source_height,s.publisher};
     return FramingRead::Ready;
 }
 

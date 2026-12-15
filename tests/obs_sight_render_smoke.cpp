@@ -1150,6 +1150,93 @@ int main(int argc, char **argv)
         obs_shutdown();
         return 1;
     }
+    if(signal_receiver&&std::getenv("SIGHT_SMOKE_MATTE_FRAME")){
+        auto* cfg=obs_data_create();
+        obs_data_set_string(cfg,"model_path",argv[2]);
+        obs_data_set_int(cfg,"matte_view",4);
+        obs_data_set_string(cfg,"matte_framing_channel","test/matte");
+        obs_data_set_int(cfg,"matte_framing_threshold",128);
+        auto* producer=obs_source_create_private("lll.sight.u2net_filter","Matte framing producer",cfg);
+        obs_data_release(cfg);
+        if(!producer)return 1;
+        obs_source_filter_add(source,producer);
+        obs_source_inc_showing(source);obs_set_output_source(0,source);
+        auto snap=std::make_unique<sight_matte_v1>();
+        snap->abi_version=SIGHT_MATTE_ABI_V1;snap->struct_size=sizeof(*snap);
+        auto read=[&](){
+            calldata_t args{};
+            calldata_set_ptr(&args,"snapshot",snap.get());
+            calldata_set_int(&args,"max_age_ms",5000);
+            calldata_set_int(&args,"known_sequence",0);
+            const bool available=proc_handler_call(obs_source_get_proc_handler(producer),"sight_matte_read_v1",&args)&&calldata_bool(&args,"available");
+            calldata_free(&args);return available;
+        };
+        bool analysis_dry=false;
+        for(int i=0;i<250;++i){
+            if(render_image(source,current)&&current==baseline&&read()){analysis_dry=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        cfg=obs_source_get_settings(filter);
+        obs_data_set_bool(cfg,"auto_frame",true);
+        obs_data_set_string(cfg,"signal_channel","test/matte");
+        obs_data_set_int(cfg,"signal_max_age_ms",5000);
+        obs_data_set_double(cfg,"frame_margin",0);
+        obs_data_set_double(cfg,"frame_max_zoom",8);
+        obs_data_set_double(cfg,"frame_pan_seconds",0);obs_data_set_double(cfg,"frame_zoom_seconds",0);
+        obs_data_set_double(cfg,"frame_dead_zone",0);obs_data_set_double(cfg,"frame_hold_seconds",0);
+        obs_source_update(filter,cfg);obs_data_release(cfg);
+        obs_source_filter_add(source,filter);
+        auto* props=obs_source_properties(filter);
+        auto* list=obs_properties_get(props,"signal_channel");
+        bool picker=false;
+        for(size_t i=0;list&&i<obs_property_list_item_count(list);++i)
+            if(std::string(obs_property_list_item_string(list,i))=="test/matte"&&!obs_property_list_item_disabled(list,i))picker=true;
+        obs_properties_destroy(props);
+        bool crop_ok=false,dry=false;double error=255,extent=1;
+        size_t foreground=0;
+        for(int tries=0;tries<250&&analysis_dry&&!crop_ok;++tries){
+            if(render_image(source,current)&&read()){
+                // Independent percentile oracle: sort foreground coordinates
+                // instead of using the worker's row/column histogram.
+                std::vector<unsigned> xs,ys;
+                for(unsigned y=0;y<snap->height;++y)for(unsigned x=0;x<snap->width;++x)
+                    if(snap->pixels[size_t(y)*snap->width+x]>=128){xs.push_back(x);ys.push_back(y);}
+                foreground=xs.size();
+                if(foreground>=std::max<size_t>(4,size_t(snap->width)*snap->height/1000)){
+                    std::sort(xs.begin(),xs.end());std::sort(ys.begin(),ys.end());
+                    const auto trim=foreground/100,hi=foreground-1-trim;
+                    const double l=double(xs[trim])/snap->width,r=double(xs[hi]+1)/snap->width;
+                    const double t=double(ys[trim])/snap->height,b=double(ys[hi]+1)/snap->height;
+                    extent=std::clamp(std::max(r-l,b-t),.125,1.);
+                    const double x0=std::clamp((l+r)/2,extent/2,1-extent/2)-extent/2;
+                    const double y0=std::clamp((t+b)/2,extent/2,1-extent/2)-extent/2;
+                    error=0;
+                    for(unsigned j=0;j<H;++j)for(unsigned i=0;i<W;++i){
+                        const double u=std::clamp((x0+(i+.5)/W*extent)*W-.5,0.,double(W-1));
+                        const double v=std::clamp((y0+(j+.5)/H*extent)*H-.5,0.,double(H-1));
+                        unsigned a=unsigned(u),b=unsigned(v),a1=std::min(a+1,W-1),b1=std::min(b+1,H-1);
+                        for(unsigned k=0;k<3;++k){
+                            auto at=[&](unsigned px,unsigned py){return double(baseline[(size_t(py)*W+px)*4+k]);};
+                            const double expected=(at(a,b)*(1-(u-a))+at(a1,b)*(u-a))*(1-(v-b))+
+                                (at(a,b1)*(1-(u-a))+at(a1,b1)*(u-a))*(v-b);
+                            error+=std::abs(expected-current[(size_t(j)*W+i)*4+k]);
+                        }
+                    }
+                    error/=double(W)*H*3;crop_ok=extent<.98&&error<3&&current!=baseline;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        obs_source_set_enabled(producer,false);
+        for(int i=0;i<60&&!dry;++i){dry=render_image(source,current)&&current==baseline;std::this_thread::sleep_for(std::chrono::milliseconds(35));}
+        const bool pass=analysis_dry&&picker&&crop_ok&&dry;
+        std::cout<<"SIGHT_MATTE_FRAME_REAL analysis_dry="<<analysis_dry<<" picker="<<picker<<" foreground="<<foreground
+            <<" extent="<<extent<<" error="<<error<<" crop="<<crop_ok<<" loss_dry="<<dry<<" PASS="<<pass<<std::endl;
+        obs_set_output_source(0,nullptr);obs_source_dec_showing(source);
+        obs_source_filter_remove(source,filter);obs_source_release(filter);
+        obs_source_filter_remove(source,producer);obs_source_release(producer);
+        obs_source_release(source);obs_shutdown();return !pass;
+    }
     if(signal_receiver&&std::getenv("SIGHT_SMOKE_FRAME_ASPECT")){
         // Actual filter-chain dimensions and independent native-pixel crop
         // oracle. The input is a non-square real OBS image source.

@@ -156,6 +156,23 @@ int main() {
   sight::TrackingSignalBus::withdraw("camera/face",a);
   if(sight::TrackingSignalBus::try_read_framing("camera/face",300ms,framing,cam)!=FramingRead::Missing)
     return 49;
+  const auto now=std::chrono::steady_clock::now();
+  std::vector<uint8_t> mask(100*100,0);
+  for(unsigned y=20;y<80;++y)for(unsigned x=30;x<70;++x)mask[y*100+x]=255;
+  mask[0]=255;
+  auto bounds=sight::matte_subject_bounds(mask,100,100,128);
+  if(!bounds||std::abs(bounds->x-.3f)>.001f||std::abs(bounds->w-.4f)>.001f)return 50;
+  if(!sight::TrackingSignalBus::publish_matte("matte",a,bounds,640,360,cam,now))return 51;
+  if(sight::TrackingSignalBus::read_shared("matte",300ms)||sight::TrackingSignalBus::try_read_shared("matte",300ms))return 52;
+  if(sight::TrackingSignalBus::try_read_framing("matte",300ms,framing,cam)!=FramingRead::Ready||!framing.subject)return 53;
+  if(sight::TrackingSignalBus::try_read_framing("matte",300ms,framing,other)!=FramingRead::WrongSource)return 54;
+  if(sight::TrackingSignalBus::publish_matte("matte",b,bounds,640,360,cam,now))return 55;
+  if(!sight::TrackingSignalBus::publish_matte("matte",a,{},640,360,cam,now))return 56;
+  if(sight::TrackingSignalBus::try_read_framing("matte",300ms,framing,cam)!=FramingRead::Ready||framing.subject)return 57;
+  if(!sight::TrackingSignalBus::publish_matte("matte",a,bounds,640,360,cam,now-1s))return 58;
+  if(sight::TrackingSignalBus::try_read_framing("matte",300ms,framing,cam)!=FramingRead::Expired)return 59;
+  sight::TrackingSignalBus::withdraw("matte",a);
+  if(sight::TrackingSignalBus::try_read_framing("matte",300ms,framing,cam)!=FramingRead::Missing)return 60;
   std::cout << "PASS: timestamped face/body signal bus has independent copies, "
                "expiry,"
                " explicit no-subject, and single-owner channels\n";

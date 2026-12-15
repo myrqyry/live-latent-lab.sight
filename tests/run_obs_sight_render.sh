@@ -68,7 +68,9 @@ if [[ -n "${SIGHT_SMOKE_ROUTER_GATE:-}" ]] &&
     exit 1
 fi
 if [[ "${SIGHT_SMOKE_EFFECT:-}" == "lll.sight.tracking_receiver_filter" ]]; then
-    if [[ -n "${SIGHT_SMOKE_FRAME_ASPECT:-}" ]]; then
+    if [[ -n "${SIGHT_SMOKE_MATTE_FRAME:-}" ]]; then
+        grep -Eq "SIGHT_MATTE_FRAME_REAL .*PASS=1" "$log"
+    elif [[ -n "${SIGHT_SMOKE_FRAME_ASPECT:-}" ]]; then
         grep -Fq "SIGHT_FRAME_ASPECT_RESTORE PASS=1" "$log"
     elif [[ -n "${SIGHT_SMOKE_AUTO_FRAME:-}" ]]; then
         grep -Eq 'SIGHT_AUTO_FRAME_PIXELS .*PASS=1' "$log"

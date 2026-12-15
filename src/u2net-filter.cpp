@@ -28,6 +28,7 @@
 #include "core/shared_gpu_map.hpp"
 #include "core/sight_matte_gpu_v1.h"
 #include "core/subject_matte_history.hpp"
+#include "core/tracking_signal_bus.hpp"
 #ifdef SIGHT_HAVE_DENSE_FLOW
 #include "core/matte_local_motion.hpp"
 #endif
@@ -116,6 +117,13 @@ struct U2NetFilter : lll::SharedGpuMap {
     std::atomic<int64_t> last_reader_ns{0};
     std::atomic<uint64_t> exact_reuses{0};
     const uint64_t matte_stream=++matte_stream_sequence;
+    const uint64_t framing_publisher=sight::TrackingSignalBus::new_publisher_id();
+    std::string framing_channel;
+    uint8_t framing_threshold=128;
+    std::atomic<uint64_t> framing_revision{1};
+    uint64_t frame_framing_revision=0;
+    sight::SourceIdentity frame_source{};
+
     sight::interop::RevisionClient revision_client;
     uint64_t revision_binding=1;
     bool certified=false;
@@ -179,14 +187,16 @@ void resize_pixels(U2NetFilter* f,std::vector<uint8_t>&v,size_t n){
 }
 
 bool try_submit(U2NetFilter* f,uint64_t generation,uint32_t edge,uint32_t w,uint32_t h,
-                uint32_t sw,uint32_t sh,std::chrono::steady_clock::time_point captured,const MatteRevision& revision={}){
+                uint32_t sw,uint32_t sh,std::chrono::steady_clock::time_point captured,const MatteRevision& revision,sight::SourceIdentity source,uint64_t framing_revision){
     std::unique_lock lock(f->input_mutex,std::try_to_lock);
     if(!lock||!f->model_ready||f->load_requested||f->stopping||f->frame_pending||
        generation!=f->model_generation||edge!=f->capture_edge||
        f->capture_scratch.size()!=size_t(w)*h*4)return false;
     f->capture_scratch.swap(f->input_rgba);
     f->frame_width=w;f->frame_height=h;f->frame_source_width=sw;f->frame_source_height=sh;
-    f->frame_time=captured;f->frame_revision=revision;f->frame_pending=true;++f->captures;
+    f->frame_time=captured;f->frame_revision=revision;
+    f->frame_source=source;f->frame_framing_revision=framing_revision;
+    f->frame_pending=true;++f->captures;
     lock.unlock();f->frame_cv.notify_one();return true;
 }
 void rearm_capture(U2NetFilter*f,uint64_t generation){
@@ -221,6 +231,8 @@ bool observe_matte_target(U2NetFilter*f,obs_source_t*target,uint32_t w,uint32_t 
     if(!f->capture_target.bind(target))return false;
     f->capture_source_width=w;f->capture_source_height=h;
     if(!had_target)return true;
+    ++f->framing_revision;
+    sight::TrackingSignalBus::withdraw(f->framing_channel,f->framing_publisher);
     if(f->model_ready&&!f->load_requested){
         f->backend_status.health={};++f->model_generation;f->wants_frame=true;
     }
@@ -257,6 +269,10 @@ void worker_main(U2NetFilter *f)
         MatteRevision revision;
         uint64_t generation = 0;
         bool do_load = false;
+        sight::SourceIdentity frame_source{};
+        uint64_t framing_revision=0;
+        uint8_t framing_threshold=0;
+        bool publish_framing=false;
         {
             std::unique_lock lock(f->input_mutex);
             f->frame_cv.wait(lock, [&] {
@@ -280,6 +296,9 @@ void worker_main(U2NetFilter *f)
                 source_w = f->frame_source_width;
                 source_h = f->frame_source_height;
                 captured = f->frame_time;revision=f->frame_revision;
+                frame_source=f->frame_source;framing_revision=f->frame_framing_revision;
+                framing_threshold=f->framing_threshold;
+                publish_framing=f->matte_view==4&&!f->framing_channel.empty();
                 frame.swap(f->input_rgba);
                 f->frame_pending = false;
             }
@@ -346,6 +365,7 @@ void worker_main(U2NetFilter *f)
             blog(LOG_ERROR, "[Sight/U2Net] Actual subject mask inference failed: %ux%u", w, h);
             std::lock_guard lock(f->input_mutex);
             if (f->model_ready && generation == f->model_generation) {
+                sight::TrackingSignalBus::withdraw(f->framing_channel,f->framing_publisher);
                 f->backend_status.health.record(false,inference_ms,Clock::now());
                 f->shared_candidate=0;f->shared_prepared=0;
                 frame.swap(f->input_rgba);f->wants_frame = true;
@@ -399,6 +419,7 @@ void worker_main(U2NetFilter *f)
         const auto [sw,sh]=capture_dimensions(w,h,SIGHT_MATTE_MAX_EDGE);
         if(w!=sw||h!=sh)resize_pixels(f,compact,size_t(sw)*sh);
         compact_sampler.prepare(mask,w,h,sw,sh,compact);
+        const auto envelope=publish_framing?sight::matte_subject_bounds(compact.empty()?mask:compact,sw,sh,framing_threshold):std::optional<sight::FrameRect>{};
 
         // Inference only returns a small matte. Rendering later applies it to
         // the live original-resolution source entirely on the GPU, so no
@@ -408,6 +429,10 @@ void worker_main(U2NetFilter *f)
             std::lock_guard lock(f->input_mutex);
             if (generation != f->model_generation || !f->model_ready)
                 continue;
+            if(publish_framing&&framing_revision==f->framing_revision.load()&&f->matte_view==4&&
+               obs_source_enabled(f->context)&&!obs_source_removed(f->context))
+                sight::TrackingSignalBus::publish_matte(f->framing_channel,f->framing_publisher,
+                    envelope,source_w,source_h,frame_source,captured);
             std::lock_guard out_lock(f->output_mutex);
             f->output_mask.swap(mask);f->shared_mask.swap(compact);
             f->shared_width=sw;f->shared_height=sh;
@@ -624,10 +649,20 @@ void buffer_stats(void* data,calldata_t*d){
     calldata_set_int(d,"exact_reuses",f->exact_reuses.load());
 }
 
+void framing_enable_changed(void* data,calldata_t*){
+    auto* f=static_cast<U2NetFilter*>(data);
+    std::lock_guard lock(f->input_mutex);
+    ++f->framing_revision;
+    sight::TrackingSignalBus::withdraw(f->framing_channel,f->framing_publisher);
+}
 void *create(obs_data_t *settings, obs_source_t *context)
 {
     auto *f = new U2NetFilter;
     f->context = context;
+    f->framing_channel=obs_data_get_string(settings,"matte_framing_channel");
+    f->framing_threshold=uint8_t(std::clamp<int64_t>(obs_data_get_int(settings,"matte_framing_threshold"),1,255));
+    signal_handler_connect(obs_source_get_signal_handler(context),"enable",framing_enable_changed,f);
+
     sight_backend::register_snapshot(context,f);
     f->treatment_mode = std::clamp(
         static_cast<int>(obs_data_get_int(settings, TREATMENT_MODE)), 0, MAX_TREATMENT);
@@ -712,6 +747,8 @@ void destroy(void *data)
     f->frame_cv.notify_one();
     if (f->worker.joinable())
         f->worker.join();
+    signal_handler_disconnect(obs_source_get_signal_handler(f->context),"enable",framing_enable_changed,f);
+    sight::TrackingSignalBus::withdraw(f->framing_channel,f->framing_publisher);
 
     obs_enter_graphics();
     release_shared_texture(f);
@@ -751,6 +788,13 @@ void update(void *data, obs_data_t *settings)
     const bool exact=obs_data_get_bool(settings,"exact_static_matte");
     {
         std::lock_guard lock(f->input_mutex);
+        const std::string channel=obs_data_get_string(settings,"matte_framing_channel");
+        const auto threshold=uint8_t(std::clamp<int64_t>(obs_data_get_int(settings,"matte_framing_threshold"),1,255));
+        if(channel!=f->framing_channel||threshold!=f->framing_threshold||view!=f->matte_view.load()){
+            ++f->framing_revision;
+            sight::TrackingSignalBus::withdraw(f->framing_channel,f->framing_publisher);
+            f->framing_channel=channel;f->framing_threshold=threshold;
+        }
         const bool reload=selected!=f->requested_path||family!=f->requested_family||device!=f->device||flow_path!=f->requested_flow;
         const bool policy_changed=exact!=f->exact_static||
             ((exact||f->exact_static)&&(retention!=f->retention||view!=f->matte_view));
@@ -759,6 +803,8 @@ void update(void *data, obs_data_t *settings)
         if(f->motion_local.exchange(obs_data_get_bool(settings,"matte_motion_local"))!=obs_data_get_bool(settings,"matte_motion_local"))f->reset_history=true;
         f->matte_view=view;f->exact_static=exact;
         if(!reload&&!policy_changed)return;
+        ++f->framing_revision;
+        sight::TrackingSignalBus::withdraw(f->framing_channel,f->framing_publisher);
         if(reload||!f->model_ready){
             f->requested_path=selected;
             f->requested_family=family;
@@ -803,6 +849,8 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_bool(settings,"matte_motion_local",false);
     obs_data_set_default_bool(settings,"exact_static_matte",false);
     obs_data_set_default_int(settings, "matte_view", 0);
+    obs_data_set_default_string(settings,"matte_framing_channel","");
+    obs_data_set_default_int(settings,"matte_framing_threshold",128);
 }
 
 // OBS uses the final obs_properties_add_path argument as the Browse dialog's
@@ -930,6 +978,9 @@ obs_properties_t *properties(void *data)
     obs_property_list_add_int(view, "Original source", 4);
     obs_property_set_long_description(view,
         "Changes this filter's actual video output. Select Normal treatment before streaming.");
+    auto* channel=obs_properties_add_text(p,"matte_framing_channel","Framing channel (Original source view)",OBS_TEXT_DEFAULT);
+    obs_property_set_long_description(channel,"In Original source view, publish foreground bounds for Auto Frame. Empty disables publication. No additional inference.");
+    obs_properties_add_int_slider(p,"matte_framing_threshold","Framing foreground threshold",1,255,1);
     return p;
 }
 
@@ -1026,6 +1077,9 @@ void render(void *data, gs_effect_t *)
         matte_view!=4&&f->output_texture&&f->texture_generation==generation;
     if (!exact_texture()&&!pending&&f->model_ready && f->wants_frame.exchange(false)) {
         const auto captured=std::chrono::steady_clock::now();
+        const auto frame_framing_revision=f->framing_revision.load();
+        const char* uuid=obs_source_get_uuid(parent);
+        const auto frame_source=sight::source_identity(uuid?uuid:"");
         bool submitted = false;
         if(reusable)native_texture=capture_full(f,target,width,height);
         if (!f->capture)
@@ -1075,7 +1129,7 @@ void render(void *data, gs_effect_t *)
                             MatteRevision tag{};
                             if(content.valid()&&obs_filter_get_target(f->context)==target&&
                                obs_filter_get_parent(f->context)==parent&&f->revision_client.read_bound(target,width,height)==content)tag=current;
-                            submitted=try_submit(f,generation,edge,pw,ph,width,height,captured,tag);
+                            submitted=try_submit(f,generation,edge,pw,ph,width,height,captured,tag,frame_source,frame_framing_revision);
                         }
                         gs_stagesurface_unmap(f->stage);
                     }

@@ -224,9 +224,9 @@ obs_properties_t* properties(void* data) {
     auto* p=obs_properties_create();
     auto* f=static_cast<Receiver*>(data);
     auto* channel=sight::discovery::add_picker(p,f?f->context:nullptr,
-        Channel,"Receive tracking channel","face");
+        Channel,"Receive tracking channel","face",{},true);
     obs_property_set_long_description(channel,
-        "Read the named Face/Body/Hand Motion publisher in this OBS process. "
+        "Read the named Face/Body/Hand Motion or framing matte publisher in this OBS process. "
         "No additional MediaPipe inference. Coordinates are normalized to "
         "the publisher's video; align sources for accurate overlay.");
     obs_properties_add_int_slider(p,Timeout,"Signal expiry (ms)",100,5000,50);
@@ -237,7 +237,7 @@ obs_properties_t* properties(void* data) {
     obs_property_list_add_int(size,"1024 px",1024);
     auto* framing=obs_properties_create();
     obs_properties_add_text(framing,"frame_help",
-        "Uses the selected Face, Body or WholeBody channel. Place after its tracking filter on the same camera, turn off the producer overlay, and keep matching coordinates. No additional model. Choose source aspect or a cropped output format; SDR tracking only.",OBS_TEXT_INFO);
+        "Uses the selected Face, Body, WholeBody or Matte channel. Place after its tracking filter on the same camera, turn off the producer overlay, and keep matching coordinates. No additional model. Choose source aspect or a cropped output format; SDR tracking only.",OBS_TEXT_INFO);
     obs_properties_add_text(framing,"frame_status",status_label(current_status(f)),OBS_TEXT_INFO);
     obs_properties_add_button2(framing,"frame_status_refresh","Refresh camera status",refresh_frame_status,f);
     auto* aspect=obs_properties_add_list(framing,"frame_output_aspect","Output aspect",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);

@@ -1593,6 +1593,14 @@ if(SIGHT_MEDIAPIPE_WHEEL AND SIGHT_XVFB_RUN AND TARGET sight_obs_effect_render_s
         endif()
     endforeach()
 endif()
+if(SIGHT_XVFB_RUN AND TARGET sight_obs_effect_render_smoke AND SIGHT_IMAGE_SOURCE_MODULE AND SIGHT_U2NET_MODEL AND SIGHT_MEDIAPIPE_TEST_IMAGE)
+    add_test(NAME sight_autoframe_matte_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_obs_effect_render_smoke>" "$<TARGET_FILE:live-latent-lab-sight>"
+            "${SIGHT_U2NET_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_autoframe_matte_obs PROPERTIES TIMEOUT 90 ENVIRONMENT
+        "SIGHT_SMOKE_EFFECT=lll.sight.tracking_receiver_filter;SIGHT_SMOKE_MATTE_FRAME=1;SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
+endif()
 # Model-free output-dimension and native-pixel framing oracle.
 if(SIGHT_XVFB_RUN AND TARGET sight_obs_effect_render_smoke AND SIGHT_IMAGE_SOURCE_MODULE)
     add_test(NAME sight_autoframe_output_aspects_obs

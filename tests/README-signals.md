@@ -206,3 +206,14 @@ image can differ from directly drawing an upstream source at a
 reduced resolution, particularly for resolution-dependent shaders.
 Bitwise inference equivalence for arbitrary source chains and
 physical GPU performance are not established. No install or push.
+
+
+## Matte framing channels
+
+`sight_tracking_signal_bus_unit` checks sparse-edge trimming, source
+identity, capture-time expiry, channel ownership and isolation from
+landmark snapshots for matte observations. The native
+`sight_autoframe_matte_obs` case checks Cutout in Original source view,
+receiver channel discovery, actual crop pixels and producer-disable
+fallback. See [Auto Frame](../docs/autoframing.md) for setup and fixture
+requirements.

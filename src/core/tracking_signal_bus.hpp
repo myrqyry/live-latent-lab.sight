@@ -30,6 +30,8 @@ struct TrackingSignal {
     uint64_t publisher = 0;
     SourceIdentity source{};
     std::chrono::steady_clock::time_point updated{};
+    bool matte=false;
+    std::optional<FrameRect> matte_bounds;
 };
 
 struct FramingSignal {
@@ -46,6 +48,9 @@ public:
     static bool publish(const std::string& channel, uint64_t publisher,
                         TrackingKind kind, const TrackingData& points,
                         uint32_t width, uint32_t height, SourceIdentity source={});
+    static bool publish_matte(const std::string& channel,uint64_t publisher,
+        std::optional<FrameRect> bounds,uint32_t width,uint32_t height,
+        SourceIdentity source,std::chrono::steady_clock::time_point captured);
     // Atomic preflight + publication of three synchronized Holistic output
     // modalities. Readers see each publication with the same updated time,
     // and a collision on ANY channel rejects the whole group.
