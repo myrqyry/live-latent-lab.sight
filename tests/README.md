@@ -23,6 +23,19 @@ The validated Linux build registers model-free checks and conditionally
 registers real-model and OBS graphics tests. The experimental full build
 contains the older LiteRT, Stable Diffusion and other processor tests.
 
+## Motion, framing and deferred depth regression
+
+In the configured Linux build, use:
+
+    ctest --test-dir build-public -R 'sight_legacy_optical_flow_unit|sight_auto_frame_unit|sight_autoframe_output_aspects_obs|sight_autoframe_real_obs|sight_depth_temporal_policy|sight_depth_deferred_stage_obs' --output-on-failure --no-tests=error
+
+The model-free aspect test needs the OBS image-source module; the
+real framing and depth tests require their model/runtime fixtures.
+Inspect the registered names before claiming coverage. The named CI
+report requires all 60 model-free inventory entries even though the
+workflow floor is 59. Additional registered cases must pass too.
+See the [qualification record](../.github/scripts/SHARED-CI.md#december-15-2026-checkpoint).
+
 ## Default validated-effects tests
 
 Follow the [Linux build prerequisites](../README.md#build-and-verify), then

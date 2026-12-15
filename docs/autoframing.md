@@ -36,7 +36,7 @@ the public implementation.
     cmake --build build-public -j2
     ctest --test-dir build-public -R 'sight_auto_frame_unit|sight_autoframe_output_aspects_obs|sight_autoframe_real_obs|sight_tracking_signal_bus_unit|sight_signals_obs_face_receiver|sight_tasks_123_obs_static_face|sight_tasks_123_obs_perceptual_face|sight_release_safety' --output-on-failure
 
-Seven configured tests passed on Linux. Real MediaPipe face inference
+The earlier seven-case qualification passed on Linux. Real MediaPipe face inference
 published 478 landmarks; the actual OBS crop matched a separate CPU
 bilinear oracle (mean absolute RGB error 0.287053 versus 55.6097 for
 dry comparison). A foreign camera with the same file and dimensions
@@ -51,6 +51,11 @@ and checks dimension restoration. The real face-tracking test also
 checks portrait crop pixels and wrong-camera aspect fitting. These
 tests require the configured OBS image-source module; the aspect-only
 case needs no model weights.
+
+At source checkpoint c4643e7 (December 15, 2026), the geometry unit,
+model-free output-aspect render and real landmark-driven OBS framing
+regressions passed in the expanded local configuration. See the
+[shared qualification record](../.github/scripts/SHARED-CI.md#december-15-2026-checkpoint).
 
 ## Provenance
 

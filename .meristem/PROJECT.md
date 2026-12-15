@@ -26,6 +26,17 @@ lll.sight is a native OBS Studio plugin for live computer vision, visual effects
 - Check the configured suite with `ctest --test-dir build-public --output-on-failure` and packaging with `./tools/verify-release-stage.sh build-public`. Use [tests/README.md](../tests/README.md) for model and fixture setup and how to list the cases enabled for a build.
 - Distinguish model-free regression, real-model parity, isolated OBS rendering, and package qualification. Identify the build, provider, and fixtures behind each result; a historical pass does not qualify a changed tree or another platform.
 
+## December 15 qualification boundary
+
+The public source checkpoint c4643e7 includes fractional legacy flow,
+aspect-aware Auto Frame and deferred Depth Camera mapping with one
+replaceable pending input (serial admission for exact reuse). The
+expanded local configuration passed 14 focused tests; 208 registered
+cases are not a full fresh pass. Prior hosted evidence at 599fa12
+covers seven of eight SDK/host jobs; the eighth was cancelled.
+See [shared CI](../.github/scripts/SHARED-CI.md#december-15-2026-checkpoint).
+Keep model/runtime redistribution approval separate from staging.
+
 ## Open structural uncertainty
 
 - Technical qualification is narrower than public release clearance. Track platform support and redistribution gaps in [release readiness](../docs/release-readiness.md) and [release status](../RELEASE_STATUS.md).

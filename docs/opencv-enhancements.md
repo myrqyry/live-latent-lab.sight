@@ -20,12 +20,25 @@ neural segmentation, denoising, or depth inference. The existing
 Preprocessors worker handles capture, processing and stale-output
 rejection. No GPU implementation is claimed for these CPU algorithms.
 
-The shared DenseMotion estimator now compares the full grayscale pixel
+The shared DenseMotion estimator compares the full grayscale pixel
 content before running DIS. Identical images take the exact zero-motion
 path, including noncontiguous row layouts. The existing cell bounds,
 texture threshold and minimum coverage still apply; flat input does
 not become a valid motion estimate. Different images continue through
 bidirectional optical flow and residual rejection unchanged.
+
+## Separate block-matching flow primitive
+
+The legacy OpticalFlow class uses SAD block matching. Its optional
+subpixel configuration (off by default) refines each axis by a
+three-sample parabolic fit, bounded to half a pixel. Exact matches,
+ambiguous minima, flat costs and invalid neighboring blocks retain
+the integer result. KeyframeManager can trigger a keyframe when finite
+motion exceeds a positive configured threshold, in addition to scene
+change and frame cadence. These helpers are distinct from the public
+Spatial Motion DIS estimator and the ONNX Longpipe graph; this does
+not add a user-facing DIS subpixel control or change Longpipe weights.
+The sight_legacy_optical_flow_unit regression covers the primitive.
 
 ## Qualification
 

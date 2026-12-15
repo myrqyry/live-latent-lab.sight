@@ -7,7 +7,7 @@
 - SHA256: `afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c`
 - Preprocessing: RGB / 255; ImageNet mean/std; NCHW float32; both dimensions multiples of 14.
 - Output: `predicted_depth` float32 [1,H,W], normalized by frame to relative [0,255], nearer values generally brighter.
-- Runtime: CPU ONNX Runtime 1.17.1, actual GPU execution **not** implemented.
+- Original model qualification: CPU ONNX Runtime 1.17.1. Optional CUDA session and device-I/O paths have separate qualification; see [CUDA runtime](../docs/onnx-cuda.md) and [texture/tensor interop](../docs/cuda-texture-interop.md).
 
 A model with the same shape is *not* automatically compatible. The source's
 input/output names are checked; it does not enable every depth model variant.
@@ -44,7 +44,7 @@ between model updates nor establishes improved visual quality on live footage.
 Because per-frame depth is min/max normalized, temporal smoothing can soften
 but cannot eliminate all scale drift.
 
-The filter now also has bounded result freshness. The **Discard depth if no
+The filter has bounded result freshness. The **Discard depth if no
 fresh result for** control defaults to 5 seconds (2/5/10/20 seconds, or
 Never). A real successful inference updates the monotonic completion time;
 while the worker is stalled, the last result is shown only until it expires,
@@ -53,7 +53,7 @@ capture timestamps, so it does not eliminate the lag of a long-running
 inference. The output-age unit test covers exact boundary, absence of a
 successful result, indefinite retention and invalid/reversed clock values.
 
-Changing the target OBS source dimensions also invalidates the previously
+Changing the target OBS source dimensions invalidates the existing
 inferred depth texture, queued frame and stale in-flight generation, and
 immediately passes through the resized source. It does **not** reload an
 already initialized model or reset unrelated controls. The geometry policy
@@ -90,9 +90,7 @@ provenance needs reconciliation before deployment. The isolated test proves
 the built `.so` renders correctly, not that the installed binary changed.
 The image-source test also exercises a real Image input and 336-pixel detail.
 
-The next step toward truly modular vision effects is to publish this validated
-depth texture as a shared signal instead of running the same depth model once
-per effect; no such shared graph is claimed to exist yet.
+Depth publishes bounded CPU snapshots and optional borrowed GPU maps for compatible consumers. See [shared GPU map v2](../docs/shared-gpu-map-v2.md) for demand, lifetime and identity checks. This is not an arbitrary shared inference graph or a guarantee that all consumers reuse one model.
 
 A separate Depth Anything 3 / C++-ggml feasibility comparison was
 performed without changing this working filter. Its research note was

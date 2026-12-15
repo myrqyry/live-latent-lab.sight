@@ -9,8 +9,9 @@ separate from the experimental all-effects build.
 ## Candidate first-release scope
 
 - **Target:** Linux x86_64 and OBS Studio/libobs API 32.x. The working
-  desktop reference is OBS 32.2.0. Windows, macOS, and OBS 33 have not been
-  certified by the current build or tests.
+  desktop reference is OBS 32.2.0. Shared hosted builds cover OBS 33,
+  Windows and macOS at specific revisions; native interactive rendering and
+  redistribution remain separate gates. See [shared CI](../.github/scripts/SHARED-CI.md).
 - **Holistic tracking:** 1.2.3-only filter has isolated OBS acceptance
   for three synchronized channels, opt-in same-source overlays (All,
   Face, Body, Hands), passthrough when disabled, live setting changes,
