@@ -1,7 +1,6 @@
 # MediaPipe 1.2.3 in Sight (Linux x86_64)
 
-**Status: verified in a development build, not installed into the normal OBS
-session.** Sight can load either its known legacy Tasks C library or the
+**Platform: qualified Linux x86_64 native C runtime.** Sight can load either its known legacy Tasks C library or the
 official MediaPipe **1.2.3** manylinux x86_64 C library. The correct ABI
 is selected by the runtime's known file size; the CMake packager also
 requires the full SHA-256. Unknown builds are rejected, not guessed.
@@ -22,8 +21,8 @@ A fresh OBS configuration automatically discovers the versioned sibling
 library. Users supply their model, not a runtime path. The staged face
 and Holistic regressions use an isolated configuration and no explicit
 MediaPipe runtime setting. Existing explicitly saved settings are
-preserved. Windows/macOS runtime packs and saved-path migration are
-not qualified by this change.
+preserved unless a shared override is explicitly configured; their stored
+values are retained. Windows/macOS runtime packs are not qualified.
 
 **Privacy and release boundary:** the official wheel's LICENSE is Apache
 2.0 and its NOTICE contains third-party notices and a MediaPipe Tasks
@@ -73,11 +72,15 @@ Verify independently if desired:
 
     sha256sum /full/path/to/1.2.3/libmediapipe.so
 
-In OBS, select that file in the **MediaPipe Tasks C runtime** field of a
-Sight Face, Body, Hand or Holistic Tracking filter. Keep selecting your own local
-Face/Pose/Gesture .task model in the separate model field. **Sight never
-bundles or downloads model weights.** The original legacy runtime remains
-a supported alternative for existing scenes.
+In OBS, use **Settings → Live Latent Lab → lll.sight → MediaPipe 1.2.3
+runtime (all trackers)** to select that verified file once. The override
+applies to unified Tracking instances on their next update or creation.
+With no override (or without the Settings page), use the existing
+per-filter runtime selector or automatic sibling discovery. See
+[shared settings](plugin-settings.md). Select each local .task or
+compatible object model separately. The known legacy runtime remains
+an option for compatible Face, Body and Hands modes. Sight does not
+bundle or automatically download model weights.
 
 Don't rename the wheel to .so, copy the entire wheel into the plugin
 folder, or overwrite a loaded runtime while OBS is running.

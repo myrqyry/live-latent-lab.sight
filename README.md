@@ -198,6 +198,8 @@ models, tracker modes, thresholds and signal channels remain independent.
 The runtime selection checks the supported host, ELF header and exact
 ABI-family size; actual runtime loading still determines compatibility. Build with
 `-DSIGHT_SETTINGS_PAGE=OFF` to omit this optional Qt integration.
+See [plugin settings](docs/plugin-settings.md) for setup, precedence,
+validation and Reset behavior.
 The OBS 32.2 dialog integration uses a private widget layout and is not an
 official frontend API; other versions are unqualified.
 

@@ -1,5 +1,24 @@
 # Tests
 
+## Shared settings checks
+
+In a Settings-enabled Linux build with the corresponding tests registered
+(see `ctest --test-dir <build> -N`), run:
+
+```sh
+ctest --test-dir build-public -R '^sight_(plugin_settings_page|settings_native_picker|shared_runtime_settings)$' --output-on-failure
+```
+
+Replace `build-public` with the actual configured build directory. The
+tests use the native Qt Settings attachment convention and real module
+properties. `sight_shared_runtime_settings` checks valid/invalid
+shared MediaPipe selections, tracking mode visibility and Reset with an
+isolated configuration. Its size/header fixture is not an inference
+runtime. In expanded builds that do not register the CTest target,
+compile `tests/verify-shared-runtime-settings.cpp` against the matching
+libobs and Qt6 Widgets SDK and pass the built module and data directory
+to the executable under Xvfb. See [plugin settings](../docs/plugin-settings.md).
+
 The validated Linux build registers model-free checks and conditionally
 registers real-model and OBS graphics tests. The experimental full build
 contains the older LiteRT, Stable Diffusion and other processor tests.

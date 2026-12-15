@@ -8,7 +8,7 @@ Default model browser location on Linux (created on first use):
 
     ~/.config/obs-studio/plugin_config/live-latent-lab-sight/models/
 
-The model picker opens this writable plugin-owned directory when no custom library is configured. You can use any stable local folder. The OBS file picker does not require a
+The model picker opens this writable plugin-owned directory when no custom library is configured. See [plugin settings](plugin-settings.md) for shared runtime configuration and browsing roots. You can use any stable local folder. The OBS file picker does not require a
 specific model filename, but the correct model **architecture and format** are
 important.
 
@@ -80,7 +80,7 @@ The candidate build's **lll.sight Tracking → Holistic**
 OBS filter uses the [official Holistic float16 bundle](https://storage.googleapis.com/mediapipe-models/holistic_landmarker/holistic_landmarker/float16/latest/holistic_landmarker.task).
 Download it manually and select it in the model picker. In a Settings-enabled
 build, choose the verified native MediaPipe 1.2.3 runtime once in
-**OBS Settings → lll.sight → MediaPipe 1.2.3 runtime (all trackers)**.
+**OBS Settings → Live Latent Lab → lll.sight → MediaPipe 1.2.3 runtime (all trackers)**.
 When no shared path is configured, the legacy per-filter runtime picker
 and automatic discovery remain available.
 One graph emits face, pose and both hands but **no classified gestures**.
@@ -95,8 +95,9 @@ SHA256 40338edf5ec70d43e318b0a716a84d4564cd1802759a7a07170c7e43796dbf58.
 Save it as efficientdet_lite0.tflite in the persistent Sight models
 folder above (or choose it in the filter picker). The model is user-owned
 and **never bundled into plugin builds**. The verified native MediaPipe
-1.2.3 runtime is selected from the already installed Sight plugin
-directory; the legacy MediaPipe C runtime is not compatible.
+1.2.3 runtime is discovered beside the installed Sight plugin or selected
+through the shared override; the legacy MediaPipe C runtime is not
+compatible with Objects mode.
 
 ## First run
 
@@ -105,10 +106,11 @@ directory; the legacy MediaPipe C runtime is not compatible.
 2. Add the relevant Sight filter to your OBS source, then open Properties.
 3. Use Browse beside the ONNX or MediaPipe Tasks model path and select
    the file you downloaded.
-4. Face/Body/Hand Motion also require a supported **native MediaPipe
-   Tasks C runtime**: either the verified legacy build or the official
-   [MediaPipe 1.2.3 runtime](mediapipe-1.2.3.md). This shared library is
-   separate from the .task model and has its own settings path.
+4. Tracking requires a supported native MediaPipe Tasks C runtime for
+   MediaPipe-backed modes. Face, Body and Hands accept the qualified legacy
+   or 1.2.3 ABI; Holistic and Objects require 1.2.3. Prefer the packaged
+   runtime. For manual setup, use [Sight settings](plugin-settings.md)
+   or the per-filter runtime picker when no shared path is configured.
 5. A missing or incompatible model must leave video unchanged rather
    than return simulated results; check the OBS log for load errors.
 

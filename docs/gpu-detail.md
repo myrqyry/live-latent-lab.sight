@@ -21,6 +21,11 @@ unavailable shader, and unsupported color-space paths bypass processing.
 Only the SDR sRGB path is currently supported. This does not claim
 HDR-grade processing or arbitrary transparent-source compositing parity.
 
+The native release staging contract requires the exact shipped
+`data/sight-gpu-detail.effect` asset and checks its digest. The registry
+smoke test requires `lll.sight.gpu_detail_filter` in the expected
+filter set. See [tests](../tests/README.md).
+
 ## Qualification
 
 The isolated real-libobs test `sight_gpu_detail_obs` loads the registered

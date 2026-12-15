@@ -29,6 +29,10 @@ standalone object detector, not the Holistic pose graph.
 
 ## Model and runtime
 
+Use the installed 1.2.3 sibling runtime or configure it in
+[Sight settings](plugin-settings.md). The object model remains a
+per-instance selection; the legacy MediaPipe ABI is not compatible.
+
 Verified native runtime (already installed beside Sight):
   SHA256 7ce8b23159d3fd4e8b727e35afbfb35f3d45d6bde1ec11cc01c316b3bf469f63
 
