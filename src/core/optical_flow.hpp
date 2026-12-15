@@ -159,6 +159,7 @@ public:
         int keyframe_interval = 5;       // Process every Nth frame
         float scene_change_threshold = 50.0f;  // MSE threshold for forcing keyframe
         bool enabled = true;
+        float motion_threshold = 20.0f; // average displacement in pixels; <=0 disables
     };
     
     KeyframeManager();

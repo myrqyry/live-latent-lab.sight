@@ -134,6 +134,32 @@ void OpticalFlow::search_block(const uint8_t* prev, const uint8_t* curr,
     
     out_dx = static_cast<float>(best_dx);
     out_dy = static_cast<float>(best_dy);
+    // An exact match needs no refinement. Fit a parabola only where both
+    // neighbouring samples cover the entire valid reference block.
+    if (!config_.subpixel || best_sad == 0)
+        return;
+    const int bw = std::min(config_.block_size, width - bx);
+    const int bh = std::min(config_.block_size, height - by);
+    const auto valid = [&](int dx, int dy) {
+        return dx >= -sr && dx <= sr && dy >= -sr && dy <= sr &&
+            bx + dx >= 0 && by + dy >= 0 &&
+            bx + dx <= width - bw && by + dy <= height - bh;
+    };
+    const auto refine = [&](int ax, int ay) {
+        if (!valid(best_dx - ax, best_dy - ay) ||
+            !valid(best_dx + ax, best_dy + ay))
+            return 0.0f;
+        const double left = compute_sad(prev, curr, width, height, bx, by,
+                                        best_dx - ax, best_dy - ay);
+        const double right = compute_sad(prev, curr, width, height, bx, by,
+                                         best_dx + ax, best_dy + ay);
+        const double curvature = left + right - 2.0 * best_sad;
+        if (left <= best_sad || right <= best_sad || curvature <= 0.0)
+            return 0.0f; // ambiguous minimum or flat cost
+        return static_cast<float>(std::clamp((left - right) / (2.0 * curvature), -0.5, 0.5));
+    };
+    out_dx += refine(1, 0);
+    out_dy += refine(0, 1);
 }
 
 void OpticalFlow::interpolate_flow(int width, int height) {
@@ -340,8 +366,10 @@ bool KeyframeManager::is_keyframe(int frame_number, float motion_magnitude, floa
         return true;  // Process every frame
     }
     
-    // Scene change detection
-    if (scene_mse > config_.scene_change_threshold) {
+    // Scene change or motion beyond the configured propagation budget.
+    if (scene_mse > config_.scene_change_threshold ||
+        (std::isfinite(config_.motion_threshold) && config_.motion_threshold > 0.0f &&
+         std::isfinite(motion_magnitude) && motion_magnitude > config_.motion_threshold)) {
         last_keyframe_number_ = frame_number;
         return true;
     }
