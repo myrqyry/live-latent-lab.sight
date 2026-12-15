@@ -1,4 +1,6 @@
 #include "core/dense_motion.hpp"
+#include "core/subject_matte_history.hpp"
+#include "core/matte_local_motion.hpp"
 #include <opencv2/imgproc.hpp>
 #include <iostream>
 #include <cmath>
@@ -32,6 +34,27 @@ int main(){
         if(x>18){right+=c.dx*a.cols;++nr;}
     }
     spatial=spatial&&nl>100&&nr>100&&std::abs(left/std::max(1u,nl)+5)<.5&&std::abs(right/std::max(1u,nr)-5)<.5;
+    // Exercise production history against two independently moving regions.
+    cv::Mat ar,br;cv::cvtColor(a,ar,cv::COLOR_GRAY2RGB);cv::cvtColor(local,br,cv::COLOR_GRAY2RGB);
+    std::vector<uint8_t> oldrgb(ar.data,ar.data+ar.total()*3),newrgb(br.data,br.data+br.total()*3);
+    std::vector<uint8_t> old(a.total(),200),fresh(a.total(),188);
+    sight::SubjectMatteHistory history;
+    sight::LocalMatteMotion local_motion;
+    auto t=std::chrono::steady_clock::now();
+    history.apply_local(old,oldrgb,a.cols,a.rows,.5f,t,local_motion);
+    auto result=fresh;
+    history.apply_local(result,newrgb,a.cols,a.rows,.5f,t+std::chrono::milliseconds(33),local_motion);
+    unsigned left_corrected=0,right_corrected=0;
+    for(int y=20;y<a.rows-20;++y)for(int x=20;x<a.cols-20;++x){
+        const auto k=size_t(y)*a.cols+x;
+        if(result[k]>188){left_corrected+=x<130;right_corrected+=x>190;}
+        if(result[k]<188||result[k]>194)return 1;
+    }
+    bool localized=left_corrected>300&&right_corrected>300&&local_motion.runs()==1&&local_motion.accepted()==1;
+    // Identical frame bypasses the expensive estimator and settles to raw.
+    result=fresh;history.apply_local(result,newrgb,a.cols,a.rows,.5f,t+std::chrono::milliseconds(66),local_motion);
+    localized &= result==fresh&&local_motion.runs()==1&&local_motion.accepted()==1;
+    std::cout<<"LOCAL_MATTE left="<<left_corrected<<" right="<<right_corrected<<" passed="<<localized<<"\n";
     std::cout<<"local_backward_dx left="<<left/std::max(1u,nl)<<" right="<<right/std::max(1u,nr)<<"\n";
     auto begin=std::chrono::steady_clock::now();
     for(int i=0;i<20;++i)flow.estimate(a,b,out);
@@ -59,5 +82,5 @@ int main(){
     bool scene_cut=!flow.estimate(a,cut,out);
     bool bad=!flow.estimate(a,cv::Mat(),out)&&!flow.estimate(a,cv::Mat(20,20,CV_8U),out);
     std::cout<<"DENSE_MOTION translate="<<moved<<" spatial="<<spatial<<" still="<<still<<" flat="<<blank<<" cut="<<scene_cut<<" invalid="<<bad<<"\n";
-    return !(moved&&spatial&&still&&blank&&scene_cut&&bad&&exact);
+    return !(moved&&spatial&&still&&blank&&scene_cut&&bad&&exact&&localized);
 }

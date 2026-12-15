@@ -1786,6 +1786,14 @@ if(SIGHT_HAVE_OCR AND SIGHT_OCR_TESSDATA_DIR AND
 endif()
 
 if(SIGHT_HAVE_DENSE_FLOW)
+    if(SIGHT_XVFB_RUN AND SIGHT_IMAGE_SOURCE_MODULE AND SIGHT_U2NET_MODEL AND SIGHT_MEDIAPIPE_TEST_IMAGE AND TARGET sight_obs_effect_render_smoke)
+        add_test(NAME sight_u2net_local_motion_obs
+            COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_obs_effect_render_smoke>" "$<TARGET_FILE:live-latent-lab-sight>"
+                "${SIGHT_U2NET_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_u2net_local_motion_obs PROPERTIES TIMEOUT 90
+            ENVIRONMENT "SIGHT_SMOKE_WIDTH=512;SIGHT_SMOKE_HEIGHT=512;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_MATTE_CONTROLS=1;SIGHT_SMOKE_MOTION_LOCAL=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_MEDIAPIPE_TEST_IMAGE}")
+    endif()
     add_executable(sight_flow_capture_buffer_test tests/flow_capture_buffer_test.cpp)
     target_include_directories(sight_flow_capture_buffer_test PRIVATE src)
     add_test(NAME sight_flow_capture_buffer_unit COMMAND sight_flow_capture_buffer_test)

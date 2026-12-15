@@ -750,6 +750,10 @@ int main(int argc, char **argv)
         obs_data_set_string(settings,"cutout_flow_model",flow);
         obs_data_set_double(settings,"matte_retention",.6);
     }
+    if(std::getenv("SIGHT_SMOKE_MOTION_LOCAL")){
+        obs_data_set_bool(settings,"matte_motion_aligned",true);
+        obs_data_set_bool(settings,"matte_motion_local",true);
+    }
     if (std::getenv("SIGHT_SMOKE_REFINE_EDGES"))
         obs_data_set_bool(settings, "refine_edges", true);
     if (std::getenv("SIGHT_SMOKE_MATTE_CONTROLS")) {
@@ -3531,6 +3535,54 @@ int main(int argc, char **argv)
             obs_shutdown();
             return 1;
         }
+    }
+    if(std::getenv("SIGHT_SMOKE_MOTION_LOCAL")){
+        auto stat=[&](const char* key){
+            calldata_t args{};
+            const bool called=proc_handler_call(obs_source_get_proc_handler(filter),"sight_matte_local_stats_v1",&args);
+            const auto n=called?calldata_int(&args,key):-1;calldata_free(&args);return n;
+        };
+        auto pump=[&](int count){
+            for(int i=0;i<count;++i){
+                if(!render_image(source,current))return false;
+                std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            }
+            return true;
+        };
+        auto* props=obs_source_properties(filter);
+        auto* local=obs_properties_get(props,"matte_motion_local");
+        bool controls=local&&obs_property_get_type(local)==OBS_PROPERTY_BOOL;
+        obs_properties_destroy(props);
+        TemporaryImage shifted,original;
+        if(!original.make(W,H,&baseline)||!shifted.make(W,H,&baseline,5,-3))return 1;
+        auto change=[&](const std::string& path){
+            auto* d=obs_source_get_settings(source);
+            obs_data_set_string(d,"file",path.c_str());obs_source_update(source,d);obs_data_release(d);
+        };
+        bool enabled=pump(25)&&stat("frames")>1;
+        const auto before=stat("attempts"),accepted=stat("accepted");
+        for(int i=0;i<4&&stat("accepted")==accepted;++i){
+            change(i%2?original.path:shifted.path);
+            if(!pump(15))return 1;
+        }
+        bool moved=stat("attempts")>before&&stat("accepted")>accepted;
+        auto toggle=[&](bool on){
+            auto* d=obs_source_get_settings(filter);obs_data_set_bool(d,"matte_motion_local",on);
+            obs_source_update(filter,d);obs_data_release(d);
+        };
+        toggle(false);bool settled=pump(20);auto stopped=stat("frames");
+        bool disabled=settled&&pump(20)&&stat("frames")==stopped;
+        toggle(true);bool restored=pump(25)&&stat("frames")>stopped;
+        std::cout<<"SIGHT_LOCAL_MATTE_NATIVE controls="<<controls<<" enabled="<<enabled
+            <<" moved="<<moved<<" disabled="<<disabled<<" restored="<<restored
+            <<" attempts="<<stat("attempts")<<" accepted="<<stat("accepted")<<std::endl;
+        if(!(controls&&enabled&&moved&&disabled&&restored))return 1;
+        // Restore the exact original file before the independent diagnostic
+        // view test compares its dry pixels to the original baseline.
+        const char* original_file=std::getenv("SIGHT_SMOKE_IMAGE_FILE");
+        if(!original_file)return 1;
+        change(original_file);
+        if(!pump(25))return 1;
     }
     if (std::strcmp(selected_filter, "lll.sight.u2net_filter") == 0 &&
         std::getenv("SIGHT_SMOKE_MATTE_CONTROLS")) {

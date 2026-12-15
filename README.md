@@ -96,8 +96,9 @@ in-focus range and up to 24 pixels of blur with depth-aware edge rejection.
 Zero radius restores dry video. See [depth qualification](tests/README-depth.md).
 
 Subject Cutout supports U²-Net/U²-NetP, MODNet and Longpipe, per-instance
-Auto/CPU/required CUDA selection, adaptive optional flow and bounded shared
-matte/motion. See [cutout models](docs/model-downloads.md#subject-cutout-models),
+Auto/CPU/required CUDA selection, adaptive optional flow, optional U2Net motion-aligned and local matte
+stabilization, and bounded shared matte/motion. See [motion-aware matte
+stabilization](docs/matte-stabilization.md). See [cutout models](docs/model-downloads.md#subject-cutout-models),
 [precision](docs/cutout-precision.md) and [flow](docs/longpipe-flow.md).
 Model/runtime preflight, actual backend status and recent inference health are
 available in supported filters. Optional [semantic obfuscation and geometry](docs/semantic-obfuscation.md)

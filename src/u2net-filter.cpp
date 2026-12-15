@@ -28,6 +28,9 @@
 #include "core/shared_gpu_map.hpp"
 #include "core/sight_matte_gpu_v1.h"
 #include "core/subject_matte_history.hpp"
+#ifdef SIGHT_HAVE_DENSE_FLOW
+#include "core/matte_local_motion.hpp"
+#endif
 #include "core/sight_matte_v1.h"
 #include "core/sight_motion_v1.h"
 #include "core/subject_motion.hpp"
@@ -124,7 +127,8 @@ struct U2NetFilter : lll::SharedGpuMap {
     std::atomic<bool> reuse_source_draw{false};
     std::atomic<float> matte_gamma{1.f}, matte_low{0.f}, matte_high{1.f}, retention{0.f};
     std::atomic<int> matte_view{0};
-    std::atomic<bool> reset_history{false};
+    std::atomic<bool> reset_history{false},motion_aligned{false},motion_local{false};
+    std::atomic<int64_t> local_frames{0},local_attempts{0},local_accepted{0};
     // The render thread only captures after the worker requests a frame.
     // Avoid copying pixels off the GPU 60 times/sec for ~4fps CPU inference.
     std::atomic<bool> wants_frame{false};
@@ -231,6 +235,9 @@ void worker_main(U2NetFilter *f)
 {
     lll::SegmentationProcessor processor;
     sight::SubjectMatteHistory history;
+#ifdef SIGHT_HAVE_DENSE_FLOW
+    sight::LocalMatteMotion local_motion;
+#endif
     sight::LongpipeFlow flow;
     sight::SubjectMotion motion;
     using Clock = std::chrono::steady_clock;
@@ -370,6 +377,18 @@ void worker_main(U2NetFilter *f)
             inference_ms+=std::chrono::duration<double,std::milli>(Clock::now()-flow_start).count();
             if((prior_runs==0&&flow.runs()>0)||!flow.ready())
                 blog(LOG_INFO,"[Sight/Cutout] SIGHT_LONGPIPE_FLOW_ADAPTIVE_20261126_N417 %s",flow.status().c_str());
+        }else if(f->stateless_family.load()&&f->motion_aligned.load()&&retention>0.f){
+#ifdef SIGHT_HAVE_DENSE_FLOW
+            if(f->motion_local.load()){
+                const auto start=Clock::now();
+                const auto before=local_motion.runs(),accepted=local_motion.accepted();
+                blended=history.apply_local(mask,rgb,w,h,retention,captured,local_motion);
+                inference_ms+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+                ++f->local_frames;f->local_attempts+=local_motion.runs()-before;
+                f->local_accepted+=local_motion.accepted()-accepted;
+            }else
+#endif
+                blended=history.apply_aligned(mask,rgb,w,h,retention,captured);
         }else blended=history.apply(mask, rgb, w, h, retention);
         if (blended && !announced_history) {
             blog(LOG_INFO, "[Sight/U2Net] SIGHT_MATTE_HISTORY_20261117: %zu stable pixels blended", blended);
@@ -622,6 +641,8 @@ void *create(obs_data_t *settings, obs_source_t *context)
     const float retention = std::clamp(float(obs_data_get_double(settings, "matte_retention")), 0.f, .9f);
     if (f->retention.exchange(retention) != retention)
         f->reset_history = true;
+    f->motion_aligned=obs_data_get_bool(settings,"matte_motion_aligned");
+    f->motion_local=obs_data_get_bool(settings,"matte_motion_local");
     f->matte_view = std::clamp(int(obs_data_get_int(settings, "matte_view")), 0, 4);
     f->exact_static=obs_data_get_bool(settings,"exact_static_matte");
     f->requested_family=model_family(settings);
@@ -654,6 +675,13 @@ void *create(obs_data_t *settings, obs_source_t *context)
                 calldata_set_int(args,"leases",f->shared_leases.load());
                 calldata_set_int(args,"active",f->shared_active.load());
                 calldata_set_int(args,"bytes",f->shared_bytes.load());
+            },f);
+        proc_handler_add(procs,"void sight_matte_local_stats_v1(out int frames, out int attempts, out int accepted)",
+            [](void *data,calldata_t *args){
+                auto *f=static_cast<U2NetFilter*>(data);
+                calldata_set_int(args,"frames",f->local_frames.load());
+                calldata_set_int(args,"attempts",f->local_attempts.load());
+                calldata_set_int(args,"accepted",f->local_accepted.load());
             },f);
         proc_handler_add(procs,"void sight_cutout_buffer_stats_v1(out int captures, out int completed, out int growths, out int uploads, out int source_draws, out int reused_draws, out int exact_reuses)",buffer_stats,f);
         proc_handler_add(procs,
@@ -727,6 +755,8 @@ void update(void *data, obs_data_t *settings)
         const bool policy_changed=exact!=f->exact_static||
             ((exact||f->exact_static)&&(retention!=f->retention||view!=f->matte_view));
         if(f->retention.exchange(retention)!=retention)f->reset_history=true;
+        if(f->motion_aligned.exchange(obs_data_get_bool(settings,"matte_motion_aligned"))!=obs_data_get_bool(settings,"matte_motion_aligned"))f->reset_history=true;
+        if(f->motion_local.exchange(obs_data_get_bool(settings,"matte_motion_local"))!=obs_data_get_bool(settings,"matte_motion_local"))f->reset_history=true;
         f->matte_view=view;f->exact_static=exact;
         if(!reload&&!policy_changed)return;
         if(reload||!f->model_ready){
@@ -769,6 +799,8 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_double(settings, "matte_low", 0.);
     obs_data_set_default_double(settings, "matte_high", 1.);
     obs_data_set_default_double(settings, "matte_retention", 0.);
+    obs_data_set_default_bool(settings,"matte_motion_aligned",false);
+    obs_data_set_default_bool(settings,"matte_motion_local",false);
     obs_data_set_default_bool(settings,"exact_static_matte",false);
     obs_data_set_default_int(settings, "matte_view", 0);
 }
@@ -883,6 +915,12 @@ obs_properties_t *properties(void *data)
     obs_property_set_long_description(retention,
         "Blend recent inference masks only where source color and alpha remain similar. "
         "Zero disables history. Higher values may lag during subtle motion.");
+    auto* aligned=obs_properties_add_bool(p,"matte_motion_aligned","Motion-aligned stabilization (U2Net)");
+    obs_property_set_long_description(aligned,"Requires nonzero matte stabilization. Bounded one-frame translation alignment; fresh inference remains authoritative.");
+#ifdef SIGHT_HAVE_DENSE_FLOW
+    auto* local=obs_properties_add_bool(p,"matte_motion_local","Local motion refinement (U2Net)");
+    obs_property_set_long_description(local,"Requires motion-aligned stabilization and nonzero retention. Confidence-qualified local optical flow, without another model; adds CPU processing.");
+#endif
     auto *view = obs_properties_add_list(p, "matte_view", "Diagnostic view",
         OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
     obs_property_list_add_int(view, "Normal treatment", 0);
