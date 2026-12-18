@@ -79,6 +79,11 @@ int main(int argc,char**argv){
  auto* edit=page->findChild<QLineEdit*>("shared-mediapipe-runtime");
  CHECK(edit);
  auto* clear=page->findChild<QPushButton*>("reset-shared-mediapipe-runtime");CHECK(clear);
+ auto*depth=obs_get_source_properties("lll.sight.depth_filter");CHECK(depth);
+ auto*formats=obs_properties_get(depth,"sight_depth_model_formats");CHECK(formats);
+ const auto formatText=QString::fromUtf8(obs_property_description(formats));
+ CHECK(formatText.contains("Depth Anything V2 Small FP32 ONNX")&&formatText.contains("relative depth"));
+ obs_properties_destroy(depth);
  constexpr const char* id="lll.sight.unified_tracking_filter";
  auto legacyVisible=[&]{
    auto*p=obs_get_source_properties(id);CHECK(p);

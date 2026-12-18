@@ -54,6 +54,22 @@ int main(int argc,char**argv){
  CHECK(wait(s,p,"Load failed"));CHECK(snapshot(s,"failed","unavailable",true));
  CHECK(std::string(obs_property_description(obs_properties_get(p,"sight_backend_status"))).find("nonexistent")!=std::string::npos);
  model(s,argv[3]);CHECK(wait(s,p,"Loaded — ONNX Runtime CPU"));CHECK(snapshot(s,"loaded","waiting"));
+ CHECK(read(s,p,"Applied capture limit: every 4 OBS frames."));
+ auto set_cadence=[&](int v){
+   auto* patch=obs_data_create();
+   obs_data_set_int(patch,"inference_cadence",v);
+   obs_source_update(s,patch);obs_data_release(patch);
+ };
+ set_cadence(1);
+ CHECK(wait(s,p,"Applied capture limit: every OBS frame."));
+ CHECK(snapshot(s,"loaded","waiting"));
+ set_cadence(8);
+ CHECK(wait(s,p,"Applied capture limit: every 8 OBS frames."));
+ CHECK(snapshot(s,"loaded","waiting"));
+ set_cadence(17);
+ CHECK(wait(s,p,"Applied capture limit: every 4 OBS frames."));
+ CHECK(snapshot(s,"loaded","waiting"));
+ puts("SIGHT_DEPTH_APPLIED_CADENCE_PASS=1");
  model(s,"");CHECK(wait(s,p,"No model selected"));CHECK(snapshot(s,"unselected","unavailable"));
  obs_properties_destroy(p);obs_source_release(s);
  // Verify actual failed runtime load and explicit off mode on unified tracking.

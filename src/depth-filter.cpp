@@ -58,6 +58,11 @@ unsigned valid_cadence(int64_t input)
     return input == 1 || input == 2 || input == 4 || input == 8
         ? static_cast<unsigned>(input) : 4u;
 }
+std::string applied_capture_limit(unsigned cadence)
+{
+    return cadence == 1 ? "Applied capture limit: every OBS frame."
+                        : "Applied capture limit: every " + std::to_string(cadence) + " OBS frames.";
+}
 int valid_blend(int64_t input)
 {
     return static_cast<int>(std::clamp<int64_t>(input, 0, 95));
@@ -285,6 +290,7 @@ void worker_main(DepthFilter *f)
                     continue;
                 f->active_path = loaded ? model_path : std::string();
                 f->backend_status.complete(model_path,loaded,processor.configured_provider(),processor.last_error());
+                f->backend_status.detail = applied_capture_limit(f->cadence.load());
                 f->model_ready = loaded;
                 f->wants_frame = loaded;
             }
@@ -614,6 +620,7 @@ void *create(obs_data_t *settings, obs_source_t *context)
         f->load_requested = true;
         ++f->model_generation;
     }
+    f->backend_status.detail = applied_capture_limit(f->cadence.load());
     if(auto* procs=obs_source_get_proc_handler(context)){
         proc_handler_add(procs,SIGHT_DEPTH_GPU_DECL_V2,[](void *data,calldata_t *args){
             auto *p=static_cast<sight_gpu_map_provider_v2*>(calldata_ptr(args,"provider"));
@@ -717,8 +724,10 @@ void update(void *data, obs_data_t *settings)
             ((exact||f->exact_static)&&((blend!=f->temporal_blend)||(view!=f->view_mode)));
         if(view!=f->view_mode)++f->analysis_policy;
         f->view_mode=view;f->temporal_blend=blend;f->exact_static=exact;
-        if (!reload && edge == f->edge && !policy_changed)
+        if (!reload && edge == f->edge && !policy_changed) {
+            f->backend_status.detail = applied_capture_limit(f->cadence.load());
             return;
+        }
         f->edge = edge;
         if (reload || !f->model_ready) {
             f->requested_path = selected;
@@ -731,6 +740,7 @@ void update(void *data, obs_data_t *settings)
             // capture or this filter could wait forever for a discarded map.
             f->wants_frame = true;
         }
+        f->backend_status.detail = applied_capture_limit(f->cadence.load());
         f->frame_pending = false;
         f->backend_status.health={};
         ++f->model_generation;
@@ -818,10 +828,11 @@ obs_properties_t *properties(void *data)
         folder.empty() ? nullptr : folder.c_str());
     sight_diagnostics::add<sight_diagnostics::Format::Onnx>(p,path);
     sight_backend::add(p,static_cast<DepthFilter *>(data));
-    obs_property_set_long_description(path,
-        "Tested: depth_anything_v2_small_fp32.onnx (float32, NCHW). "
-        "Depth is relative, not measured distance. Without a valid model "
-        "the source passes through unchanged.");
+    auto *formats = obs_properties_add_text(p, "sight_depth_model_formats",
+        "V2: use a Depth Anything V2 Small FP32 ONNX model (NCHW). "
+        "Output is relative depth, not measured distance. Without a valid model "
+        "the source passes through unchanged.", OBS_TEXT_INFO);
+    obs_property_text_set_info_word_wrap(formats, true);
     auto *size = obs_properties_add_list(p, INFERENCE_EDGE,
         "Inference detail (longest side)",
         OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
