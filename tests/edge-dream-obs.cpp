@@ -1,3 +1,5 @@
+#include <string_view>
+#include <callback/proc.h>
 #include <obs.h>
 #include <obs-module.h>
 #include <graphics/graphics.h>
@@ -111,6 +113,20 @@ int main(int argc,char**argv){
     std::cerr<<"MISSING_MODEL_NOT_PASSTHROUGH\n";return 10;
    }
   }
+  bool missingReported=false;
+  for(int attempt=0;attempt<50&&!missingReported;++attempt){
+   calldata_t model_health{};
+   auto* proc=obs_source_get_proc_handler(missing);
+   const char *phase=nullptr,*error=nullptr;
+   if(proc&&proc_handler_call(proc,"sight_model_health_v1",&model_health)&&
+      calldata_get_string(&model_health,"phase",&phase)&&phase&&std::string_view(phase)=="failed"&&
+      calldata_get_string(&model_health,"error",&error)&&error&&std::string_view(error).find("model file is missing")!=std::string_view::npos)
+       missingReported=true;
+   calldata_free(&model_health);
+   if(!missingReported)std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  if(!missingReported){std::cerr<<"MISSING_MODEL_HEALTH_NOT_REPORTED\n";return 24;}
+  std::cout<<"MISSING_MODEL_HEALTH_PASS\n";
   obs_source_filter_remove(source,missing);
   obs_source_release(missing);
  }

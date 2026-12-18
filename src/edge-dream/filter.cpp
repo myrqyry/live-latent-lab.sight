@@ -1,3 +1,4 @@
+#include "common/worker-model-health.hpp"
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <util/platform.h>
@@ -70,6 +71,7 @@ struct Filter {
  std::thread worker;
  bool stopping=false, load_required=false, frame_ready=false;
  std::string wanted_path;
+ sight_worker_health::Issue issue=sight_worker_health::Issue::None; // guarded by control_mutex
  uint64_t generation=0;
  uint32_t input_w=0,input_h=0;
  std::vector<uint8_t> input_rgba;
@@ -124,10 +126,14 @@ void worker_main(Filter* f){
    }
   }
   if(load){
-   bool ok=!path.empty()&&process.start(worker,path);
+   auto issue=path.empty()?sight_worker_health::Issue::None:sight_worker_health::before_start(worker,path);
+   const bool ok=!path.empty()&&issue==sight_worker_health::Issue::None&&process.start(worker,path);
+   if(!path.empty()&&!ok&&issue==sight_worker_health::Issue::None)
+    issue=sight_worker_health::Issue::StartFailed;
    {
     std::lock_guard lk(f->control_mutex);
-    if(f->generation!=generation)continue;
+    if(f->wanted_path!=path||f->load_required)continue;
+    f->issue=issue;
     f->ready=ok;f->wants_frame=ok;
    }
    if(ok)blog(LOG_INFO,"[Sight/EdgeDream] Loaded local TorchScript sketch-to-image model in isolated CUDA worker");
@@ -142,7 +148,10 @@ void worker_main(Filter* f){
   std::vector<uint8_t> colored;
   if(!process.generate(rgba,w,h,f->mode.load(),f->threshold.load(),colored)){
    blog(LOG_WARNING,"[Sight/EdgeDream] Worker exited or failed; source passthrough");
-   f->ready=false;f->wants_frame=false;
+   {std::lock_guard lock(f->control_mutex);
+    if(!f->load_required)f->issue=sight_worker_health::Issue::FrameFailed;
+    f->ready=false;f->wants_frame=false;
+   }
    process.stop();
    continue;
   }
@@ -165,6 +174,12 @@ void worker_main(Filter* f){
   if(f->ready)f->wants_frame=true;
  }
 }
+sight_worker_health::Snapshot read_health(Filter*f){
+ std::lock_guard lock(f->control_mutex);
+ std::lock_guard result(f->result_mutex);
+ const auto issue=f->effect?f->issue:sight_worker_health::Issue::MissingShader;
+ return {f->wanted_path,"Local CUDA sketch worker",issue,f->enabled,f->ready,now_ms(),f->output_stamp,MAX_AGE_MS};
+}
 const char* get_name(void*){return NAME;}
 void* create(obs_data_t* settings,obs_source_t* context){
  auto* f=new Filter;
@@ -186,6 +201,10 @@ void* create(obs_data_t* settings,obs_source_t* context){
  f->enabled=obs_data_get_bool(settings,ENABLED);
  f->generation=1;
  f->load_required=!f->wanted_path.empty();
+ auto*proc=obs_source_get_proc_handler(context);
+ proc_handler_add(proc,sight_worker_health::signature,[](void*d,calldata_t*out){
+  sight_worker_health::write(read_health(static_cast<Filter*>(d)),out);
+ },f);
  f->worker=std::thread(worker_main,f);
  if(f->load_required)f->cv.notify_one();
  return f;
@@ -228,6 +247,7 @@ void update(void* data,obs_data_t* settings){
   std::lock_guard lk(f->control_mutex);
   if(path!=f->wanted_path){
    f->wanted_path=path;f->load_required=true;reload=true;f->ready=false;
+   f->issue=sight_worker_health::Issue::None;
   }
   if(reload||config_changed){
    ++f->generation;f->frame_ready=false;
@@ -248,8 +268,9 @@ void defaults(obs_data_t* d){
  obs_data_set_default_double(d,STRENGTH,1.);
  obs_data_set_default_bool(d,ENABLED,true);
 }
-obs_properties_t* properties(void*){
+obs_properties_t* properties(void* data){
  auto* p=obs_properties_create();
+ sight_worker_health::add<Filter,read_health>(p,static_cast<Filter*>(data));
  obs_properties_add_bool(p,ENABLED,"Enable GAN Edge Dream");
  obs_properties_add_path(p,MODEL,"GAN sketch generator checkpoint",OBS_PATH_FILE,
                          "PyTorch checkpoint (*.pt)",nullptr);
