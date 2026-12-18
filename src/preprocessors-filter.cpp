@@ -18,6 +18,8 @@
 #include "core/onnx_teed_processor.hpp"
 #include "core/onnx_pidinet_processor.hpp"
 #include "core/onnx_hed_processor.hpp"
+#include "core/face_control_map.hpp"
+#include "core/holistic_runtime_discovery.hpp"
 #include "core/pidinet_scribble.hpp"
 #include <opencv2/imgproc.hpp>
 
@@ -84,6 +86,7 @@ struct Filter {
     std::string teed_model_path;
     std::string pidinet_model_path;
     std::string hed_model_path;
+    std::string face_model_path,face_runtime_path;
     int hed_resolution = 256;
     bool hed_safe = false;
     int pidinet_resolution = 256;
@@ -316,6 +319,24 @@ bool hed_from_rgba(lll::OnnxHedProcessor &processor,
     return true;
 }
 
+bool face_from_rgba(sight::TasksTracker& tracker,const std::vector<uint8_t>& input,
+                    uint32_t w,uint32_t h,int64_t& timestamp,std::vector<uint8_t>& result)
+{
+    if(!tracker.ready()||!w||!h||w>8192||h>8192||input.size()!=size_t(w)*h*4)return false;
+    try{
+        cv::Mat source(int(h),int(w),CV_8UC4,const_cast<uint8_t*>(input.data())),resized;
+        const double scale=std::min(1.0,512.0/std::max(w,h));
+        cv::resize(source,resized,cv::Size(std::max(1,int(std::lround(w*scale))),
+                    std::max(1,int(std::lround(h*scale)))),0,0,cv::INTER_AREA);
+        sight::TrackingData landmarks;
+        const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        timestamp=std::max(timestamp+1,int64_t(now));
+        if(!tracker.detect(resized.data,uint32_t(resized.cols),uint32_t(resized.rows),timestamp,landmarks))return false;
+        return sight::face_control_map(input,w,h,landmarks,result);
+    }catch(const std::exception&){return false;}
+}
+
 void worker_main(Filter *filter)
 {
     lll::OnnxDepthProcessor depth_processor;
@@ -330,6 +351,9 @@ void worker_main(Filter *filter)
     lll::OnnxHedProcessor hed_processor;
     std::string hed_loaded_path;
     uint64_t hed_last_attempt_generation = 0;
+    sight::TasksTracker face_tracker;
+    uint64_t face_generation=0;
+    int64_t face_timestamp=-1;
     Workspace work;
 #ifdef SIGHT_HAVE_CAMERA_GEOMETRY
     sight::CameraProfile camera_profile;
@@ -352,7 +376,7 @@ void worker_main(Filter *filter)
         std::string mode;
         preprocessors::Settings settings;
         std::string depth_model_path, teed_model_path, pidinet_model_path;
-        std::string hed_model_path,camera_profile_path,stereo_profile_path;
+        std::string hed_model_path,camera_profile_path,stereo_profile_path,face_model_path,face_runtime_path;
         int hed_resolution = 256;
         bool hed_safe = false;
         int teed_resolution = 256, teed_safe_steps = 2;
@@ -390,6 +414,7 @@ void worker_main(Filter *filter)
             request_target=filter->incoming_target;request_parent=filter->incoming_parent;
 #endif
             hed_model_path = filter->hed_model_path;
+            face_model_path=filter->face_model_path;face_runtime_path=filter->face_runtime_path;
             hed_resolution = filter->hed_resolution;
             hed_safe = filter->hed_safe;
             request_generation = filter->generation;
@@ -399,6 +424,7 @@ void worker_main(Filter *filter)
         }
         const auto old_capacity=result.capacity();
         bool valid = false;
+        if(mode!="mediapipe_face"&&face_tracker.ready()){face_tracker.unload();face_generation=0;}
         uint64_t reused=0,stereo_pixels=0;
         bool camera_accepted=false;
 #ifdef SIGHT_HAVE_DENSE_FLOW
@@ -457,7 +483,19 @@ void worker_main(Filter *filter)
             reused=temporal.reused_pixels();
         }else
 #endif
-        if (mode == "depth_anything_v2") {
+        if(mode=="mediapipe_face"){
+            if(face_generation!=request_generation){
+                face_generation=request_generation;
+                face_tracker.unload();face_timestamp=-1;
+                sight::TasksOptions opts;opts.blendshapes=false;opts.head_transform=false;
+                if(!face_model_path.empty()&&!face_runtime_path.empty()&&
+                   face_tracker.load(face_runtime_path,face_model_path,sight::TrackingKind::Face,opts))
+                    blog(LOG_INFO,"SIGHT_FACE_CONTROL_20261210 MediaPipe Tasks face map ready");
+                else blog(LOG_WARNING,"[Sight/Preprocessors] Face map unavailable: local runtime/model required or incompatible (%s)",
+                          face_tracker.last_error().c_str());
+            }
+            valid=face_from_rgba(face_tracker,input,width,height,face_timestamp,result);
+        } else if (mode == "depth_anything_v2") {
             // Loading and inference stay on the worker: never block OBS
             // render, UI, or network. Retry a failed path only after an
             // explicit setting change (new generation).
@@ -708,6 +746,7 @@ void hed_stats_proc(void *data, calldata_t *args)
 void update(void *data, obs_data_t *settings)
 {
     auto *f = static_cast<Filter *>(data);
+    const auto face_runtime_override=sight_preferences::tracking_runtime_override();
     const std::string requested = obs_data_get_string(settings, kMode);
     const auto *mode = preprocessors::find_mode(requested);
     // Missing or invalid saved modes resolve to passthrough. No imitation
@@ -717,7 +756,7 @@ void update(void *data, obs_data_t *settings)
          requested == "depth_anything_v2" ||
          requested == "teed" || requested == "pidinet" ||
          requested == "scribble_pidinet" || requested == "hed" ||
-         requested == "scribble_hed") ? requested : "off";
+         requested == "scribble_hed" || requested=="mediapipe_face") ? requested : "off";
     if (requested != "off" && normalized == "off") {
         blog(LOG_WARNING, "[LLL/Preprocessors] Unavailable mode '%s': "
              "neural backend not connected or invalid ID; using passthrough",
@@ -777,6 +816,8 @@ void update(void *data, obs_data_t *settings)
             int(obs_data_get_int(settings, "pidinet_resolution")), 128, 768);
         f->pidinet_safe = obs_data_get_bool(settings, "pidinet_safe");
         f->hed_model_path = obs_data_get_string(settings, "hed_model_path");
+        f->face_model_path=obs_data_get_string(settings,"face_model_path");
+        f->face_runtime_path=face_runtime_override.empty()?obs_data_get_string(settings,"face_runtime_path"):face_runtime_override;
         f->hed_resolution = std::clamp(
             int(obs_data_get_int(settings, "hed_resolution")), 128, 768);
         f->hed_safe = obs_data_get_bool(settings, "hed_safe");
@@ -882,8 +923,13 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_string(settings, "hed_model_path", "");
     obs_data_set_default_int(settings, "hed_resolution", 256);
     obs_data_set_default_bool(settings, "hed_safe", false);
+    const char* binary=obs_get_module_binary_path(obs_current_module());
+    const auto runtime=sight::tracking_runtime_default(binary?binary:"");
+    obs_data_set_default_string(settings,"face_runtime_path",runtime.c_str());
+    const auto models=sight_preferences::directory();
+    obs_data_set_default_string(settings,"face_model_path",models.empty()?"":(models+"/face_landmarker.task").c_str());
     obs_data_set_default_string(settings, "backend_status",
-        "Native OpenCV, Depth Anything V2, TEED, PiDiNet and HED ONNX. "
+         "Native OpenCV, Depth Anything V2, TEED, PiDiNet, HED ONNX and MediaPipe face landmarks. "
         "Other model-backed preprocessors remain unimplemented.");
 }
 
@@ -895,6 +941,8 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
     const bool blur = mode == "standard_lineart" || mode == "scribble_xdog";
     const bool enhancement=preprocessors::is_enhancement(mode);
     auto visible=[&](const char* key,bool show){if(auto*p=obs_properties_get(properties,key))obs_property_set_visible(p,show);};
+    visible("face_model_path",mode=="mediapipe_face");
+    visible("face_runtime_path",mode=="mediapipe_face"&&sight_preferences::tracking_runtime_override().empty());
     visible("enhance_strength",enhancement);
     visible("enhance_radius",enhancement&&mode!="local_contrast");
     visible("enhance_range",mode=="edge_denoise");
@@ -950,7 +998,8 @@ obs_properties_t *properties(void *data)
             std::strcmp(mode.id, "pidinet") != 0 &&
             std::strcmp(mode.id, "scribble_pidinet") != 0 &&
             std::strcmp(mode.id, "hed") != 0 &&
-            std::strcmp(mode.id, "scribble_hed") != 0) continue;
+            std::strcmp(mode.id, "scribble_hed") != 0 &&
+            std::strcmp(mode.id, "mediapipe_face") != 0) continue;
         // Tile Preprocessor is an identity map without a downstream
         // ControlNet consumer; don't clutter Sight with a duplicate of Off.
         if (std::strcmp(mode.id, "tile") == 0) continue;
@@ -966,7 +1015,7 @@ obs_properties_t *properties(void *data)
     }
     obs_property_set_long_description(combo,
         "Native OpenCV and model-backed Depth Anything V2, TEED, "
-        "PiDiNet, HED and their native Scribble NMS variants. "
+        "PiDiNet, HED, native Scribble NMS and MediaPipe face landmarks. "
         "Neural backends run locally on an isolated worker. "
         "No ComfyUI process, HTTP API, or network inference.");
     obs_property_set_modified_callback(combo, modified_mode);
@@ -1020,6 +1069,10 @@ obs_properties_t *properties(void *data)
                                   "HED detection resolution", 128, 768, 32);
     obs_properties_add_bool(p, "hed_safe",
                             "HED safe edges (3-level quantization)");
+    obs_properties_add_path(p,"face_model_path","MediaPipe face landmarker model",
+                            OBS_PATH_FILE,"Task models (*.task)",sight_preferences::directory().c_str());
+    obs_properties_add_path(p,"face_runtime_path","MediaPipe Tasks runtime",
+                            OBS_PATH_FILE,"Shared libraries (*.so)",sight_preferences::directory(true).c_str());
     obs_properties_add_text(p, "backend_status", "Available backends", OBS_TEXT_INFO);
     std::string selected = "standard_lineart";
     if (auto *f = static_cast<Filter *>(data)) {

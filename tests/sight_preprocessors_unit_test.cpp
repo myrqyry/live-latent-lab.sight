@@ -1,4 +1,5 @@
 #include "preprocessors_processor.hpp"
+#include "core/face_control_map.hpp"
 #include <algorithm>
 // Keep assertions enabled even in CMake Release/NDEBUG test builds.
 #ifdef NDEBUG
@@ -57,6 +58,21 @@ int main()
                              "tile_shuffle"}) {
         assert(has_change(mode) && "native mode must change actual pixels");
     }
+
+    sight::TrackingData face;
+    std::vector<uint8_t> map;
+    assert(sight::face_control_map(input,w,h,face,map));
+    for(size_t i=0;i<map.size();i+=4)
+        assert(map[i]==0&&map[i+1]==0&&map[i+2]==0&&map[i+3]==input[i+3]);
+    face.landmarks.resize(478,{.5f,.5f,0.f,1.f});
+    assert(sight::face_control_map(input,w,h,face,map));
+    assert(map[(size_t(h/2)*w+w/2)*4]>0);
+    for(size_t i=3;i<map.size();i+=4)assert(map[i]==input[i]);
+    const auto prior=map;
+    face.landmarks[0].x=NAN;
+    assert(!sight::face_control_map(input,w,h,face,map)&&map==prior);
+    face.landmarks.resize(477);
+    assert(!sight::face_control_map(input,w,h,face,map)&&map==prior);
 
     // Lineart must not collapse to a flat map on colorful high-contrast
     // boundaries (a plain "output != input" test misses this).

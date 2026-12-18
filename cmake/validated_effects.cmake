@@ -1900,6 +1900,16 @@ endif()
 include(cmake/rust-frame-core.cmake)
 include(cmake/preprocessors.cmake)
 
+# Local fixtures exercise actual worker-side landmarks; no assets are installed.
+if(SIGHT_MEDIAPIPE_123_LIB AND SIGHT_MEDIAPIPE_FACE_MODEL AND SIGHT_MEDIAPIPE_TEST_RGBA AND TARGET sight_preprocessors_obs_smoke)
+    add_test(NAME sight_preprocessors_face_real_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_preprocessors_obs_smoke>" "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_preprocessors_face_real_obs PROPERTIES TIMEOUT 45
+        ENVIRONMENT "SIGHT_PREPROCESSORS_FACE_MODEL=${SIGHT_MEDIAPIPE_FACE_MODEL};SIGHT_PREPROCESSORS_FACE_RUNTIME=${SIGHT_MEDIAPIPE_123_LIB};SIGHT_PREPROCESSORS_FACE_RGBA=${SIGHT_MEDIAPIPE_TEST_RGBA}")
+endif()
+
+
 # Optional NVIDIA/OpenGL texture path; baseline platforms have no CUDA
 # build/runtime dependency. PTX is built locally, not committed.
 option(SIGHT_ENABLE_CUDA_TEXTURE_INTEROP "Enable native CUDA/OpenGL Portrait Sketch texture path" OFF)

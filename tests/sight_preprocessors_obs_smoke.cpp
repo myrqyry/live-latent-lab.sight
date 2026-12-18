@@ -102,6 +102,15 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
             rgba[i]=rgba[i+1]=rgba[i+2]=pattern(eye_x,y);rgba[i+3]=255;
         }
     }
+    if(const char* path=std::getenv("SIGHT_PREPROCESSORS_FACE_RGBA")){
+        std::ifstream file(path,std::ios::binary);
+        std::vector<uint8_t> face((std::istreambuf_iterator<char>(file)),{});
+        if(face.size()!=512u*512*4){delete p;return nullptr;}
+        std::fill(rgba.begin(),rgba.end(),0);
+        for(size_t i=3;i<rgba.size();i+=4)rgba[i]=255;
+        for(unsigned y=0;y<H;++y)for(unsigned x=0;x<H;++x)
+            std::memcpy(&rgba[(y*W+x+(W-H)/2)*4],&face[((y*512/H)*512+x*512/H)*4],4);
+    }
     const uint8_t *bytes = rgba.data();
     obs_enter_graphics();
     p->tex = gs_texture_create(W, H, GS_RGBA, 1, &bytes, 0);
@@ -120,6 +129,11 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
         p->alternate=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);
     }
     if(temporal){temporal_frame(2);p->alternate=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);}
+    if(std::getenv("SIGHT_PREPROCESSORS_FACE_RGBA")){
+        std::fill(rgba.begin(),rgba.end(),0);
+        for(size_t i=3;i<rgba.size();i+=4)rgba[i]=255;
+        p->alternate=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);
+    }
     obs_leave_graphics();
     if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")||std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
         proc_handler_add(obs_source_get_proc_handler(source),RENDERLOOM_REVISION_DECL_V1,
@@ -316,11 +330,12 @@ int main(int argc, char **argv)
     auto *modes = properties ? obs_properties_get(properties, "mode_id") : nullptr;
     bool native_found = false, neural_exposed = false, teed_listed = false;
     bool pidinet_listed = false, scribble_pidinet_listed = false;
-    bool hed_listed = false, scribble_hed_listed = false;
+    bool hed_listed = false, scribble_hed_listed = false, face_listed=false;
     if (modes) for (size_t i = 0; i < obs_property_list_item_count(modes); ++i) {
         const std::string id = obs_property_list_item_string(modes, i);
         if (id == "standard_lineart" && !obs_property_list_item_disabled(modes, i))
             native_found = true;
+        if(id=="mediapipe_face"&&!obs_property_list_item_disabled(modes,i))face_listed=true;
         if (id == "anime_lineart")
             neural_exposed = true;
         if (id == "teed" && !obs_property_list_item_disabled(modes, i))
@@ -554,6 +569,64 @@ int main(int argc, char **argv)
         return switched&&returned&&first&&wet&&dry&&controls&&clip_reset&&clipped?0:1;
     }
 
+    if(const char* model=std::getenv("SIGHT_PREPROCESSORS_FACE_MODEL")){
+        const char* runtime=std::getenv("SIGHT_PREPROCESSORS_FACE_RUNTIME");
+        auto* cfg=obs_data_create();
+        obs_data_set_string(cfg,"mode_id","mediapipe_face");
+        obs_data_set_string(cfg,"face_model_path",model);
+        obs_data_set_string(cfg,"face_runtime_path",runtime?runtime:"");
+        auto* filter=obs_source_create("lll.sight.preprocessors_filter","Face guide",cfg,nullptr);
+        obs_data_release(cfg);
+        bool detected=false,cleared=false,missing=false,restored=false;
+        auto gray_ink=[&](){
+            size_t ink=0;bool gray=true;
+            for(size_t p=0;p<output.size();p+=4){
+                gray &= output[p]==output[p+1]&&output[p]==output[p+2];
+                ink+=output[p]>64;
+            }
+            return gray?ink:0;
+        };
+        size_t count=0;
+        if(filter&&face_listed){
+            obs_source_filter_add(source,filter);
+            for(int i=0;i<180;++i){
+                if(render(source,output)&&stat(filter,"completed")>0){
+                    count=gray_ink();
+                    if(count>50&&count<W*H/3&&changed(baseline,output)>W*H/10){detected=true;break;}
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            const auto before=stat(filter,"completed");
+            alternate_requested=true;
+            const auto before_fail=stat(filter,"failed");
+            for(int i=0;i<150;++i){
+                if(render(source,output)&&stat(filter,"completed")>before+1){
+                    size_t rgb=0;for(size_t j=0;j<output.size();j+=4)rgb+=output[j]+output[j+1]+output[j+2];
+                    if(rgb==0&&stat(filter,"failed")==before_fail){cleared=true;break;}
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            alternate_requested=false;
+            cfg=obs_data_create();obs_data_set_string(cfg,"face_model_path","/sight-qualification/nonexistent.task");
+            obs_source_update(filter,cfg);obs_data_release(cfg);
+            auto failures=stat(filter,"failed");
+            for(int i=0;i<100;++i){
+                if(render(source,output)&&changed(baseline,output)==0&&stat(filter,"failed")>failures){missing=true;break;}
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            cfg=obs_data_create();obs_data_set_string(cfg,"face_model_path",model);obs_source_update(filter,cfg);obs_data_release(cfg);
+            const auto before_restore=stat(filter,"completed");
+            for(int i=0;i<180;++i){
+                if(render(source,output)&&stat(filter,"completed")>before_restore&&gray_ink()>50){restored=true;break;}
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            obs_source_filter_remove(source,filter);
+        }
+        std::cout<<"SIGHT_FACE_PREPROCESSOR listed="<<face_listed<<" detected="<<detected<<" ink="<<count<<" empty="<<cleared<<" missing="<<missing<<" restored="<<restored<<std::endl;
+        if(filter)obs_source_release(filter);
+        obs_source_release(source);drain_ui();obs_shutdown();
+        return !(face_listed&&detected&&cleared&&missing&&restored);
+    }
     if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")){
         // Run the real native luminance preprocessor with and without the
         // borrowed raw input. No model download or synthetic inference.

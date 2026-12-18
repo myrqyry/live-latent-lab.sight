@@ -23,7 +23,7 @@ All entries use the `lll.sight` prefix in OBS.
 | --- | --- |
 | Tracking | Face, body, hands and gestures, holistic, objects, and optional GPU WholeBody (RTMW) |
 | Portrait Sketch (ControlNet Prep) | Model-based portrait line art |
-| Preprocessors | Native image transforms, Depth Anything V2, TEED, PiDiNet, HED and scribble |
+| Preprocessors | Native image transforms, depth, edge maps and MediaPipe face-landmark guides |
 | Subject Cutout (U2Net, MODNet, Longpipe) | Foreground separation, optional motion-compensated Longpipe stabilization and shared matte |
 | Depth Camera (Depth Anything) | Relative inverse depth, fog, depth of field and shared depth map |
 | Spatial Motion (DIS) | Optional optical flow and motion signals |
@@ -132,9 +132,8 @@ On Linux, with OpenCV available, add **lll.sight Preprocessors**. The
 single filter includes native Canny, binary, lineart, PyraCanny, scribble,
 luminance, intensity, palette and tile shuffle modes, plus adjustable
 [OpenCV enhancement modes](docs/opencv-enhancements.md), [camera geometry](docs/camera-geometry.md) and local Depth
-Anything V2, TEED, PiDiNet and HED ONNX inference. Model-backed modes
-require compatible local ONNX files; unavailable modes do not fabricate
-outputs. No ComfyUI or Python service is required at runtime.
+Anything V2, TEED, PiDiNet and HED ONNX inference. The [MediaPipe face-landmark guide](docs/native-preprocessor-interface.md#mediapipe-face-landmark-guide) uses a local Face Landmarker task model to render a monochrome conditioning image.
+Model-backed modes require compatible local model files; unavailable modes pass through the source instead of fabricating output. No ComfyUI or Python service is required at runtime.
 
 The optional dependency-free Rust normalization/postprocessing core is
 enabled with `-DSIGHT_ENABLE_RUST_PREPROCESSOR_CORE=ON` and built with

@@ -72,7 +72,7 @@ const std::vector<ModeSpec> kModes = {
     {"dwpose", "DWPose (model)", "Pose and Faces", Backend::ModelRequired},
     {"openpose", "OpenPose (model)", "Pose and Faces", Backend::ModelRequired},
     {"openpose_full", "OpenPose Full (model)", "Pose and Faces", Backend::ModelRequired},
-    {"mediapipe_face", "MediaPipe Face Mesh (model)", "Pose and Faces", Backend::ModelRequired},
+    {"mediapipe_face", "MediaPipe Face Landmarks (local model)", "Pose and Faces", Backend::ModelRequired},
     {"animal_pose", "Animal Pose (model)", "Pose and Faces", Backend::ModelRequired},
     {"densepose", "DensePose (model)", "Pose and Faces", Backend::ModelRequired},
 

@@ -7,6 +7,28 @@ machine-checkable signature inventory is in
 compares the inventory with the actual Rust exports, C prototypes and
 OBS procedure registration/callback outputs.
 
+## MediaPipe face-landmark guide
+
+On Linux with native Preprocessors enabled, select **MediaPipe Face
+Landmarks (local model)** and choose a compatible `face_landmarker.task`.
+The filter uses the shared MediaPipe override if set, or the discovered
+local plugin runtime. When there is no shared override, the filter also
+accepts an explicit runtime path. The model and runtime are not part of
+the source distribution.
+
+The worker runs local face tracking and renders detected landmarks and
+named contours as a monochrome guide, preserving the source alpha. A
+successful detection call with no face yields an empty guide. A missing
+or unusable model/runtime leaves the source unchanged. This is not a face
+identity system, face concealment or pixel-compatible ControlNet Aux
+reimplementation. No remote inference or background service is used.
+
+The real OBS probe `sight_preprocessors_face_real_obs` uses locally
+provided MediaPipe 1.2.3, Face Landmarker and the usual portrait fixture.
+It checks face pixels, a no-face frame, exact passthrough with a missing
+model, and recovery after restoring the model. The model-free unit case
+also checks the output contract and input rejection.
+
 ## OBS source-specific procedures
 
 All seven procedures live on each individual Sight Preprocessors filter
