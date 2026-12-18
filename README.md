@@ -228,6 +228,9 @@ processor, denoiser, and decoder in the same Sight module.
 [Native PSD2Live](docs/psd2live-native.md) renders compatible portable avatar
 rigs with a locally supplied runtime.
 
+[GAN Edge Dream](docs/edge-dream.md) turns live edges into generated images
+using a local crash-isolated CUDA worker that Sight starts automatically.
+
 ## Plugin preferences
 
 With Qt6 Widgets available, open **Settings → Live Latent Lab → lll.sight**

@@ -22,12 +22,12 @@ contains them. Preserve the branch refs when cleaning temporary worktrees.
 |---|---|---|---|---|
 | MI-GAN Object Removal | `aster/migan-inpaint-probe` | `experiments/migan-obs-filter` | `lll.sight.migan_inpaint_filter` | `c14a63f` |
 | AI False-Color | `aster/gan-colorization-eval` | `experiments/gan-color-obs-filter` | `lll.sight.gan_false_color_filter` | `9bf48ac` |
-| GAN Edge Dream | `aster/gan-sketch-eval` | `experiments/gan-sketch-obs-filter` | `lll.sight.gan_edge_dream_filter` | `73496a2` |
 
-Ivme Camera Denoise is in this repository at `experiments/ivme-denoise`
-(type `lll.sight.ivme_denoise_filter`).
+Camera Denoise (`lll.sight.ivme_denoise_filter`) and GAN Edge Dream
+(`lll.sight.gan_edge_dream_filter`) register in the validated Linux Sight
+module. Do not install their old standalone modules alongside it.
 
-The three vision-cpp-eval branches have no configured remote; local Git
-history is the source authority. All four standalone modules passed the
+The two vision-cpp-eval branches have no configured remote; local Git
+history is the source authority. Both standalone modules passed the
 real libobs registration check and individual model-backed OBS smoke tests
 on the local Linux development machine. No legacy aliases are registered.

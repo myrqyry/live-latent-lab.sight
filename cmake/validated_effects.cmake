@@ -163,6 +163,10 @@ set_target_properties(live-latent-lab-sight PROPERTIES
 # An explicit safe --prefix staging directory remains supported.
 install(CODE [[
     get_filename_component(_sight_plugin_parent "${CMAKE_INSTALL_PREFIX}" DIRECTORY)
+    if(EXISTS "${_sight_plugin_parent}/sight-gan-edge-dream/bin" OR
+       IS_SYMLINK "${_sight_plugin_parent}/sight-gan-edge-dream/bin")
+        message(FATAL_ERROR "Standalone GAN Edge Dream conflicts with integrated Sight. Back up its bin outside the OBS plugin search path before installing; keep the model.")
+    endif()
     if(EXISTS "${_sight_plugin_parent}/sight-ivme-denoise/bin" OR
        IS_SYMLINK "${_sight_plugin_parent}/sight-ivme-denoise/bin")
         message(FATAL_ERROR "Standalone Ivme uses the same filter ID. Move its bin directory outside OBS's plugin search path before replacing it with integrated Sight. Keep its models and settings.")

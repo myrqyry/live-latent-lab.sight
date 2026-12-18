@@ -1,0 +1,35 @@
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <cstddef>
+#include <string>
+#include <vector>
+#include <sys/types.h>
+namespace sight_sketch {
+// Operational guard for 4K-scale webcam frames; separate from 256x256 model.
+constexpr uint32_t max_frame_edge=4096;
+constexpr uint64_t max_frame_pixels=3840ULL*2160ULL;
+constexpr uint32_t magic=0x53454447;
+constexpr uint32_t hello=1, request=2, result=3;
+
+struct Header {uint32_t magic,kind,seq,bytes;};
+static_assert(sizeof(Header)==16);
+bool recv_all(int fd,void* ptr,size_t size);
+bool send_all(int fd,const void* ptr,size_t size);
+class WorkerProcess {
+public:
+ explicit WorkerProcess(std::atomic<int>* current_socket);
+ ~WorkerProcess();
+ WorkerProcess(const WorkerProcess&)=delete;
+ WorkerProcess& operator=(const WorkerProcess&)=delete;
+ bool start(const std::string& worker,const std::string& model);
+ bool generate(const std::vector<uint8_t>& rgba, uint32_t width, uint32_t height,
+               uint32_t mode, uint32_t threshold, std::vector<uint8_t>& output);
+ void stop();
+private:
+ std::atomic<int>* current_;
+ int fd_=-1;
+ pid_t pid_=-1;
+ uint32_t next_seq_=0;
+};
+}

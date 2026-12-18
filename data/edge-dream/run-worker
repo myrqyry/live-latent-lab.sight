@@ -1,0 +1,8 @@
+#!/bin/sh
+# The Sight filter starts this worker on demand; no manually started service.
+set -eu
+here="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/obs-studio/plugin_config/live-latent-lab-sight"
+python="${SIGHT_EDGE_DREAM_PYTHON:-$config/edge-dream/python-env/bin/python}"
+test -x "$python"
+exec "$python" -B -u "$here/model_worker.py" "$@"

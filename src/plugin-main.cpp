@@ -110,6 +110,9 @@ static void on_frontend_finished_loading(enum obs_frontend_event event, void *da
 #ifdef SIGHT_INTEGRATED_IVME
 extern struct obs_source_info sight_ivme_denoise_filter_info;
 #endif
+#ifdef SIGHT_HAVE_EDGE_DREAM
+extern struct obs_source_info sight_gan_edge_dream_filter_info;
+#endif
 
 #ifdef SIGHT_HAVE_JEVERATION
 extern struct obs_source_info jeveration_source_info;
@@ -135,6 +138,10 @@ bool obs_module_load(void)
 #ifdef SIGHT_INTEGRATED_IVME
     obs_register_source(&sight_ivme_denoise_filter_info);
     blog(LOG_INFO,"[Sight] IVME_NATIVE_INTEGRATED registered=1");
+#endif
+#ifdef SIGHT_HAVE_EDGE_DREAM
+    obs_register_source(&sight_gan_edge_dream_filter_info);
+    blog(LOG_INFO,"[Sight] SIGHT_EDGE_DREAM_INTEGRATED_20261218");
 #endif
     obs_register_source(&sight_depth_filter_info);
     obs_register_source(&sight_unified_tracking_filter_info);
