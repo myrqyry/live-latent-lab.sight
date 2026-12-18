@@ -25,6 +25,11 @@
 #include <graphics/vec4.h>
 #include <util/bmem.h>
 #include "core/native_sd_session.hpp"
+#ifdef __linux__
+#include "core/gguf_diffusion_client.hpp"
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <filesystem>
 #include <chrono>
 #ifdef SIGHT_HAVE_NATIVE_SD_IMAGE_SOURCE
@@ -148,8 +153,8 @@ struct image_gen_data {
     std::mutex param_mutex; // Protects worker_job parameters
     
     // Internal copies for the worker to avoid locking the main struct too long
-    struct {
-         std::string device,controlnet,guide,depth_model;
+    struct WorkerJob {
+         std::string device,controlnet,guide,depth_model,runtime;
          size_t vram_limit_mb=0;
          std::string motion_schedule,prompt_schedule;
          int seed_stride=0,refresh_interval=0,frame_limit=0;
@@ -187,6 +192,14 @@ struct image_gen_data {
          bool save_every_frame;
          std::string output_dir;
          float strength;
+
+         bool same_gguf_job(const WorkerJob& other) const {
+             return std::tie(runtime,model_path,taesd_path,prompt,negative_prompt,init_image_path,
+                 steps,cfg_scale,seed,width,height,strength,vram_limit_mb)==
+                 std::tie(other.runtime,other.model_path,other.taesd_path,other.prompt,other.negative_prompt,
+                 other.init_image_path,other.steps,other.cfg_scale,other.seed,other.width,other.height,
+                 other.strength,other.vram_limit_mb);
+         }
     } worker_job{};
     
     obs_hotkey_id hotkey_gen = OBS_INVALID_HOTKEY_ID;
@@ -227,6 +240,35 @@ static bool save_ppm(const std::string& path, int width, int height, const uint8
 
 using Backend=lll::engines::StableDiffusionBackend;
 static void update(void *data, obs_data_t *settings);
+static bool gguf_runtime(std::string_view name){
+    return name=="gguf-resident"||name=="gguf-offload"||name=="gguf-stream";
+}
+#ifdef __linux__
+static std::string gguf_path(){
+    if(const char* path=std::getenv("SIGHT_GGUF_IMAGE_WORKER"))return path;
+    std::string path;
+    if(char* found=obs_module_file("sd-gguf/sight-gguf-image-worker")){path=found;bfree(found);}
+    return path;
+}
+static bool gguf_worker_available(){
+    const auto worker=gguf_path();
+    std::error_code error;
+    return sight::ggufwire::absolute(worker)&&std::filesystem::is_regular_file(worker,error)&&
+        !error&&access(worker.c_str(),X_OK)==0;
+}
+static const char* gguf_preflight(const image_gen_data::WorkerJob& job){
+    if(!gguf_runtime(job.runtime))return nullptr;
+    if(job.model_path.empty())return "Choose a local SD1 LCM checkpoint for the GGUF runtime";
+    if(job.taesd_path.empty())return "Choose the matching TAESD model for the GGUF runtime";
+    if(!gguf_worker_available())return "This Sight install has no configured local GGUF worker";
+    if(job.prompt.find_first_not_of(" \t\r\n")==std::string::npos||
+       !sight::ggufwire::plain_prompt(job.prompt)||!sight::ggufwire::plain_prompt(job.negative_prompt))
+        return "GGUF requires a nonempty plain-text prompt, up to 4096 bytes";
+    // A filesystem check is left to the worker; scene updates, property
+    // callbacks and hotkeys never hash or load a model.
+    return nullptr;
+}
+#endif
 static void command(image_gen_data*d,bool start){
     // OBS defers video-source update callbacks. Start must snapshot the
     // source's current settings even before the next video tick.
@@ -239,6 +281,13 @@ static void command(image_gen_data*d,bool start){
     std::lock_guard lock(d->param_mutex);
     ++d->epoch;
     if(start){d->published=0;d->feedback_frames=0;d->guided_frames=0;d->exposure_frames=0;}
+#ifdef __linux__
+    if(start)if(const auto* error=gguf_preflight(d->worker_job)){
+        d->trigger_generation=false;
+        set_status(d,error);
+        return;
+    }
+#endif
     d->trigger_generation=start;
     set_status(d,start?"Queued":"Stopped");
 }
@@ -303,6 +352,101 @@ static void worker_func(image_gen_data *d) {
             if(!sight::sd::valid_feedback_size(job.width,job.height)||job.steps<1||job.steps>50||
                 !std::isfinite(job.cfg_scale)||job.cfg_scale<0||job.cfg_scale>20||!std::isfinite(job.strength)||job.strength<0||job.strength>1)
                 throw std::runtime_error("Invalid generator dimensions or sampling settings");
+            if(job.runtime!="pinned"&&!job.runtime.empty()){
+#ifdef __linux__
+                // Separate trusted local worker; never load the older struct
+                // ABI into this process or select it as a silent fallback.
+                const auto mode=job.runtime.starts_with("gguf-")?job.runtime.substr(5):"";
+                const auto budget=job.vram_limit_mb?job.vram_limit_mb:2048;
+                if(mode!="resident"&&mode!="offload"&&mode!="stream")
+                    throw std::runtime_error("Unknown local diffusion runtime");
+                if(job.endless_mode||job.continuous||job.save_every_frame||
+                   job.runtime_lora_stack||!job.lora_path.empty()||!job.lora_path_2.empty()||
+                   (!job.guide.empty()&&job.guide!="off")||!job.controlnet.empty()||
+                   !job.diffusion_model_path.empty()||!job.high_noise_diffusion_model_path.empty()||
+                   !job.vae_path.empty()||!job.clip_l_path.empty()||!job.clip_g_path.empty()||
+                   !job.llm_path.empty()||!job.t5xxl_path.empty()||
+                   (!job.cache_mode.empty()&&job.cache_mode!="disabled")||job.distilled_guidance!=-1.f||
+                   (!job.sampler_name.empty()&&job.sampler_name!="lcm")||
+                   (!job.scheduler_name.empty()&&job.scheduler_name!="lcm")||d->step_preview_interval)
+                    throw std::runtime_error("GGUF runtime is one-shot SD1 LCM only; disable recursive, split-model, LoRA, guide, cache and step preview options");
+                if(job.device!="CUDA0"||(budget!=2048&&budget!=3072&&budget!=4096))
+                    throw std::runtime_error("GGUF runtime requires CUDA0 and a 2048/3072/4096 MiB budget (0 uses 2048)");
+                sight::ggufwire::Request request;
+                request.width=job.width;request.height=job.height;request.steps=job.steps;
+                request.seed_lo=uint32_t(base_seed);request.seed_hi=uint32_t(uint64_t(base_seed)>>32);
+                request.cfg=std::bit_cast<uint32_t>(job.cfg_scale);
+                request.strength=std::bit_cast<uint32_t>(job.strength);
+                if(!sight::ggufwire::plain_prompt(job.prompt)||!sight::ggufwire::plain_prompt(job.negative_prompt))
+                    throw std::runtime_error("GGUF runtime requires bounded plain-text prompts");
+                request.prompt=uint32_t(job.prompt.size());request.negative=uint32_t(job.negative_prompt.size());
+                if(!sight::ggufwire::valid(request))
+                    throw std::runtime_error("GGUF runtime requires 128–512 aligned dimensions, 2–8 steps, CFG 1–3 and positive denoise");
+                const auto worker=gguf_path();
+                if(!sight::ggufwire::absolute(worker)||!std::filesystem::is_regular_file(worker))
+                    throw std::runtime_error("Local GGUF image worker unavailable; configure a qualified trusted local runtime");
+                if(!sight::ggufwire::absolute(job.model_path)||!sight::ggufwire::absolute(job.taesd_path)||
+                   !std::filesystem::is_regular_file(job.model_path)||!std::filesystem::is_regular_file(job.taesd_path))
+                    throw std::runtime_error("GGUF runtime requires a local SD1 LCM checkpoint and TAESD");
+                std::string journal;
+                if(char*path=obs_module_config_path("gguf-image-guards")){journal=path;bfree(path);}
+                if(!sight::ggufwire::absolute(journal))
+                    throw std::runtime_error("GGUF worker journal unavailable");
+                std::filesystem::create_directories(std::filesystem::path(journal).parent_path());
+                if(mkdir(journal.c_str(),0700)&&errno!=EEXIST)
+                    throw std::runtime_error("Cannot create private GGUF worker journal");
+                std::vector<uint8_t> input,output;
+                if(!job.init_image_path.empty()){
+                    std::ifstream file(job.init_image_path,std::ios::binary|std::ios::ate);
+                    const auto size=file.tellg();
+                    if(size<=0||size>64*1024*1024)
+                        throw std::runtime_error("Initial image unreadable or exceeds 64 MiB");
+                    auto encoded=std::vector<uint8_t>(size_t(size));
+                    if(!file.seekg(0)||!file.read(reinterpret_cast<char*>(encoded.data()),std::streamsize(size)))
+                        throw std::runtime_error("Unable to read initial image bytes");
+                    int iw=0,ih=0,ic=0;
+                    constexpr int limit=4096;
+                    if(!stbi_info_from_memory(encoded.data(),int(encoded.size()),&iw,&ih,&ic)||
+                       iw<=0||ih<=0||iw>limit||ih>limit)
+                        throw std::runtime_error("Initial image unreadable or exceeds 4096×4096");
+                    std::unique_ptr<uint8_t,decltype(&stbi_image_free)> img(
+                        stbi_load_from_memory(encoded.data(),int(encoded.size()),&iw,&ih,&ic,4),&stbi_image_free);
+                    if(!img||iw<=0||ih<=0||iw>limit||ih>limit)
+                        throw std::runtime_error("Initial image unreadable or exceeds 4096×4096");
+                    std::vector<uint8_t> resized(size_t(job.width)*job.height*4);
+                    if(!resize_bilinear(img.get(),size_t(iw)*ih*4,iw,ih,resized.data(),resized.size(),job.width,job.height))
+                        throw std::runtime_error("Initial image resize failed");
+                    input.resize(size_t(job.width)*job.height*3);
+                    lll::convert_rgba_to_rgb(resized.data(),input.data(),size_t(job.width)*job.height);
+                }
+                if(stale(id))continue;
+                release();
+                if(!slot.try_lock())throw std::runtime_error("Another native diffusion context is active");
+                set_status(d,"Generating local GGUF image");
+                const bool generated=sight::ggufwire::generate(worker,job.model_path,job.taesd_path,
+                    mode,std::to_string(budget/1024),journal,request,input,job.prompt,job.negative_prompt,output,120000,[&]{return stale(id);});
+                release();
+                if(stale(id))continue;
+                if(!generated||!feedback.accept(output,job.width,job.height,3))
+                    throw std::runtime_error("Local GGUF worker failed; inspect log and recovery status (no fallback)");
+                {
+                    std::lock_guard lock(d->param_mutex);
+                    if(stale(id))continue;
+                    {
+                        std::lock_guard publish(d->curr_mutex);
+                        d->texture_data=feedback.rgba();d->texture_width=job.width;d->texture_height=job.height;
+                        d->pending_key={id,0,uint32_t(job.width),uint32_t(job.height),os_gettime_ns(),false,job.transform};
+                        d->pending_flow={};d->new_texture_ready=true;
+                    }
+                    ++d->published;d->trigger_generation=false;
+                    set_status(d,"Idle");
+                }
+                blog(LOG_INFO,"[Sight] SIGHT_GGUF_IMAGE_SOURCE_20261213 mode=%s",mode.c_str());
+                continue;
+#else
+                throw std::runtime_error("Local GGUF image worker currently requires Linux");
+#endif
+            }
             sight::sd::AnimationValues animation{job.transform,job.strength,job.control_strength,job.prompt};
             if(job.endless_mode){
                 if(!schedule_valid||job.motion_schedule!=parsed_motion||job.prompt_schedule!=parsed_prompts){
@@ -602,10 +746,27 @@ static void destroy(void *data) {
     delete d;
 }
 
+#ifdef __linux__
+static void gguf_defaults(obs_data_t* s){
+    auto aligned=[&](const char* key){
+        const auto v=obs_data_get_int(s,key);
+        return v>=128&&v<=512&&v%64==0?v:512;
+    };
+    obs_data_set_default_int(s,"gguf_width",aligned(S_WIDTH));
+    obs_data_set_default_int(s,"gguf_height",aligned(S_HEIGHT));
+    const auto steps=obs_data_get_int(s,S_STEPS);
+    obs_data_set_default_int(s,"gguf_steps",steps>=2&&steps<=8?steps:4);
+    const auto cfg=obs_data_get_double(s,S_CFG_SCALE);
+    obs_data_set_default_double(s,"gguf_cfg",std::isfinite(cfg)&&cfg>=1&&cfg<=3?cfg:1.2);
+    const auto denoise=obs_data_get_double(s,S_STRENGTH);
+    obs_data_set_default_double(s,"gguf_strength",std::isfinite(denoise)&&denoise>0&&denoise<=1?denoise:.7);
+    const auto budget=obs_data_get_int(s,"vram_limit_mb");
+    obs_data_set_default_int(s,"gguf_budget",budget==2048||budget==3072||budget==4096?budget:0);
+}
+#endif
 static void update(void *data, obs_data_t *settings) {
-    image_gen_data *d = (image_gen_data*)data;
-    
-    std::lock_guard<std::mutex> lock(d->param_mutex);
+    auto* d=static_cast<image_gen_data*>(data);
+    std::lock_guard lock(d->param_mutex);
     const auto previous=d->worker_job;
     std::string model_path = obs_data_get_string(settings, S_MODEL_PATH);
     std::string init_image_path = obs_data_get_string(settings, S_INIT_IMAGE);
@@ -683,6 +844,7 @@ static void update(void *data, obs_data_t *settings) {
     d->worker_job.strength = d->strength;
     auto&j=d->worker_job;
     j.device=obs_data_get_string(settings,"device");
+    j.runtime=obs_data_get_string(settings,"diffusion_runtime");if(j.runtime.empty())j.runtime="pinned";
     j.vram_limit_mb=size_t(std::clamp<int64_t>(obs_data_get_int(settings,"vram_limit_mb"),0,32768));
     j.controlnet=obs_data_get_string(settings,"controlnet_path");
     j.guide=obs_data_get_string(settings,"feedback_guide");
@@ -706,8 +868,36 @@ static void update(void *data, obs_data_t *settings) {
     const auto exposure_value=obs_data_get_double(settings,"exposure_strength");
     j.exposure_strength=std::isfinite(exposure_value)?float(std::clamp(exposure_value,0.,1.)):0.f;
     j.transform.rotation_deg=float(obs_data_get_double(settings,"rotation_deg"));
+#ifdef __linux__
+    if(gguf_runtime(j.runtime)){
+        gguf_defaults(settings);
+        j.width=d->width=int(std::clamp<int64_t>(obs_data_get_int(settings,"gguf_width"),128,512)/64*64);
+        j.height=d->height=int(std::clamp<int64_t>(obs_data_get_int(settings,"gguf_height"),128,512)/64*64);
+        j.steps=int(std::clamp<int64_t>(obs_data_get_int(settings,"gguf_steps"),2,8));
+        const auto cfg=obs_data_get_double(settings,"gguf_cfg");
+        const auto strength=obs_data_get_double(settings,"gguf_strength");
+        j.cfg_scale=std::isfinite(cfg)?float(std::clamp(cfg,1.,3.)):1.2f;
+        j.strength=std::isfinite(strength)?float(std::clamp(strength,.01,1.)):.7f;
+        const auto budget=obs_data_get_int(settings,"gguf_budget");
+        j.vram_limit_mb=budget==2048||budget==3072||budget==4096?size_t(budget):0;
+        j.device="CUDA0";
+        // Native-only settings are kept in the source, not sent to the
+        // one-shot runtime. Switching back restores them unchanged.
+        j.endless_mode=j.continuous=j.save_every_frame=j.runtime_lora_stack=false;
+        j.lora_path.clear();j.lora_path_2.clear();j.guide.clear();j.controlnet.clear();
+        j.diffusion_model_path.clear();j.high_noise_diffusion_model_path.clear();j.vae_path.clear();
+        j.clip_l_path.clear();j.clip_g_path.clear();j.t5xxl_path.clear();j.llm_path.clear();
+        j.cache_mode.clear();j.distilled_guidance=-1.f;j.sampler_name="lcm";j.scheduler_name="lcm";
+        d->step_preview_interval=0;d->preview_ms=0;
+    }
+#endif
     // Prompt/denoise/motion edits apply on the next frame. A new geometry,
     // seed, model or mode invalidates in-flight feedback instead of mixing runs.
+    if(d->trigger_generation&&(gguf_runtime(previous.runtime)||gguf_runtime(j.runtime))&&
+       !previous.same_gguf_job(j)){
+        ++d->epoch;d->trigger_generation=false;
+        set_status(d,"Settings changed — start to generate");
+    }
     if(d->trigger_generation&&(previous.width!=j.width||previous.height!=j.height||
        previous.seed!=j.seed||previous.init_image_path!=j.init_image_path||
        previous.endless_mode!=j.endless_mode||previous.device!=j.device||previous.vram_limit_mb!=j.vram_limit_mb||
@@ -722,9 +912,36 @@ static void update(void *data, obs_data_t *settings) {
     }
 }
 
+#ifdef __linux__
+static bool runtime_visibility(obs_properties_t* p,obs_property_t*,obs_data_t* s){
+    const bool gguf=gguf_runtime(obs_data_get_string(s,"diffusion_runtime"));
+    if(gguf)gguf_defaults(s);
+    for(const char* key:{"gguf_width","gguf_height","gguf_steps","gguf_cfg","gguf_strength","gguf_budget","gguf_info"})
+        if(auto* prop=obs_properties_get(p,key))obs_property_set_visible(prop,gguf);
+    for(const char* key:{S_WIDTH,S_HEIGHT,S_STEPS,S_CFG_SCALE,S_DISTILLED_GUIDANCE,S_SAMPLER_NAME,S_SCHEDULER_NAME,
+                        S_CACHE_MODE,S_STRENGTH,"device","vram_limit_mb","split_model_group","endless_group","step_preview_interval"})
+        if(auto* prop=obs_properties_get(p,key))obs_property_set_visible(prop,!gguf);
+    if(auto* prop=obs_properties_get(p,"gguf_info")){
+        const char* message=!*obs_data_get_string(s,S_MODEL_PATH)?"Choose a local SD1 LCM checkpoint first.":
+            !*obs_data_get_string(s,S_TAESD_PATH)?"Choose the matching TAESD model before starting.":
+            gguf&&!gguf_worker_available()?"The local GGUF worker is not installed or configured.":
+            "One-shot SD1 LCM on CUDA0. Native-only controls are saved but not used in this mode.";
+        obs_property_set_description(prop,message);
+    }
+    return true;
+}
+#endif
 static bool generate_clicked(obs_properties_t *props, obs_property_t *p, void *data) {
     image_gen_data *d = (image_gen_data*)data;
     command(d,true);
+#ifdef __linux__
+    std::lock_guard lock(d->param_mutex);
+    if(!d->trigger_generation&&gguf_runtime(d->worker_job.runtime))
+        if(auto* info=obs_properties_get(props,"gguf_info")){
+            if(const auto* error=gguf_preflight(d->worker_job))obs_property_set_description(info,error);
+            return true;
+        }
+#endif
     return false;
 }
 
@@ -739,7 +956,10 @@ static obs_properties_t *get_properties(void *data) {
     obs_properties_t* components = obs_properties_create();
     obs_properties_add_path(components, S_DIFFUSION_PATH, "Diffusion model (optional)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
     obs_properties_add_path(components, S_HIGH_NOISE_PATH, "High-noise diffusion model (optional)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
-    obs_properties_add_path(components, S_TAESD_PATH, "TAESD fast decoder (optional)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
+    [[maybe_unused]] auto* tae=obs_properties_add_path(props, S_TAESD_PATH, "TAESD decoder (required for local GGUF)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
+#ifdef __linux__
+    obs_property_set_modified_callback(tae,runtime_visibility);
+#endif
     obs_properties_add_path(components, S_VAE_PATH, "VAE (optional)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
     obs_properties_add_path(components, S_CLIP_L_PATH, "CLIP-L (optional)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
     obs_properties_add_path(components, S_CLIP_G_PATH, "CLIP-G (optional)", OBS_PATH_FILE, "*.safetensors *.gguf", sight_preferences::directory().c_str());
@@ -752,6 +972,26 @@ static obs_properties_t *get_properties(void *data) {
     obs_properties_add_path(components,"lora_path_2","LoRA 2 (optional)",OBS_PATH_FILE,"*.safetensors *.gguf",sight_preferences::directory().c_str());
     obs_properties_add_float_slider(components,"lora_weight_2","LoRA 2 weight",-2.,2.,.05);
     obs_properties_add_group(props, "split_model_group", "Advanced model components", OBS_GROUP_NORMAL, components);
+#ifdef __linux__
+    auto*runtime=obs_properties_add_list(props,"diffusion_runtime","Image inference runtime",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(runtime,"Native Sight (default)","pinned");
+    obs_property_list_add_string(runtime,"Local GGUF — resident (SD1 one-shot)","gguf-resident");
+    obs_property_list_add_string(runtime,"Local GGUF — offload (SD1 one-shot)","gguf-offload");
+    obs_property_list_add_string(runtime,"Local GGUF — stream (SD1 one-shot)","gguf-stream");
+    obs_property_set_long_description(runtime,"Experimental local worker, separately prepared. Requires SD1 LCM + TAESD, CUDA0, 128–512 aligned dimensions, 2–8 steps, CFG 1–3, plain prompts and no recursive feedback, split components, LoRA, guides, caching or step previews. Budget 0 selects 2048 MiB; otherwise 2048/3072/4096 MiB. Never silently falls back.");
+    obs_property_set_modified_callback(runtime,runtime_visibility);
+    obs_property_set_modified_callback(obs_properties_get(props,S_MODEL_PATH),runtime_visibility);
+    obs_properties_add_int(props,"gguf_width","GGUF width",128,512,64);
+    obs_properties_add_int(props,"gguf_height","GGUF height",128,512,64);
+    obs_properties_add_int(props,"gguf_steps","LCM steps",2,8,1);
+    obs_properties_add_float_slider(props,"gguf_cfg","LCM guidance",1.,3.,.1);
+    obs_properties_add_float_slider(props,"gguf_strength","Init image denoise",.01,1.,.01);
+    auto* gguf_budget=obs_properties_add_list(props,"gguf_budget","GGUF memory budget",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(gguf_budget,"Automatic (2048 MiB)",0);
+    for(int mb:{2048,3072,4096})obs_property_list_add_int(gguf_budget,(std::to_string(mb)+" MiB").c_str(),mb);
+    obs_properties_add_text(props,"gguf_info","",OBS_TEXT_INFO);
+
+#endif
     auto*device=obs_properties_add_list(props,"device","Inference device",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(device,"CUDA0","CUDA0");
     obs_property_list_add_string(device,"CPU (diagnostic)","cpu");
@@ -769,8 +1009,15 @@ static obs_properties_t *get_properties(void *data) {
     obs_properties_add_int(props, S_STEPS, "Steps", 1, 50, 1);
     obs_properties_add_float_slider(props, S_CFG_SCALE, "CFG Scale", 0.0, 20.0, 0.5);
     obs_properties_add_float(props, S_DISTILLED_GUIDANCE, "Distilled guidance (-1 = model default)", -1.0, 30.0, 0.5);
-    obs_properties_add_text(props, S_SAMPLER_NAME, "Sampler (empty = model default)", OBS_TEXT_DEFAULT);
-    obs_properties_add_text(props, S_SCHEDULER_NAME, "Scheduler (empty = model default)", OBS_TEXT_DEFAULT);
+    auto sampling_list=[&](const char* key,const char* label,const auto& names){
+        auto* list=obs_properties_add_list(props,key,label,OBS_COMBO_TYPE_EDITABLE,OBS_COMBO_FORMAT_STRING);
+        obs_property_list_add_string(list,"","");
+        for(const char* name:names)obs_property_list_add_string(list,name,name);
+    };
+    sampling_list(S_SAMPLER_NAME,"Sampler (empty = model default)",std::initializer_list<const char*>{
+        "euler","euler_a","heun","dpm2","dpm++2s_a","dpm++2m","dpm++2mv2","ipndm","ipndm_v","lcm","ddim_trailing","tcd"});
+    sampling_list(S_SCHEDULER_NAME,"Scheduler (empty = model default)",std::initializer_list<const char*>{
+        "discrete","karras","exponential","ays","gits","sgm_uniform","simple","smoothstep","kl_optimal","lcm"});
     obs_property_t* cache = obs_properties_add_list(props, S_CACHE_MODE, "Generation cache", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(cache, "Model default", "");
     obs_property_list_add_string(cache, "Disabled", "disabled");
@@ -860,10 +1107,15 @@ static obs_properties_t *get_properties(void *data) {
     tip(grp,"frame_limit","Stop after this many completed generated frames. Zero allows an unbounded run.");
     tip(grp,S_SAVE_EVERY,"Explicitly save each completed frame to the selected output directory. Long runs may use substantial disk space.");
     tip(grp,S_OUTPUT_DIR,"Destination for optional frame saving. Presets do not change this path or enable saving.");
+#ifdef __linux__
+    obs_data_t* settings=data?obs_source_get_settings(static_cast<image_gen_data*>(data)->context):obs_data_create();
+    if(settings){runtime_visibility(props,nullptr,settings);obs_data_release(settings);}
+#endif
     return props;
 }
 
 static void get_defaults(obs_data_t* settings) {
+    obs_data_set_default_string(settings,"diffusion_runtime","pinned");
     obs_data_set_default_bool(settings,"runtime_lora_stack",false);
     obs_data_set_default_double(settings,"lora_weight",1.);
     obs_data_set_default_double(settings,"lora_weight_2",1.);

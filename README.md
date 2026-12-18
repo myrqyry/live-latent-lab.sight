@@ -215,8 +215,10 @@ passed on Turing (RTX 2070 SUPER); other devices and sustained
 high-resolution performance have not been qualified.
 
 See [native diffusion setup](docs/native-diffusion.md) for source builds,
-requirements, and verification. Neither checkpoints nor proprietary GPU
-model assets are included. The optional [neural-rendering integration](docs/neural-rendering.md)
+requirements, and verification. An optional
+[GGUF still-image worker](docs/native-gguf-image.md) runs SD1 LCM on CUDA
+as a child process started by Sight. Neither checkpoints nor proprietary
+GPU model assets are included. The optional [neural-rendering integration](docs/neural-rendering.md)
 is also available as source; its external graph and compatible checkpoint
 remain user-provisioned, not bundled.
 

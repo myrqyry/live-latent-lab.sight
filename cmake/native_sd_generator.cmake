@@ -150,6 +150,13 @@ if(SIGHT_ENABLE_NATIVE_SD_GENERATOR)
     target_link_libraries(sight_native_sd_options_test PRIVATE stable-diffusion)
     add_test(NAME sight_native_sd_options COMMAND sight_native_sd_options_test)
 
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(sight_gguf_diffusion_wire_test tests/gguf_diffusion_wire_test.cpp)
+        target_include_directories(sight_gguf_diffusion_wire_test PRIVATE src)
+        target_compile_options(sight_gguf_diffusion_wire_test PRIVATE -UNDEBUG)
+        add_test(NAME sight_gguf_diffusion_wire COMMAND sight_gguf_diffusion_wire_test)
+    endif()
+
     find_program(SIGHT_SD_XVFB_RUN NAMES xvfb-run)
     if(SIGHT_SD_XVFB_RUN)
         add_executable(sight_native_sd_preview_shader_test tests/native_sd_preview_shader_test.cpp)
@@ -167,5 +174,25 @@ if(SIGHT_ENABLE_NATIVE_SD_GENERATOR)
                 "$<TARGET_FILE:live-latent-lab-sight>"
                 "${CMAKE_CURRENT_SOURCE_DIR}/data")
         set_tests_properties(sight_native_sd_source_obs PROPERTIES TIMEOUT 40 RUN_SERIAL TRUE)
+
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            set(SIGHT_GGUF_TEST_WORKER "" CACHE FILEPATH "Local pinned GGUF image worker")
+            set(SIGHT_GGUF_TEST_MODEL "" CACHE FILEPATH "Local SD1 LCM GGUF fixture")
+            set(SIGHT_GGUF_TEST_TAE "" CACHE FILEPATH "Local matching TAESD fixture")
+            if(SIGHT_GGUF_TEST_WORKER OR SIGHT_GGUF_TEST_MODEL OR SIGHT_GGUF_TEST_TAE)
+                foreach(input IN ITEMS SIGHT_GGUF_TEST_WORKER SIGHT_GGUF_TEST_MODEL SIGHT_GGUF_TEST_TAE)
+                    if(NOT IS_ABSOLUTE "${${input}}" OR NOT EXISTS "${${input}}")
+                        message(FATAL_ERROR "Set all three local GGUF fixtures; missing ${input}")
+                    endif()
+                endforeach()
+                add_test(NAME sight_native_gguf_source_obs
+                    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                        "$<TARGET_FILE:sight_native_sd_source_obs_test>"
+                        "$<TARGET_FILE:live-latent-lab-sight>"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/data")
+                set_tests_properties(sight_native_gguf_source_obs PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
+                    ENVIRONMENT "SIGHT_GGUF_IMAGE_WORKER=${SIGHT_GGUF_TEST_WORKER};SIGHT_GGUF_SOURCE_TEST_MODEL=${SIGHT_GGUF_TEST_MODEL};SIGHT_GGUF_SOURCE_TEST_TAE=${SIGHT_GGUF_TEST_TAE}")
+            endif()
+        endif()
     endif()
 endif()

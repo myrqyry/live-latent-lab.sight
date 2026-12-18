@@ -110,7 +110,7 @@ bool draw(obs_source_t*s,std::vector<uint8_t>&out){
 }
 }
 int main(int argc, char** argv) {
-    if (argc != 3 || !obs_startup("en-US", nullptr, nullptr)) return 2;
+    if (argc != 3 || !obs_startup("en-US", std::getenv("SIGHT_SMOKE_MODULE_CONFIG_ROOT"), nullptr)) return 2;
     obs_video_info video{};
     video.graphics_module = "libobs-opengl";
     video.fps_num = 30; video.fps_den = 1;
@@ -146,6 +146,40 @@ int main(int argc, char** argv) {
             obs_properties_destroy(props); obs_shutdown(); return 7;
         }
     }
+#ifdef __linux__
+    if(!obs_properties_get(props,"diffusion_runtime")){
+        std::fprintf(stderr,"Missing GGUF image runtime selection\n");obs_properties_destroy(props);obs_shutdown();return 7;
+    }
+#endif
+#ifdef __linux__
+    auto* profile=obs_data_create();
+    obs_data_set_string(profile,"diffusion_runtime","gguf-stream");
+    obs_data_set_int(profile,"steps",20);
+    obs_data_set_double(profile,"cfg_scale",7.0);
+    obs_data_set_int(profile,"seed",123);
+    obs_data_set_string(profile,"model_path","/not-opened.safetensors");
+    obs_data_set_bool(profile,"endless_mode",true);
+    obs_properties_apply_settings(props,profile);
+    auto visible=[&](const char* key){auto* item=obs_properties_get(props,key);return item&&obs_property_visible(item);};
+    const bool gguf_settings=visible("gguf_steps")&&visible("gguf_cfg")&&visible("gguf_width")&&
+        visible("gguf_budget")&&visible("taesd_path")&&!visible("steps")&&!visible("endless_group")&&
+        !visible("split_model_group")&&!visible("step_preview_interval")&&
+        obs_data_get_int(profile,"gguf_steps")==4&&obs_data_get_double(profile,"gguf_cfg")==1.2&&
+        obs_data_get_int(profile,"steps")==20&&obs_data_get_double(profile,"cfg_scale")==7.0&&
+        obs_data_get_int(profile,"seed")==123&&obs_data_get_bool(profile,"endless_mode")&&
+        std::strcmp(obs_data_get_string(profile,"model_path"),"/not-opened.safetensors")==0;
+    obs_data_set_string(profile,"diffusion_runtime","pinned");
+    obs_properties_apply_settings(props,profile);
+    const bool pinned_settings=visible("steps")&&!visible("gguf_steps")&&visible("endless_group")&&visible("split_model_group");
+    const bool options=obs_property_get_type(obs_properties_get(props,"sampler_name"))==OBS_PROPERTY_LIST&&
+        obs_property_get_type(obs_properties_get(props,"scheduler_name"))==OBS_PROPERTY_LIST;
+    obs_data_release(profile);
+    std::printf("GENERATOR_RUNTIME_SETTINGS gguf=%d pinned=%d options=%d\n",gguf_settings,pinned_settings,options);
+    if(std::getenv("SIGHT_GENERATOR_SETTINGS_ONLY")||!(gguf_settings&&pinned_settings&&options)){
+        obs_properties_destroy(props);obs_shutdown();
+        return gguf_settings&&pinned_settings&&options?0:22;
+    }
+#endif
     obs_properties_destroy(props);
 
     obs_source_t* source = obs_source_create_private(
@@ -179,6 +213,70 @@ int main(int argc, char** argv) {
     passed &= schedule_rejected;
     std::printf("invalid_schedule_rejected=%d\n",int(schedule_rejected));
     obs_data_set_string(settings,"motion_schedule","");
+#ifdef __linux__
+    if(const char* model=std::getenv("SIGHT_GGUF_SOURCE_TEST_MODEL")){
+        const char* tae=std::getenv("SIGHT_GGUF_SOURCE_TEST_TAE");
+        if(!tae||!*tae){obs_data_release(settings);obs_source_release(source);obs_shutdown();return 23;}
+        auto*cfg=obs_data_create();
+        obs_data_set_string(cfg,"diffusion_runtime","gguf-stream");
+        obs_data_set_string(cfg,"model_path",model);
+        obs_data_set_string(cfg,"taesd_path","");
+        obs_data_set_string(cfg,"device","CUDA0");obs_data_set_int(cfg,"vram_limit_mb",2048);
+        obs_data_set_string(cfg,"prompt","cinematic illustration, detailed landscape, warm colors");
+        obs_data_set_int(cfg,"width",256);obs_data_set_int(cfg,"height",256);
+        obs_data_set_int(cfg,"steps",20);obs_data_set_int(cfg,"seed",42);obs_data_set_double(cfg,"cfg_scale",7.0);
+        obs_data_set_bool(cfg,"endless_mode",true);
+        auto*g=obs_source_create_private("lll.sight.generator","GGUF one-shot fixture",cfg);
+        bool good=g!=nullptr;
+        if(g){
+            obs_source_inc_showing(g);
+            auto wait=[&]{for(int i=0;i<2500&&stats(g).running;++i){
+                std::vector<uint8_t> discard;draw(g,discard);std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }return stats(g);};
+            good &= command(g,"sight_generator_start_v1");auto reject=wait();
+            bool refused=!reject.running&&!reject.frames&&reject.status.find("matching TAESD")!=std::string::npos;
+            obs_data_set_string(cfg,"taesd_path",tae);obs_source_update(g,cfg);
+            good &= command(g,"sight_generator_start_v1");auto completed=wait();
+            std::vector<uint8_t> first,second;
+            for(int i=0;i<30;++i){draw(g,first);std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+            bool image=completed.frames==1&&!completed.running&&!completed.loaded&&first.size()==256*256*4;
+            unsigned lo=255,hi=0;
+            for(size_t i=0;i<first.size();i+=4)for(unsigned c=0;c<3;++c){lo=std::min(lo,unsigned(first[i+c]));hi=std::max(hi,unsigned(first[i+c]));}
+            image &= hi>lo+5;
+            good &= command(g,"sight_generator_start_v1");auto repeated=wait();
+            for(int i=0;i<30;++i){draw(g,second);std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+            bool exact=repeated.frames==1&&!repeated.loaded&&first==second;
+            ExportDir init_files;
+            bool with_init=false, oversized_refused=false;
+            if(init_files.create()){
+                const auto oversized=init_files.path/"large.ppm";
+                {std::ofstream ppm(oversized,std::ios::binary);ppm<<"P6\n4097 64\n255\nX";}
+                obs_data_set_string(cfg,"init_image",oversized.c_str());obs_source_update(g,cfg);
+                good &= command(g,"sight_generator_start_v1");
+                const auto oversized_result=wait();
+                oversized_refused=!oversized_result.frames&&
+                    oversized_result.status.find("4096")!=std::string::npos;
+                const auto init=init_files.path/"init.ppm";
+                {std::ofstream ppm(init,std::ios::binary);ppm<<"P6\n64 64\n255\n";
+                 for(int y=0;y<64;++y)for(int x=0;x<64;++x){
+                     const unsigned char rgb[3]={uint8_t(y*4),uint8_t(x*4),uint8_t((x+y)*2)};
+                     ppm.write(reinterpret_cast<const char*>(rgb),3);
+                 }}
+                obs_data_set_string(cfg,"init_image",init.c_str());obs_source_update(g,cfg);
+                good &= command(g,"sight_generator_start_v1");const auto guided=wait();
+                std::vector<uint8_t> init_result;
+                for(int i=0;i<30;++i){draw(g,init_result);std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+                with_init=guided.frames==1&&!guided.running&&!guided.loaded&&
+                    init_result.size()==first.size()&&init_result!=first;
+            }
+            std::printf("SIGHT_GGUF_SOURCE refused=%d image=%d repeat=%d img2img=%d oversize_refused=%d status=%s\n",
+                        refused,image,exact,with_init,oversized_refused,completed.status.c_str());
+            good &= refused&&image&&exact&&with_init&&oversized_refused;
+            obs_source_dec_showing(g);obs_source_release(g);obs_wait_for_destroy_queue();
+        }
+        obs_data_release(cfg);passed &= good;
+    }
+#endif
     if(const char*model=std::getenv("SIGHT_SD_FEEDBACK_MODEL")){
         obs_data_set_string(settings,"model_path",model);
         obs_data_set_string(settings,"device",std::getenv("SIGHT_SD_FEEDBACK_DEVICE")?std::getenv("SIGHT_SD_FEEDBACK_DEVICE"):"cpu");
