@@ -204,6 +204,18 @@ float history_weight(obs_source_t*filter){
     float value=ok?float(calldata_float(&args,"history_weight")):0.f;
     calldata_free(&args);return value;
 }
+std::string runtime_readout(obs_source_t* filter){
+    auto*props=obs_source_properties(filter);
+    if(!props)return {};
+    auto*button=obs_properties_get(props,"runtime_refresh");
+    auto*label=obs_properties_get(props,"runtime_readout");
+    std::string result;
+    if(button&&label&&obs_property_button_clicked(button,filter)){
+        if(const char*value=obs_property_description(label))result=value;
+    }
+    obs_properties_destroy(props);
+    return result;
+}
 uint64_t displayed(obs_source_t* filter){
     calldata_t args;calldata_init(&args);
     const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_native_sd_live_stats_v1",&args);
@@ -226,7 +238,7 @@ int main(int argc,char**argv){
     }
     auto*props=obs_get_source_properties("lll.sight.native_sd_live_filter");
     if(!props){std::cerr<<"FAIL: native live diffusion filter not registered\n";obs_shutdown();return 5;}
-    for(auto* key:{"model_path","taesd_path","backend","prompt","steps","denoise","continuous_denoise","sync_mode","temporal_stability","long_edge","seed","enabled","max_generation_fps","weight_precision","vram_limit_mb"}){
+    for(auto* key:{"model_path","taesd_path","backend","prompt","steps","denoise","continuous_denoise","sync_mode","temporal_stability","long_edge","seed","enabled","max_generation_fps","weight_precision","vram_limit_mb","runtime_readout","runtime_refresh"}){
         if(!obs_properties_get(props,key)){std::cerr<<"FAIL: missing "<<key<<"\n";obs_properties_destroy(props);obs_shutdown();return 6;}
     }
     // Exercise the actual module's property callbacks, not a duplicate UI.
@@ -295,6 +307,12 @@ int main(int argc,char**argv){
         pass=pass&&render(source,out)&&out==a&&displayed(f)==0;
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
+    const auto error_readout=runtime_readout(f);
+    const bool readout_failed=error_readout.find("Local model or tiny VAE file unavailable")!=std::string::npos &&
+        error_readout.find("original video")!=std::string::npos &&
+        error_readout.find("Generated keyframe rate: not measured")!=std::string::npos;
+    pass=pass&&readout_failed;
+    if(!readout_failed)std::cerr<<"FAIL: missing model readout: "<<error_readout<<"\n";
     bool generated=true,changed=true,disabled=true,motion_pass=true;
     if(!std::getenv("SIGHT_SD_LIVE_TEST_MODEL"))std::cout<<"model_backed=not_requested\n";
     if(const char*model=std::getenv("SIGHT_SD_LIVE_TEST_MODEL")){
@@ -325,9 +343,21 @@ int main(int argc,char**argv){
             if(!wait_output(previous,out))break;
             if(out!=first&&out!=b){changed=true;break;}
         }
+        const auto real_readout=runtime_readout(f);
+        const bool readout_active=real_readout.find("frame-locked keyframe")!=std::string::npos &&
+            real_readout.find("Generated keyframe rate: not measured")==std::string::npos &&
+            real_readout.find("aligned tensor")!=std::string::npos &&
+            real_readout.find("Requested LCM steps: 2")!=std::string::npos;
+        if(!readout_active)std::cerr<<"FAIL: active model readout: "<<real_readout<<"\n";
+        pass=pass&&readout_active;
         obs_data_set_bool(s,"enabled",false);obs_source_update(f,s);
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
         disabled=render(source,out)&&out==b&&displayed(f)==0;
+        const auto disabled_readout=runtime_readout(f);
+        const bool readout_disabled=disabled_readout.find("disabled")!=std::string::npos &&
+            disabled_readout.find("Generated keyframe rate: not measured")!=std::string::npos;
+        if(!readout_disabled)std::cerr<<"FAIL: disabled model readout: "<<disabled_readout<<"\n";
+        pass=pass&&readout_disabled;
         std::cout<<"model_backed="<<generated<<" new_source_output="<<changed<<" disabled_passthrough="<<disabled<<" first_sequence="<<seq<<"\n";
         if(std::getenv("SIGHT_SD_LIVE_TEST_WEIGHT_SWITCH")){
             alternate=false;

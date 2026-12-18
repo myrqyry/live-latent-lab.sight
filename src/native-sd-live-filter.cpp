@@ -1,4 +1,5 @@
 #include "common/preferences.hpp"
+#include "common/backend-status.hpp"
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <graphics/vec4.h>
@@ -51,6 +52,10 @@ struct Result {
     sight::sd::TemporalStats temporal;
     std::shared_ptr<const sight::nr::MotionReference> reference;
 };
+enum class Display {
+    Waiting, Detached, Geometry, Busy, Off, NoModel, Failed, Shader, Capture,
+    Expired, Locked, Motion
+};
 struct Filter {
     explicit Filter(obs_source_t*s):source(s){}
     obs_source_t* source;
@@ -60,6 +65,11 @@ struct Filter {
     std::optional<Job> pending;
     std::optional<Result> result;
     bool headroom_blocked=false; // guarded by mutex
+    Clock::time_point last_keyframe{};
+    uint32_t last_width=0,last_height=0,last_aligned_width=0,last_aligned_height=0;
+    std::atomic<Display> display{Display::Waiting};
+    std::atomic<bool> context_loaded{false};
+    std::string error; // guarded by mutex
     std::atomic<uint64_t> generation{1},failed_generation{0},drawn_sequence{0};
     std::atomic<bool> stop{false},busy{false};
     std::atomic<double> generated_fps{0.};
@@ -108,7 +118,7 @@ void worker_loop(Filter*f){
     uint64_t sequence=0,previous_generation=0;
     Clock::time_point previous{};
     sight::sd::TemporalHistory history;
-    auto release=[&]{history.reset();backend.shutdown();loaded.reset();if(slot.owns_lock())slot.unlock();};
+    auto release=[&]{history.reset();backend.shutdown();loaded.reset();f->context_loaded=false;if(slot.owns_lock())slot.unlock();};
     for(;;){
         Job job;
         {
@@ -138,7 +148,7 @@ void worker_loop(Filter*f){
                 if(!backend.initialize(config))throw std::runtime_error(backend.last_error());
                 if(backend.model_version()!="SD 1.x")
                     throw std::runtime_error("This experimental live filter currently accepts SD 1.x models only");
-                loaded=job.settings;
+                loaded=job.settings;f->context_loaded=true;
                 blog(LOG_INFO,"[Sight/SD] SIGHT_SD_VRAM_BUDGET_V1 live_mib=%zu",s.vram_limit_mb);
                 blog(LOG_INFO,"[Sight/SD] SIGHT_SD_WEIGHT_PRECISION_20261126 backend=%s weights=%s",s.device.c_str(),s.weight_type.empty()?"default":s.weight_type.c_str());
             }
@@ -209,7 +219,11 @@ void worker_loop(Filter*f){
             {
                 std::lock_guard lock(f->mutex);
                 if(!stale(f,job.generation)){
-                    f->generated_fps=fps;f->result=std::move(result);
+                    f->generated_fps=fps;
+                    f->last_keyframe=result.completed;
+                    f->last_width=job.w;f->last_height=job.h;
+                    f->last_aligned_width=geometry.width;f->last_aligned_height=geometry.height;
+                    f->result=std::move(result);
                     blog(LOG_INFO,"[Sight/SD] SIGHT_SD_LIVE_REAL_20261123_Q74 %ux%u aligned=%ux%u sequence=%llu generated_fps=%.3f",
                         job.w,job.h,geometry.width,geometry.height,(unsigned long long)sequence,fps);
                 }
@@ -220,6 +234,7 @@ void worker_loop(Filter*f){
             std::lock_guard lock(f->mutex);
             if(!stale(f,job.generation)){
                 f->headroom_blocked=dynamic_cast<const sight::sd::HeadroomError*>(&e)!=nullptr;
+                f->error=e.what();
                 f->failed_generation=job.generation;
                 blog(LOG_WARNING,"[Sight/SD] Native live diffusion paused: %s",e.what());
             }
@@ -276,8 +291,9 @@ void update(void*data,obs_data_t*s){
         previous&&previous->enabled,next->enabled,same_resources);
     f->settings=std::move(next);++f->generation;f->result.reset();
     if(keep_pause)f->failed_generation=f->generation.load();
-    else f->headroom_blocked=false;
+    else {f->headroom_blocked=false;f->error.clear();}
     f->drawn_sequence=0;f->generated_fps=0.;f->history_weight=0.f;
+    f->display=Display::Waiting;f->last_keyframe={};
 }
 void stats(void*data,calldata_t*args){
     auto*f=static_cast<Filter*>(data);
@@ -328,8 +344,82 @@ void destroy(void*data){
     if(f->motion_effect)gs_effect_destroy(f->motion_effect);
     obs_leave_graphics();delete f;
 }
-obs_properties_t* properties(void*){
+bool refresh_runtime(obs_properties_t*props,obs_property_t*,void*data){
+    auto*f=static_cast<Filter*>(data);
+    auto*label=obs_properties_get(props,"runtime_readout");
+    if(!f||!label)return false;
+    std::shared_ptr<const Settings> settings;
+    std::string error;
+    bool failed=false,headroom=false;
+    Clock::time_point keyframe;
+    uint32_t w=0,h=0,aw=0,ah=0;
+    double fps=0.;
+    const char*display="waiting for a matching keyframe";
+    const char*state="idle";
+    double age=0.;
+    {
+        std::lock_guard lock(f->mutex);
+        settings=f->settings;
+        failed=f->failed_generation==f->generation;
+        if(failed){error=f->error;headroom=f->headroom_blocked;}
+        keyframe=f->last_keyframe;
+        w=f->last_width;h=f->last_height;aw=f->last_aligned_width;ah=f->last_aligned_height;
+        fps=f->generated_fps;
+        state=f->busy?"working":f->context_loaded?"context initialized":"idle";
+        switch(f->display.load()){
+        case Display::Waiting:break;
+        case Display::Detached:display="no attached input";break;
+        case Display::Geometry:display="unsupported input or inference dimensions";break;
+        case Display::Busy:display="render deferred while settings were busy";break;
+        case Display::Off:display="generation disabled";break;
+        case Display::NoModel:display="no checkpoint selected";break;
+        case Display::Failed:display="worker paused";break;
+        case Display::Shader:display="required render shader unavailable";break;
+        case Display::Capture:display="live input capture unavailable";break;
+        case Display::Expired:display="last matching keyframe expired";break;
+        case Display::Locked:display=nullptr;break;
+        case Display::Motion:display=nullptr;break;
+        }
+        if(keyframe!=Clock::time_point{})age=std::chrono::duration<double>(Clock::now()-keyframe).count();
+        if(!settings||!settings->enabled){display="generation disabled";state="off";failed=false;}
+        else if(settings->model.empty()){display="no checkpoint selected";state="not configured";failed=false;}
+        else if(failed){display="worker paused";state=headroom?"GPU headroom blocked":"failed";}
+        if(!display&&f->drawn_sequence==0)display="waiting for a matching keyframe";
+    }
+    std::string message="Runtime snapshot: ";
+    if(display)message+=std::string("original video (")+display+").";
+    else message+=f->motion_drawn?"motion-compensated keyframe.":"frame-locked keyframe.";
+    message+=std::string("\nWorker: ")+state+".";
+    if(settings&&!settings->model.empty()){
+        message+=" Checkpoint: "+sight_backend::plain(std::filesystem::path(settings->model).filename().string().substr(0,256));
+        message+=". Requested device: "+settings->device+". Requested weights: "+
+            (settings->weight_type.empty()?std::string("checkpoint default"):settings->weight_type);
+        message+=". Budget: "+(settings->vram_limit_mb?std::to_string(settings->vram_limit_mb)+" MiB":std::string("automatic"))+
+            ". Requested LCM steps: "+std::to_string(settings->steps)+".";
+    }
+    if(failed)message+="\n"+(error.empty()?std::string("See the OBS log for details."):sight_backend::plain(error.substr(0,512)));
+    char buffer[160];
+    if(settings&&settings->enabled&&!failed&&keyframe!=Clock::time_point{}){
+        std::snprintf(buffer,sizeof(buffer),"\nLast keyframe: %ux%u (aligned tensor %ux%u), %.1f s ago.",w,h,aw,ah,age);
+        message+=buffer;
+    }
+    if(!display&&fps>0.&&std::isfinite(fps)){
+        std::snprintf(buffer,sizeof(buffer),"\nGenerated keyframe rate: %.1f FPS (last interval).",fps);
+        message+=buffer;
+    }else message+="\nGenerated keyframe rate: not measured on current output.";
+    obs_property_set_description(label,message.c_str());
+    obs_property_text_set_info_type(label,failed?OBS_TEXT_INFO_ERROR:OBS_TEXT_INFO_NORMAL);
+    return true;
+}
+obs_properties_t* properties(void*opaque){
     auto*p=obs_properties_create();
+    auto*readout=obs_properties_add_text(p,"runtime_readout","Runtime snapshot is available on an applied filter.",OBS_TEXT_INFO);
+    obs_property_text_set_info_word_wrap(readout,true);
+    if(opaque){
+        auto*refresh=obs_properties_add_button2(p,"runtime_refresh","Refresh runtime status",refresh_runtime,nullptr);
+        obs_property_set_long_description(refresh,"Read the applied filter's state without loading a model, changing settings or starting inference.");
+        refresh_runtime(p,nullptr,opaque);
+    }else obs_properties_add_button2(p,"runtime_refresh","Refresh runtime status",refresh_runtime,nullptr);
     obs_properties_add_bool(p,"enabled","Generate");
     obs_properties_add_path(p,"model_path","SD 1.x LCM checkpoint",OBS_PATH_FILE,"Models (*.safetensors *.gguf *.ckpt)",sight_preferences::directory().c_str());
     obs_properties_add_path(p,"taesd_path","Tiny autoencoder (optional)",OBS_PATH_FILE,"Safetensors (*.safetensors)",sight_preferences::directory().c_str());
@@ -373,7 +463,7 @@ obs_properties_t* properties(void*){
     tip(p,"taesd_path","Optional matching tiny autoencoder. Reduces decoding cost; needed for compact cold admission. Does not download a decoder.");
     tip(p,"backend","Use local NVIDIA CUDA for normal operation. CPU is diagnostic only; no silent fallback.");
     tip(p,"prompt","Describe the desired visual appearance. Lower denoise better preserves the source.");
-    tip(p,"negative_prompt","Describe unwanted appearance. Effect depends on guidance and model; at guidance 1 it may have little effect.");
+    tip(p,"negative_prompt","Describe unwanted appearance. Guidance 1 uses only the conditional pass, so the negative prompt does not affect its output.");
     tip(p,"long_edge","Internal inference resolution, not output canvas size. Lower values reduce GPU work and detail; dimensions are aligned for the model.");
     tip(p,"steps","Requested LCM denoising steps. Actual work depends on denoise and sampling mode. More steps may increase latency.");
     tip(p,"denoise","How much the generated image may depart from the input. Lower values preserve structure and usually work better with motion compensation.");
@@ -428,16 +518,16 @@ bool capture(Filter*f,obs_source_t*target,Job&job,bool from_live=false){
 void render(void*data,gs_effect_t*){
     auto*f=static_cast<Filter*>(data);
     f->motion_drawn=false;f->flow_coverage=0.f;f->history_weight=0.f;
-    auto skip=[&]{f->drawn_sequence=0;obs_source_skip_video_filter(f->source);};
+    auto skip=[&](Display why){f->drawn_sequence=0;f->display=why;obs_source_skip_video_filter(f->source);};
     auto*target=obs_filter_get_target(f->source);
-    if(!target||!obs_filter_get_parent(f->source)){skip();return;}
+    if(!target||!obs_filter_get_parent(f->source)){skip(Display::Detached);return;}
     Job job;
     job.source_w=obs_source_get_base_width(target);job.source_h=obs_source_get_base_height(target);
-    if(!job.source_w||!job.source_h||job.source_w>8192||job.source_h>8192){skip();return;}
+    if(!job.source_w||!job.source_h||job.source_w>8192||job.source_h>8192){skip(Display::Geometry);return;}
     std::optional<Result> ready;
     {
         std::unique_lock lock(f->mutex,std::try_to_lock);
-        if(!lock){skip();return;}
+        if(!lock){skip(Display::Busy);return;}
         job.settings=f->settings;job.generation=f->generation;
         if(f->result){ready=std::move(f->result);f->result.reset();}
     }
@@ -448,18 +538,18 @@ void render(void*data,gs_effect_t*){
         if(f->reference_texture){gs_texture_destroy(f->reference_texture);f->reference_texture=nullptr;}
         if(f->flow_texture){gs_texture_destroy(f->flow_texture);f->flow_texture=nullptr;}
         if(f->live_capture){gs_texrender_destroy(f->live_capture);f->live_capture=nullptr;}
-        skip();return;
+        skip(!job.settings||!job.settings->enabled?Display::Off:job.settings->model.empty()?Display::NoModel:Display::Failed);return;
     }
     const auto max_edge=std::max(job.source_w,job.source_h);
     const auto edge=std::min(max_edge,uint32_t(job.settings->edge));
     job.w=uint32_t(uint64_t(job.source_w)*edge/max_edge);
     job.h=uint32_t(uint64_t(job.source_h)*edge/max_edge);
-    if(job.w<32||job.h<32){skip();return;}
+    if(job.w<32||job.h<32){skip(Display::Geometry);return;}
     auto matches=[&](const Result&r){
         return r.generation==job.generation&&r.source_w==job.source_w&&r.source_h==job.source_h&&r.w==job.w&&r.h==job.h;
     };
     const bool moving=job.settings->sync==1;
-    if(moving&&!f->motion_effect){skip();return;}
+    if(moving&&!f->motion_effect){skip(Display::Shader);return;}
     if(!moving){
         f->displayed.reference.reset();
         if(f->residual){gs_texture_destroy(f->residual);f->residual=nullptr;}
@@ -529,7 +619,7 @@ void render(void*data,gs_effect_t*){
     }
     if(moving){
         auto*live=have_live?gs_texrender_get_texture(f->live_capture):nullptr;
-        if(!live){skip();return;}
+        if(!live){skip(Display::Capture);return;}
         if(matches(f->displayed)&&f->generation==job.generation&&f->displayed.reference&&f->residual&&f->reference_texture&&
            now-f->displayed.completed<=std::chrono::milliseconds(500)){
             sight::nr::MotionResult motion;
@@ -553,25 +643,26 @@ void render(void*data,gs_effect_t*){
             vec2 size{};vec2_set(&size,float(f->displayed.reference->rgba.cols),float(f->displayed.reference->rgba.rows));
             gs_effect_set_vec2(gs_effect_get_param_by_name(effect,"proxy_size"),&size);
             while(gs_effect_loop(effect,"Draw"))gs_draw_sprite(live,0,job.source_w,job.source_h);
-            f->drawn_sequence=f->displayed.sequence;f->motion_drawn=true;f->history_weight=f->displayed.temporal.mean_weight;
+            f->drawn_sequence=f->displayed.sequence;f->display=Display::Motion;f->motion_drawn=true;f->history_weight=f->displayed.temporal.mean_weight;
         }else{
             auto*effect=obs_get_base_effect(OBS_EFFECT_DEFAULT);
-            if(!effect){skip();return;}
+            if(!effect){skip(Display::Shader);return;}
             gs_effect_set_texture(gs_effect_get_param_by_name(effect,"image"),live);
             while(gs_effect_loop(effect,"Draw"))gs_draw_sprite(live,0,job.source_w,job.source_h);
             f->drawn_sequence=0;
+            f->display=matches(f->displayed)&&now-f->displayed.completed>std::chrono::milliseconds(500)?Display::Expired:Display::Waiting;
         }
         return;
     }
     if(!f->texture||!matches(f->displayed)||f->generation!=job.generation||
         Clock::now()-f->displayed.completed>std::chrono::seconds(job.settings&&job.settings->device=="cpu"?60:5)){
-        skip();return;
+        skip(matches(f->displayed)&&f->generation==job.generation?Display::Expired:Display::Waiting);return;
     }
     auto*effect=obs_get_base_effect(OBS_EFFECT_DEFAULT);
-    if(!effect){skip();return;}
+    if(!effect){skip(Display::Shader);return;}
     gs_effect_set_texture(gs_effect_get_param_by_name(effect,"image"),f->texture);
     while(gs_effect_loop(effect,"Draw"))gs_draw_sprite(f->texture,0,job.source_w,job.source_h);
-    f->drawn_sequence=f->displayed.sequence;
+    f->drawn_sequence=f->displayed.sequence;f->display=Display::Locked;
 }
 }
 obs_source_info sight_native_sd_live_filter_info={

@@ -37,7 +37,11 @@ Select a compatible, legitimately acquired SD1.x LCM checkpoint and matching
 TAESD via the OBS model pickers. No model files are supplied. Start with
 CUDA, one requested LCM step, guidance 1.0, and a 256-pixel inference long
 edge. Low denoise retains more of the input. The generation rate limit
-controls diffusion keyframes rather than OBS rendering. Q8_0 optionally
+controls diffusion keyframes rather than OBS rendering. In filter properties,
+**Refresh runtime status** distinguishes original video from a rendered
+keyframe. It shows recent frame and aligned inference dimensions, measured
+keyframe rate while active, and errors when the worker pauses. Refreshing
+does not start generation or change settings. Q8_0 optionally
 reduces weight memory; it changes output and was slightly slower in the
 controlled comparison, so checkpoint-default precision remains the default.
 The generator supports finite and recursive generation, preview motion,
