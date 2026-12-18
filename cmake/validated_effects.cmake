@@ -2253,6 +2253,10 @@ if(SIGHT_ENABLE_LONGPIPE_CUDA_WARP AND TARGET sight_obs_effect_render_smoke AND
     endforeach()
 endif()
 
+add_executable(sight_ivme_noise_estimate_test tests/ivme_noise_estimate_test.cpp)
+target_include_directories(sight_ivme_noise_estimate_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME sight_ivme_noise_estimate_test COMMAND sight_ivme_noise_estimate_test)
+
 # Real model fixtures are local to the builder, never part of the install.
 set(SIGHT_IVME_TEST_MODEL "" CACHE FILEPATH "Local Ivme v1 ONNX test model")
 if(SIGHT_IVME_TEST_MODEL AND SIGHT_XVFB_RUN)
@@ -2275,7 +2279,7 @@ if(SIGHT_IVME_TEST_MODEL AND SIGHT_XVFB_RUN)
         "$<TARGET_FILE:sight_ivme_integrated_obs>" "$<TARGET_FILE:live-latent-lab-sight>"
         "${CMAKE_CURRENT_SOURCE_DIR}/data" "${SIGHT_IVME_TEST_MODEL}")
     set_tests_properties(sight_ivme_integrated_cpu_obs PROPERTIES RUN_SERIAL TRUE TIMEOUT 60
-        ENVIRONMENT "SIGHT_SMOKE_MODULE_CONFIG_ROOT=${_ivme_test_config};XDG_CONFIG_HOME=${_ivme_test_config}/xdg;IVME_TEST_ROI=1;IVME_TEST_EXPECT_DEFAULT=${_ivme_test_config}/live-latent-lab-sight/models/ivme-v1.onnx;SIGHT_ONNX_DEVICE=cpu")
+        ENVIRONMENT "SIGHT_SMOKE_MODULE_CONFIG_ROOT=${_ivme_test_config};XDG_CONFIG_HOME=${_ivme_test_config}/xdg;IVME_TEST_ROI=1;IVME_TEST_CALIBRATION=1;IVME_TEST_EXPECT_DEFAULT=${_ivme_test_config}/live-latent-lab-sight/models/ivme-v1.onnx;SIGHT_ONNX_DEVICE=cpu")
 endif()
 
 include(cmake/jeveration.cmake)

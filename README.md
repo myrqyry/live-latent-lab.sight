@@ -147,6 +147,11 @@ No separate OBS plugin or service is required. Sight does not download the model
 The CPU path works with Sight's baseline ONNX Runtime. The CUDA control
 requires a CUDA-capable ONNX Runtime; it does not silently fall back.
 
+Aim at a flat, evenly lit area, or select it with **Restoration region**.
+With denoising active, choose **Estimate noise from next frame**, then
+**Check estimate**. This measures approximate noise at the current processing
+resolution. Only **Use estimate** replaces the manual **Noise level (sigma)**.
+
 ## Native Preprocessors
 
 On Linux, with OpenCV available, add **lll.sight Preprocessors**. The

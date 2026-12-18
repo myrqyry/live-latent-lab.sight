@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 #include "core/onnx_ivme_denoiser.hpp"
+#include "core/ivme-noise-estimate.hpp"
 #include "common/preferences.hpp"
 
 namespace {
@@ -98,6 +99,11 @@ struct Filter {
  lll::IvmeRegion input_region{};
  uint32_t input_w=0,input_h=0,input_source_w=0,input_source_h=0;
  std::vector<uint8_t> input_rgba;
+ // All calibration state is protected by control_mutex.
+ uint64_t calibration_serial=0, calibration_deadline=0, input_calibration=0;
+ std::optional<double> estimated_sigma;
+ uint32_t estimate_width=0, estimate_height=0;
+ std::string calibration_status="Estimate from a flat, evenly lit area of the source.";
  std::atomic<bool> ready{false};
  std::atomic<bool> wants_frame{false};
  std::atomic<bool> enabled{true};
@@ -130,7 +136,7 @@ void worker_main(Filter* f){
  uint32_t previous_w=0,previous_h=0;
  for(;;){
   std::string path;
-  uint64_t generation=0;
+  uint64_t generation=0,calibration=0;
   std::vector<uint8_t> rgba;
   uint32_t w=0,h=0,source_w=0,source_h=0;
   lll::IvmeRegion region{};
@@ -146,7 +152,7 @@ void worker_main(Filter* f){
     load=true;path=f->wanted_path;
     f->load_required=false;f->frame_ready=false;
    }else{
-    rgba=std::move(f->input_rgba);
+    rgba=std::move(f->input_rgba);calibration=f->input_calibration;
     w=f->input_w;h=f->input_h;source_w=f->input_source_w;source_h=f->input_source_h;region=f->input_region;
     f->frame_ready=false;
    }
@@ -169,6 +175,24 @@ void worker_main(Filter* f){
   if(!processor.ready()||rgba.size()!=size_t(w)*h*4||!w||!h){
    if(f->ready)f->wants_frame=true;
    continue;
+  }
+  if(calibration){
+   const auto estimate=lll::estimate_ivme_sigma(rgba.data(),w,h,region.x,region.y,region.width,region.height);
+   std::lock_guard lk(f->control_mutex);
+   if(f->generation==generation&&f->calibration_serial==calibration&&
+      f->calibration_deadline>=now_ms()){
+    f->calibration_deadline=0;
+    f->estimate_width=source_w;f->estimate_height=source_h;
+    if(estimate&&*estimate>=1.&&*estimate<=80.){
+     f->estimated_sigma=estimate;
+     f->calibration_status="Approximate processing-frame noise: sigma "+std::to_string(int(std::lround(*estimate)))+
+         " (estimate only; current noise level is unchanged).";
+    }else if(estimate&&*estimate<1.){
+     f->calibration_status="Estimated below the minimum noise level. Current noise level is unchanged.";
+    }else{
+     f->calibration_status="No reliable estimate. Try an evenly lit, opaque area with little detail.";
+    }
+   }
   }
   // ONNX Runtime NCHWc's shape-specialized kernels may reject shape changes
   // on the same session. Rebuild only after a *real* capture geometry change.
@@ -284,10 +308,14 @@ void update(void* data,obs_data_t* settings){
   const bool backend_changed=f->cuda.exchange(cuda)!=cuda;
   const bool tiled_changed=f->tiled.exchange(tiled)!=tiled;
   const bool region_changed=!(f->region==region);f->region=region;
-  f->strength=strength;
+  const bool capture_disabled=f->strength.exchange(strength)>0&&strength<=0;
   f->hold_last_output=obs_data_get_bool(settings,HOLD);
   if(requested!=f->wanted_path||backend_changed||(enable&&enabled_changed&&!f->ready)){
    f->wanted_path=requested;f->load_required=true;reload=true;f->ready=false;
+  }
+  if(reload||enabled_changed||edge_changed||sigma_changed||tiled_changed||region_changed||capture_disabled){
+   ++f->calibration_serial;f->calibration_deadline=0;f->estimated_sigma.reset();
+   f->calibration_status="Estimate from a flat, evenly lit area of the source.";
   }
   if(reload||enabled_changed||edge_changed||sigma_changed||tiled_changed||region_changed){
    ++f->generation;f->frame_ready=false;
@@ -340,7 +368,69 @@ void defaults(obs_data_t* d){
  obs_data_set_default_double(d,"region_width",.5);
  obs_data_set_default_double(d,"region_height",.5);
 }
-obs_properties_t* properties(void*){
+bool calibration_refresh(obs_properties_t* p,obs_property_t*,void* data){
+ auto* f=static_cast<Filter*>(data);
+ auto* target=obs_filter_get_target(f->source);
+ const auto width=target?obs_source_get_base_width(target):0;
+ const auto height=target?obs_source_get_base_height(target):0;
+ std::string status;
+ bool can_apply=false;
+ {
+  std::lock_guard lk(f->control_mutex);
+  if(f->calibration_deadline&&f->calibration_deadline<now_ms()){
+   ++f->calibration_serial;f->calibration_deadline=0;
+   f->calibration_status="No frame received in 5 seconds. Make this source visible and try again.";
+  }
+  if(f->estimated_sigma&&(width!=f->estimate_width||height!=f->estimate_height)){
+   f->estimated_sigma.reset();
+   f->calibration_status="Source dimensions changed; estimate again.";
+  }
+  status=f->calibration_status;
+  can_apply=f->estimated_sigma.has_value();
+ }
+ obs_property_set_description(obs_properties_get(p,"sigma_calibration_status"),status.c_str());
+ obs_property_set_enabled(obs_properties_get(p,"sigma_calibration_apply"),can_apply);
+ return true;
+}
+bool calibration_start(obs_properties_t* p,obs_property_t*,void* data){
+ auto* f=static_cast<Filter*>(data);
+ {
+  std::lock_guard lk(f->control_mutex);
+  ++f->calibration_serial;f->estimated_sigma.reset();f->calibration_deadline=0;
+  if(!f->enabled||!f->ready||f->strength<=0||!obs_source_enabled(f->source)){
+   f->calibration_status="Enable denoising with a loaded model and a nonzero mix before estimating.";
+  }else{
+   f->calibration_deadline=now_ms()+5000;
+   f->calibration_status="Waiting for the next frame. Select Check estimate to see the result.";
+  }
+ }
+ return calibration_refresh(p,nullptr,data);
+}
+bool calibration_apply(obs_properties_t* p,obs_property_t*,void* data){
+ auto* f=static_cast<Filter*>(data);
+ auto* target=obs_filter_get_target(f->source);
+ const auto width=target?obs_source_get_base_width(target):0;
+ const auto height=target?obs_source_get_base_height(target):0;
+ std::optional<double> estimate;
+ {
+  std::lock_guard lk(f->control_mutex);
+  if(width==f->estimate_width&&height==f->estimate_height&&obs_source_enabled(f->source)){
+   estimate=f->estimated_sigma;
+   if(estimate){
+    f->estimated_sigma.reset();
+    f->calibration_status="Applied the estimate to Noise level (sigma).";
+   }
+  }
+ }
+ if(estimate){
+  auto* settings=obs_source_get_settings(f->source);
+  obs_data_set_double(settings,SIGMA,std::round(*estimate));
+  obs_source_update(f->source,nullptr);
+  obs_data_release(settings);
+ }
+ return calibration_refresh(p,nullptr,data);
+}
+obs_properties_t* properties(void* data){
  auto* p=obs_properties_create();
  obs_properties_add_bool(p,ENABLED,"Enable denoising");
  auto* cuda=obs_properties_add_bool(p,CUDA,"CUDA inference (requires CUDA-enabled local ONNX Runtime)");
@@ -366,6 +456,15 @@ obs_properties_t* properties(void*){
   obs_property_list_add_int(edge,std::to_string(value).c_str(),value);
  obs_property_list_add_int(edge,"1920 (tiled / region only)",1920);
  obs_properties_add_float_slider(p,SIGMA,"Noise level (sigma)",1,80,1);
+ if(data){
+  auto* label=obs_properties_add_text(p,"sigma_calibration_status","",OBS_TEXT_INFO);
+  obs_property_text_set_info_word_wrap(label,true);
+  auto* start=obs_properties_add_button2(p,"sigma_calibration_start","Estimate noise from next frame",calibration_start,data);
+  obs_property_set_long_description(start,"Uses the current processing resolution and selected restoration region. Point the camera at a flat, evenly lit area. This approximation does not change the manual noise level.");
+  obs_properties_add_button2(p,"sigma_calibration_refresh","Check estimate",calibration_refresh,data);
+  obs_properties_add_button2(p,"sigma_calibration_apply","Use estimate",calibration_apply,data);
+  calibration_refresh(p,nullptr,data);
+ }
  obs_properties_add_float_slider(p,STRENGTH,"Mix with original",0,1,.01);
  return p;
 }
@@ -406,14 +505,14 @@ void render(void* data,gs_effect_t*){
   }
   if(!f->effect){obs_source_skip_video_filter(f->source);return;}
  }
- uint64_t generation;
+ uint64_t generation, calibration;
  uint32_t edge;
  RegionSettings region;
  bool tiled;
  {
   std::unique_lock lk(f->control_mutex,std::try_to_lock);
   if(!lk){obs_source_skip_video_filter(f->source);return;}
-  generation=f->generation;edge=f->edge;region=f->region;tiled=f->tiled||region.enabled;
+  generation=f->generation;calibration=f->calibration_deadline>=now_ms()?f->calibration_serial:0;edge=f->edge;region=f->region;tiled=f->tiled||region.enabled;
  }
  const auto [w,h]=size_for(width,height,edge,tiled);
  if(!w||!h){obs_source_skip_video_filter(f->source);return;}
@@ -441,6 +540,7 @@ void render(void* data,gs_effect_t*){
      if(lk&&f->generation==generation&&f->ready&&!f->load_required){
       f->input_rgba=std::move(frame);f->input_w=w;f->input_h=h;
       f->input_source_w=width;f->input_source_h=height;f->input_region=requested_region;
+      f->input_calibration=calibration==f->calibration_serial?calibration:0;
       f->frame_ready=true;submitted=true;f->cv.notify_one();
      }
     }

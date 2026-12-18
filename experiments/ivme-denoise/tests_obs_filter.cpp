@@ -221,6 +221,34 @@ int main(int argc,char**argv){
    }return false;
   };
   const bool first=pump(W/4);
+  if(std::getenv("IVME_TEST_CALIBRATION")){
+   auto* props=obs_source_properties(filter);
+   auto* start=obs_properties_get(props,"sigma_calibration_start");
+   auto* refresh=obs_properties_get(props,"sigma_calibration_refresh");
+   auto* apply=obs_properties_get(props,"sigma_calibration_apply");
+   auto* state=obs_properties_get(props,"sigma_calibration_status");
+   if(!first||!start||!refresh||!apply||!state||obs_property_enabled(apply)||
+      !obs_property_button_clicked(start,filter))return 30;
+   for(unsigned n=0;n<60;++n){
+    grab(source);obs_property_button_clicked(refresh,filter);
+    if(obs_property_enabled(apply))break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+   }
+   auto sigma=[&]{auto* cfg=obs_source_get_settings(filter);
+      const auto value=obs_data_get_double(cfg,"noise_sigma");obs_data_release(cfg);return value;};
+   const std::string message=obs_property_description(state);
+   if(sigma()!=25.||!obs_property_enabled(apply)||!obs_property_button_clicked(apply,filter)||
+      sigma()<14.||sigma()>23.||obs_property_enabled(apply)){
+    std::cerr<<"IVME_CALIBRATION_FAIL "<<message<<" sigma="<<sigma()<<"\n";return 31;
+   }
+   std::cout<<"IVME_CALIBRATION_PASS retained_manual=25 explicit_apply="<<sigma()<<"\n";
+   // Restore the existing smoke's configuration and redraw before ROI tests.
+   auto* cfg=obs_source_get_settings(filter);
+   obs_data_set_double(cfg,"noise_sigma",25.);
+   obs_source_update(filter,nullptr);obs_data_release(cfg);
+   obs_properties_destroy(props);
+   if(!pump(W/4))return 32;
+  }
   // Hold mode must not freeze pixels outside the selected region.
   alternate=true;const bool outside_live=inspect(grab(source),live_alt,W/4);alternate=false;
   auto* settings=obs_source_get_settings(filter);
