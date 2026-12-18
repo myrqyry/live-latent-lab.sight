@@ -1,0 +1,1157 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9372a39..ac9cafd 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -11,6 +11,17 @@ option(LIBMLVC_BUILD_TOOLS "Build the mlvc command-line tool" OFF)
+ option(LIBMLVC_BUILD_TESTS "Build libmlvc tests" OFF)
+
+ project(libmlvc VERSION 0.1.0 LANGUAGES CXX)
++option(LIBMLVC_EXPERIMENTAL_LINUX_CUDA "Experimental Linux x86_64 CUDA inference" OFF)
++if(LIBMLVC_EXPERIMENTAL_LINUX_CUDA)
++    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
++        message(FATAL_ERROR "Experimental port requires Linux x86_64")
++    endif()
++    add_compile_definitions(MLVC_EXPERIMENTAL_LINUX_CUDA)
++    if(LIBMLVC_LOCAL_BOOST_JSON)
++        add_library(Boost::json STATIC IMPORTED)
++        set_target_properties(Boost::json PROPERTIES IMPORTED_LOCATION "${LIBMLVC_LOCAL_BOOST_JSON}")
++    endif()
++endif()
+ include(cmake/GitInfo.cmake)
+
+ # ---------------------------------------------------------------------------
+@@ -88,3 +99,12 @@ if(LIBMLVC_BUILD_TESTS)
+     enable_testing()
+     add_subdirectory(test)
+ endif()
++
++option(LIBMLVC_BUILD_LIVE_WORKER "Build the Linux CUDA video worker" OFF)
++if(LIBMLVC_BUILD_LIVE_WORKER)
++    if(NOT LIBMLVC_EXPERIMENTAL_LINUX_CUDA)
++        message(FATAL_ERROR "Live worker requires the experimental Linux CUDA backend")
++    endif()
++    add_executable(mlvc-live-worker tools/live-worker/main.cpp)
++    target_link_libraries(mlvc-live-worker PRIVATE libmlvc)
++endif()
+diff --git a/include/libmlvc/experimental_latent.hpp b/include/libmlvc/experimental_latent.hpp
+new file mode 100644
+index 0000000..337560f
+--- /dev/null
++++ b/include/libmlvc/experimental_latent.hpp
+@@ -0,0 +1,69 @@
++// MIT. Local experimental decoder intervention, not a conforming decoder API.
++#pragma once
++#include <cstddef>
++#include <cstdint>
++namespace libmlvc::experimental {
++struct LatentEdit {
++    uint32_t mode = 0, amount = 0, target = 0, seed = 42;
++};
++// Scope is per synchronous decode on the private worker thread. No global
++// session mutation, encoder mutation, or effect in ordinary library calls.
++inline thread_local LatentEdit current_edit{};
++// Ephemeral callback: values are emitted in logical CHW order and owned by
++// the decoder only for the duration of this call. No user callback by default.
++using TensorSink = void (*)(void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, const void*, size_t);
++// A replacement is only a borrowed view for the synchronous decode.
++struct Replacement {
++    uint32_t kind = 0, channels = 0, height = 0, width = 0;
++    const void* data = nullptr;
++    size_t bytes = 0;
++};
++inline thread_local Replacement replacement{};
++class ReplacementScope {
++    Replacement old_;
++
++public:
++    explicit ReplacementScope(Replacement value) : old_(replacement) { replacement = value; }
++    ~ReplacementScope() { replacement = old_; }
++    ReplacementScope(const ReplacementScope&) = delete;
++    ReplacementScope& operator=(const ReplacementScope&) = delete;
++};
++inline thread_local TensorSink tensor_sink = nullptr;
++inline thread_local void* tensor_context = nullptr;
++inline thread_local uint32_t tensor_mask = 63;
++inline bool wants_tensor(uint32_t kind)
++{
++    return tensor_sink && kind >= 1 && kind <= 6 && (tensor_mask & (1u << (kind - 1)));
++}
++class TensorScope {
++    TensorSink old_sink_;
++    void* old_context_;
++    uint32_t old_mask_;
++
++public:
++    TensorScope(TensorSink sink, void* context, uint32_t mask = 63)
++        : old_sink_(tensor_sink), old_context_(tensor_context), old_mask_(tensor_mask)
++    {
++        tensor_sink = sink;
++        tensor_context = context;
++        tensor_mask = mask;
++    }
++    ~TensorScope()
++    {
++        tensor_sink = old_sink_;
++        tensor_context = old_context_;
++        tensor_mask = old_mask_;
++    }
++    TensorScope(const TensorScope&) = delete;
++    TensorScope& operator=(const TensorScope&) = delete;
++};
++class LatentScope {
++    LatentEdit previous_;
++
++public:
++    explicit LatentScope(LatentEdit edit) : previous_(current_edit) { current_edit = edit; }
++    ~LatentScope() { current_edit = previous_; }
++    LatentScope(const LatentScope&) = delete;
++    LatentScope& operator=(const LatentScope&) = delete;
++};
++}  // namespace libmlvc::experimental
+diff --git a/include/libmlvc/types.hpp b/include/libmlvc/types.hpp
+index 9dcf923..6c76951 100644
+--- a/include/libmlvc/types.hpp
++++ b/include/libmlvc/types.hpp
+@@ -360,7 +360,7 @@ inline const char* ComputeUnitToString(const ComputeUnit computeUnit)
+ }
+
+ /// Inference API used by an initialized manager.
+-enum struct InferenceBackend { WINDOWSML, COREML };
++enum struct InferenceBackend { WINDOWSML, COREML, ONNXRUNTIME };
+
+ /// Returns the string name of an inference backend.
+ inline const char* InferenceBackendToString(const InferenceBackend engine)
+@@ -370,6 +370,8 @@ inline const char* InferenceBackendToString(const InferenceBackend engine)
+         return "windowsml";
+     case InferenceBackend::COREML:
+         return "coreml";
++    case InferenceBackend::ONNXRUNTIME:
++        return "onnxruntime";
+     }
+     return "unknown";
+ }
+@@ -392,7 +394,7 @@ inline const char* ModelTypeToString(const ModelType type)
+ }
+
+ /// ONNX Runtime execution provider selected by the Windows ML backend.
+-enum struct OnnxExecutionProvider { CPU, DIRECTML, QNN, OPENVINO, TENSOR_RT };
++enum struct OnnxExecutionProvider { CPU, DIRECTML, QNN, OPENVINO, TENSOR_RT, CUDA };
+
+ /// Returns the string name of an ONNX execution provider.
+ inline const char* OnnxExecutionProviderToString(const OnnxExecutionProvider ep)
+@@ -408,6 +410,8 @@ inline const char* OnnxExecutionProviderToString(const OnnxExecutionProvider ep)
+         return "openvino";
+     case OnnxExecutionProvider::TENSOR_RT:
+         return "tensorrt";
++    case OnnxExecutionProvider::CUDA:
++        return "cuda";
+     }
+     return "unknown";
+ }
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 3da1109..f7dc18f 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -104,6 +104,11 @@ if(WIN32)
+         setupapi
+         ole32
+     )
++elseif(LIBMLVC_EXPERIMENTAL_LINUX_CUDA)
++    list(APPEND LIBMLVC_SOURCES libmlvc/inference/ort/engine.cpp)
++    add_library(mlvc_ort SHARED IMPORTED GLOBAL)
++    set_target_properties(mlvc_ort PROPERTIES IMPORTED_LOCATION "${LIBMLVC_ORT_LIBRARY}" INTERFACE_INCLUDE_DIRECTORIES "${LIBMLVC_ORT_INCLUDE}")
++    list(APPEND LIBMLVC_PRIVATE_LINK_LIBRARIES mlvc_ort)
+ elseif(APPLE)
+     list(
+         APPEND LIBMLVC_SOURCES
+@@ -199,6 +204,9 @@ set_target_properties(
+         POSITION_INDEPENDENT_CODE ON
+ )
+ target_compile_features(libmlvc PUBLIC cxx_std_20)
++if(LIBMLVC_EXPERIMENTAL_LINUX_CUDA)
++    target_compile_options(libmlvc PRIVATE -mavx2 -mfma -mf16c)
++endif()
+ target_include_directories(
+     libmlvc
+     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${LIBMLVC_GENERATED_PRIVATE_INCLUDE_DIR}
+diff --git a/src/libmlvc/codec/bundle.cpp b/src/libmlvc/codec/bundle.cpp
+index 990a9ee..1d984db 100644
+--- a/src/libmlvc/codec/bundle.cpp
++++ b/src/libmlvc/codec/bundle.cpp
+@@ -61,6 +61,8 @@ bool IsBundleCompatible(const BundleManifest& manifest, const InferenceEngineInf
+ {
+     if (engineInfo.inferenceBackend == InferenceBackend::COREML) {
+         return manifest.modelType == ModelType::COREML;
++    } else if (engineInfo.inferenceBackend == InferenceBackend::ONNXRUNTIME) {
++        return manifest.modelType==ModelType::ONNX&&manifest.targetDevice==TargetDevice::GENERIC;
+     } else if (engineInfo.inferenceBackend == InferenceBackend::WINDOWSML) {
+         if (manifest.modelType != ModelType::ONNX) {
+             // For WindowsML, currently only support ONNX models
+diff --git a/src/libmlvc/codec/core/core.cpp b/src/libmlvc/codec/core/core.cpp
+index 4c2cdf5..3360929 100644
+--- a/src/libmlvc/codec/core/core.cpp
++++ b/src/libmlvc/codec/core/core.cpp
+@@ -6,6 +6,9 @@
+ #include "libmlvc/common/macros.hpp"
+
+ #include <algorithm>
++#if defined(MLVC_EXPERIMENTAL_LINUX_CUDA)
++#include "libmlvc/codec/core/latent_edit.hpp"
++#endif
+
+ namespace libmlvc {
+
+@@ -413,6 +416,30 @@ expected<DecodedFrame> MlvcDecoderCore::Decode(const FrameData& frameData)
+         if (auto ret = m_outputs.BindReference(slot.value()->GetData()); !ret) return ret.error();
+     }
+
++#if defined(MLVC_EXPERIMENTAL_LINUX_CUDA)
++    const auto edit=experimental::current_edit;
++    const bool edited=frameData.frameType!=FrameType::I_FRAME&&edit.mode&&edit.amount;
++    // Entropy decoding and scale extraction are complete. Mutate only
++    // decoder inputs, not the original bitstream or encoder state.
++    if(edited&&edit.mode<=3){
++        if(edit.target==0||edit.target==1)experimental::edit_latent(m_yRaw0Int32,edit);
++        if(edit.target==0||edit.target==2)experimental::edit_latent(m_yRaw1Int32,edit);
++        if(edit.target==3)experimental::edit_latent(m_zRawInt32,edit);
++    }
++    const auto replacement=experimental::replacement;
++    if(replacement.kind){
++        if(frameData.frameType==FrameType::I_FRAME)throw std::runtime_error("cannot replace IDR residual");
++        if(replacement.kind==2)experimental::replace_residual(m_yRaw0Int32,replacement);
++        else if(replacement.kind==3)experimental::replace_residual(m_yRaw1Int32,replacement);
++        else throw std::runtime_error("unsupported replacement tensor");
++    }
++    if(experimental::tensor_sink){
++        experimental::emit_tensor(1,m_zRawInt32);
++        experimental::emit_tensor(2,m_yRaw0Int32);
++        experimental::emit_tensor(3,m_yRaw1Int32);
++        experimental::emit_tensor(4,m_inputs.refFeature);
++    }
++#endif
+     {
+         Int32ToFloat16(m_zRawInt32, m_inputs.zRaw);
+         Int32ToFloat16(m_yRaw0Int32, m_inputs.yRaw0);
+@@ -426,6 +453,19 @@ expected<DecodedFrame> MlvcDecoderCore::Decode(const FrameData& frameData)
+         if (auto ret = m_model.Run(m_inputs, m_outputs); !ret) return ret.error();
+     }
+
++#if defined(MLVC_EXPERIMENTAL_LINUX_CUDA)
++    if(edited||replacement.kind){
++        if(edited&&edit.mode==4&&!experimental::retain_features(m_inputs.refFeature,m_outputs.feature,edit))
++            return make_error_code(Error::model_inference_error);
++        if(!experimental::finite(m_outputs.xHat)||!experimental::finite(m_outputs.feature))
++            return make_error_code(Error::model_inference_error);
++    }
++    if(experimental::tensor_sink){
++        experimental::emit_tensor(5,m_outputs.feature);
++        const int32_t q=qIndexShifted.value();
++        if(experimental::wants_tensor(6))experimental::tensor_sink(experimental::tensor_context,6,1,1,1,1,&q,sizeof(q));
++    }
++#endif
+     // Update
+     m_ref.PruneUnreferencedSlots(frameData.ltrSlots);
+     m_gop.Update(frameInfo);
+diff --git a/src/libmlvc/codec/core/inference_model.hpp b/src/libmlvc/codec/core/inference_model.hpp
+index 2cd3a2f..3f19f32 100644
+--- a/src/libmlvc/codec/core/inference_model.hpp
++++ b/src/libmlvc/codec/core/inference_model.hpp
+@@ -65,6 +65,7 @@ protected:
+ class MlvcEncoderModel : public MlvcBaseModel {
+ public:
+     struct Inputs : public MlvcBaseModel::Inputs {
++        using MlvcBaseModel::Inputs::Inputs;
+         Tensor<mlvc_f16_t, 3> refFeature{ "ref_feature" };
+         Tensor<mlvc_f16_t, 3> x{ "x" };
+         Tensor<int32_t, 1> qIndexShifted{ "q_index_shifted" };
+@@ -74,6 +75,7 @@ public:
+     };
+
+     struct Outputs : public MlvcBaseModel::Outputs {
++        using MlvcBaseModel::Outputs::Outputs;
+         Tensor<mlvc_f16_t, 3> feature{ "feature" };
+         Tensor<mlvc_f16_t, 3> zRaw{ "z_raw" };
+         Tensor<mlvc_f16_t, 3> yRaw0{ "y_raw_0" };
+@@ -89,6 +91,7 @@ public:
+ class MlvcDecoderModel : public MlvcBaseModel {
+ public:
+     struct Inputs : public MlvcBaseModel::Inputs {
++        using MlvcBaseModel::Inputs::Inputs;
+         Tensor<mlvc_f16_t, 3> zRaw{ "z_raw" };
+         Tensor<mlvc_f16_t, 3> yRaw0{ "y_raw_0" };
+         Tensor<mlvc_f16_t, 3> yRaw1{ "y_raw_1" };
+@@ -100,6 +103,7 @@ public:
+     };
+
+     struct Outputs : public MlvcBaseModel::Outputs {
++        using MlvcBaseModel::Outputs::Outputs;
+         Tensor<mlvc_f16_t, 3> xHat{ "x_hat" };
+         Tensor<mlvc_f16_t, 3> feature{ "feature" };
+
+diff --git a/src/libmlvc/codec/core/latent_edit.hpp b/src/libmlvc/codec/core/latent_edit.hpp
+new file mode 100644
+index 0000000..6c21235
+--- /dev/null
++++ b/src/libmlvc/codec/core/latent_edit.hpp
+@@ -0,0 +1,108 @@
++// MIT. Decoder-side editing of entropy-decoded integer latents and FP16 features.
++#pragma once
++#include "libmlvc/common/fp16.hpp"
++#include "libmlvc/common/tensor.hpp"
++#include <algorithm>
++#include <cstring>
++#include <libmlvc/experimental_latent.hpp>
++#include <stdexcept>
++#include <type_traits>
++namespace libmlvc::experimental {
++inline bool selected(unsigned ch, unsigned count, unsigned amount, unsigned seed)
++{
++    return count && (ch + count - seed % count) % count < (uint64_t(count) * amount + 99) / 100;
++}
++inline void edit_latent(Tensor<int32_t, 3>& t, LatentEdit e)
++{
++    if (!e.amount || e.amount > 100 || e.mode < 1 || e.mode > 3) return;
++    const auto [c, h, w] = t.Shape();
++    if (c <= 0 || h <= 0 || w <= 0) return;
++    if (e.mode == 1) {
++        for (int ch = 0; ch < c; ++ch)
++            if (selected(ch, c, e.amount, e.seed))
++                for (int y = 0; y < h; ++y)
++                    for (int x = 0; x < w; ++x)
++                        t(ch, y, x) = 0;
++    } else if (e.mode == 2) {
++        if (w <= 1) return;
++        int shift = 1 + int(uint64_t(w - 2) * (e.amount - 1) / 99);
++        for (int ch = 0; ch < c; ++ch)
++            for (int y = 0; y < h; ++y) {
++                // All qualified native integer latents are contiguous across x.
++                if (t.Strides()[2] == 1) {
++                    auto* row = &t(ch, y, 0);
++                    std::rotate(row, row + w - shift, row + w);
++                }
++            }
++    } else {
++        const int step = 1 + int(e.amount * 15 / 100);
++        for (int ch = 0; ch < c; ++ch)
++            for (int y = 0; y < h; ++y)
++                for (int x = 0; x < w; ++x) {
++                    auto& v = t(ch, y, x);
++                    v = (v / step) * step;
++                }
++    }
++}
++inline bool retain_features(const Tensor<mlvc_f16_t, 3>& input, Tensor<mlvc_f16_t, 3>& output, LatentEdit e)
++{
++    if (input.Shape() != output.Shape() || input.Data().data() == output.Data().data()) return false;
++    const auto [c, h, w] = output.Shape();
++    for (int ch = 0; ch < c; ++ch)
++        if (selected(ch, c, e.amount, e.seed))
++            for (int y = 0; y < h; ++y)
++                for (int x = 0; x < w; ++x)
++                    output(ch, y, x) = input(ch, y, x);
++    return true;
++}
++inline void replace_residual(Tensor<int32_t, 3>& t, const Replacement& r)
++{
++    const auto [c, h, w] = t.Shape();
++    if (c <= 0 || h <= 0 || w <= 0 || r.channels != uint32_t(c) || r.height != uint32_t(h) || r.width != uint32_t(w)
++        || r.bytes != uint64_t(c) * h * w * sizeof(int32_t) || !r.data)
++        throw std::runtime_error("replacement residual shape mismatch");
++    const auto* data = static_cast<const std::byte*>(r.data);
++    size_t offset = 0;
++    for (int ch = 0; ch < c; ++ch)
++        for (int y = 0; y < h; ++y)
++            for (int x = 0; x < w; ++x) {
++                int32_t value;
++                std::memcpy(&value, data + offset, sizeof(value));
++                offset += sizeof(value);
++                // FP16 conversion must remain finite. Bound experimental input.
++                if (value < -32767 || value > 32767) throw std::runtime_error("replacement residual out of range");
++                t(ch, y, x) = value;
++            }
++}
++template <class T>
++inline void emit_tensor(uint32_t kind, const Tensor<T, 3>& t)
++{
++    if (!wants_tensor(kind)) return;
++    static_assert(std::is_same_v<T, int32_t> || std::is_same_v<T, mlvc_f16_t>);
++    const auto [c, h, w] = t.Shape();
++    if (c <= 0 || h <= 0 || w <= 0 || uint64_t(c) * h * w * sizeof(T) > 8 * 1024 * 1024)
++        throw std::runtime_error("invalid tensor shape");
++    // Do not expose stride padding or stale device pointers.
++    if (t.IsContiguous() && t.Data().size() >= size_t(c) * h * w) {
++        tensor_sink(tensor_context, kind, std::is_same_v<T, int32_t> ? 1 : 2, c, h, w, t.Data().data(),
++                    size_t(c) * h * w * sizeof(T));
++        return;
++    }
++    std::vector<T> dense;
++    dense.reserve(size_t(c) * h * w);
++    for (int ch = 0; ch < c; ++ch)
++        for (int y = 0; y < h; ++y)
++            for (int x = 0; x < w; ++x)
++                dense.push_back(t(ch, y, x));
++    tensor_sink(tensor_context, kind, std::is_same_v<T, int32_t> ? 1 : 2, c, h, w, dense.data(), dense.size() * sizeof(T));
++}
++inline bool finite(const Tensor<mlvc_f16_t, 3>& t)
++{
++    const auto [c, h, w] = t.Shape();
++    for (int ch = 0; ch < c; ++ch)
++        for (int y = 0; y < h; ++y)
++            for (int x = 0; x < w; ++x)
++                if ((t(ch, y, x) & 0x7c00) == 0x7c00) return false;
++    return true;
++}
++}  // namespace libmlvc::experimental
+diff --git a/src/libmlvc/codec/manager.cpp b/src/libmlvc/codec/manager.cpp
+index bb669a9..c4c83e2 100644
+--- a/src/libmlvc/codec/manager.cpp
++++ b/src/libmlvc/codec/manager.cpp
+@@ -21,6 +21,9 @@
+     #pragma comment(lib, "shell32.lib")
+ #endif
+
++#if defined(MLVC_PLATFORM_LINUX)
++#include "libmlvc/inference/ort/engine.hpp"
++#endif
+ #include <cctype>
+ #include <cstdlib>
+ #include <filesystem>
+@@ -75,6 +78,10 @@ expected<std::filesystem::path> GetAppDataDir()
+     }
+     MLVC_LOG_ERROR("Failed to get app data directory: HOME not set");
+     return make_error_code(Error::io_error);
++#elif defined(MLVC_PLATFORM_LINUX)
++    if(const auto cache=std::getenv("XDG_CACHE_HOME");cache&&*cache)return std::filesystem::path(cache);
++    if(const auto home=std::getenv("HOME");home&&*home)return std::filesystem::path(home)/".cache";
++    return make_error_code(Error::io_error);
+ #else
+     #error "Unsupported platform for GetAppDataDir"
+ #endif
+@@ -459,6 +466,12 @@ expected<void> MlvcManagerImpl::InitInferenceEngine(CancelToken cancelToken,
+         return engine.error();
+     }
+     m_inferenceEngine = std::move(engine.value());
++#elif defined(MLVC_PLATFORM_LINUX)
++    auto modelType=ModelType::ONNX;
++    if(computeUnit!=ComputeUnit::GPU)return make_error_code(Error::invalid_argument);
++    auto engine=MakeLinuxCudaEngine();
++    if(!engine)return engine.error();
++    m_inferenceEngine=std::move(engine.value());
+ #else
+     #error "Inference engine not implemented for this platform"
+ #endif
+diff --git a/src/libmlvc/common/macros.hpp b/src/libmlvc/common/macros.hpp
+index f131003..68172a1 100644
+--- a/src/libmlvc/common/macros.hpp
++++ b/src/libmlvc/common/macros.hpp
+@@ -29,6 +29,8 @@
+     #endif
+
+     #define MLVC_PLATFORM_APPLE
++#elif defined(__linux__) && defined(MLVC_EXPERIMENTAL_LINUX_CUDA) && defined(__x86_64__)
++    #define MLVC_PLATFORM_LINUX
+ #else
+     #error Unsupported platform for MLVC
+ #endif
+diff --git a/src/libmlvc/inference/ort/engine.cpp b/src/libmlvc/inference/ort/engine.cpp
+new file mode 100644
+index 0000000..28d8197
+--- /dev/null
++++ b/src/libmlvc/inference/ort/engine.cpp
+@@ -0,0 +1,212 @@
++// Experimental Linux CUDA backend for libmlvc; MIT, see repository LICENSE.
++#include "engine.hpp"
++#include <algorithm>
++#include <climits>
++#include <filesystem>
++#include <fstream>
++#include <limits>
++#include <onnxruntime_cxx_api.h>
++#include <stdexcept>
++#include <unistd.h>
++namespace libmlvc {
++namespace {
++namespace fs = std::filesystem;
++auto fail()
++{
++    return make_error_code(Error::model_init_error);
++}
++struct TempModel {
++    fs::path dir;
++    TempModel()
++    {
++        auto s = (fs::temp_directory_path() / "mlvc-ort-XXXXXX").string();
++        if (!mkdtemp(s.data())) throw std::runtime_error("mkdtemp failed");
++        dir = s;
++    }
++    ~TempModel()
++    {
++        std::error_code ec;
++        fs::remove_all(dir, ec);
++    }
++    void write(std::string_view name, std::span<const std::byte> bytes)
++    {
++        fs::path p{ name };
++        if (p.empty() || p.filename() != p || p == "." || p == "..")
++            throw std::runtime_error("invalid bundle file name");
++        std::ofstream f(dir / p, std::ios::binary);
++        f.exceptions(std::ios::badbit | std::ios::failbit);
++        f.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
++    }
++};
++class Tensor final : public IInferenceTensor {
++    std::string name;
++    TensorDataType type;
++    ONNXTensorElementDataType ortType;
++    std::vector<int> dims, strides;
++    std::vector<int64_t> shape;
++    std::vector<uint32_t> storage;
++    size_t bytes{};
++
++public:
++    Tensor(std::string n, Ort::ConstTensorTypeAndShapeInfo info)
++        : name(std::move(n)), ortType(info.GetElementType()), shape(info.GetShape())
++    {
++        if (ortType == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16)
++            type = TensorDataType::FP16;
++        else if (ortType == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32)
++            type = TensorDataType::INT32;
++        else
++            throw std::runtime_error("unsupported MLVC tensor type");
++        if (shape.empty() || shape.size() > 8) throw std::runtime_error("unsupported rank");
++        size_t count = 1;
++        dims.resize(shape.size());
++        strides.resize(shape.size());
++        for (size_t i = shape.size(); i-- > 0;) {
++            if (shape[i] <= 0 || shape[i] > INT_MAX || count > INT_MAX / size_t(shape[i]))
++                throw std::runtime_error("invalid tensor shape");
++            dims[i] = int(shape[i]);
++            strides[i] = int(count);
++            count *= size_t(shape[i]);
++        }
++        bytes = count * TensorDataTypeSize(type);
++        if (bytes > 128 * 1024 * 1024) throw std::runtime_error("tensor exceeds bound");
++        storage.resize((bytes + 3) / 4);
++    }
++    expected<std::string_view> Name() const override { return std::string_view(name); }
++    expected<TensorDataType> DataType() const override { return type; }
++    expected<std::span<const int>> Shape() const override { return std::span<const int>(dims); }
++    expected<std::span<const int>> Strides() const override { return std::span<const int>(strides); }
++    expected<std::span<std::byte>> Data() override
++    {
++        return std::span<std::byte>(reinterpret_cast<std::byte*>(storage.data()), bytes);
++    }
++    Ort::Value value(const Ort::MemoryInfo& mem)
++    {
++        return Ort::Value::CreateTensor(mem, storage.data(), bytes, shape.data(), shape.size(), ortType);
++    }
++};
++class Session final : public IInferenceSession {
++    std::shared_ptr<Ort::Env> env;
++    TempModel files;
++    Ort::Session session{ nullptr };
++    std::vector<std::string> in, out;
++    Ort::MemoryInfo mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
++
++public:
++    Session(std::shared_ptr<Ort::Env> e, std::span<const std::byte> model,
++            const std::map<std::string, std::span<const std::byte>>& weights)
++        : env(std::move(e))
++    {
++        files.write("model.onnx", model);
++        for (const auto& [name, bytes] : weights) {
++            if (name == "model.onnx") throw std::runtime_error("weight path collides with model");
++            files.write(name, bytes);
++        }
++        Ort::SessionOptions options;
++        options.SetIntraOpNumThreads(2);
++        options.AddConfigEntry("session.disable_cpu_ep_fallback", "1");
++        OrtCUDAProviderOptions cuda{};
++        cuda.device_id = 0;
++        cuda.gpu_mem_limit = std::numeric_limits<size_t>::max();
++        cuda.arena_extend_strategy = 0;
++        cuda.do_copy_in_default_stream = 1;
++        options.AppendExecutionProvider_CUDA(cuda);
++        session = Ort::Session(*env, (files.dir / "model.onnx").c_str(), options);
++        Ort::AllocatorWithDefaultOptions alloc;
++        for (size_t i = 0; i < session.GetInputCount(); ++i)
++            in.emplace_back(session.GetInputNameAllocated(i, alloc).get());
++        for (size_t i = 0; i < session.GetOutputCount(); ++i)
++            out.emplace_back(session.GetOutputNameAllocated(i, alloc).get());
++    }
++    expected<std::span<const std::string>> GetInputNames() override { return std::span<const std::string>(in); }
++    expected<std::span<const std::string>> GetOutputNames() override { return std::span<const std::string>(out); }
++    expected<InferenceTensorPtr> CreateTensor(TensorIoType io, std::string_view name, bool) override
++    {
++        const auto& names = io == TensorIoType::INPUT ? in : out;
++        auto it = std::find(names.begin(), names.end(), name);
++        if (it == names.end()) return make_error_code(Error::invalid_argument);
++        try {
++            auto info = io == TensorIoType::INPUT ? session.GetInputTypeInfo(it - names.begin())
++                                                  : session.GetOutputTypeInfo(it - names.begin());
++            return InferenceTensorPtr(std::make_shared<Tensor>(std::string(name), info.GetTensorTypeAndShapeInfo()));
++        } catch (const std::exception& e) {
++            MLVC_LOG_ERROR("CUDA tensor: %s", e.what());
++            return fail();
++        }
++    }
++    expected<void> Run(const std::vector<InferenceTensorPtr>& inputs, const std::vector<InferenceTensorPtr>& outputs) override
++    {
++        if (inputs.size() != in.size() || outputs.size() != out.size()) return make_error_code(Error::invalid_argument);
++        try {
++            std::vector<Ort::Value> iv, ov;
++            std::vector<const char*> inNames, outNames;
++            for (size_t i = 0; i < in.size(); ++i) {
++                auto t = std::dynamic_pointer_cast<Tensor>(inputs[i]);
++                if (!t) return make_error_code(Error::invalid_argument);
++                iv.push_back(t->value(mem));
++                inNames.push_back(in[i].c_str());
++            }
++            for (size_t i = 0; i < out.size(); ++i) {
++                auto t = std::dynamic_pointer_cast<Tensor>(outputs[i]);
++                if (!t) return make_error_code(Error::invalid_argument);
++                ov.push_back(t->value(mem));
++                outNames.push_back(out[i].c_str());
++            }
++            session.Run(Ort::RunOptions{ nullptr }, inNames.data(), iv.data(), iv.size(), outNames.data(), ov.data(),
++                        ov.size());
++            return {};
++        } catch (const std::exception& e) {
++            MLVC_LOG_ERROR("CUDA inference: %s", e.what());
++            return make_error_code(Error::model_inference_error);
++        }
++    }
++};
++class Engine final : public IInferenceEngine {
++    std::shared_ptr<Ort::Env> env = std::make_shared<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "mlvc-cuda");
++    InferenceEngineInfo info{};
++
++public:
++    Engine()
++    {
++        info.inferenceBackend = InferenceBackend::ONNXRUNTIME;
++        info.computeUnit = ComputeUnit::GPU;
++        info.onnxExecutionProvider = OnnxExecutionProvider::CUDA;
++        info.onnxRuntimeVersion = OrtGetApiBase()->GetVersionString();
++        auto providers = Ort::GetAvailableProviders();
++        if (std::find(providers.begin(), providers.end(), "CUDAExecutionProvider") == providers.end())
++            throw std::runtime_error("CUDA EP unavailable");
++    }
++    expected<InferenceSessionPtr> CreateSession(std::string_view, std::span<const std::byte> model,
++                                                const std::map<std::string, std::span<const std::byte>>& weights,
++                                                std::string_view, const std::optional<std::string>& function) override
++    {
++        if (model.empty() || function) return make_error_code(Error::invalid_argument);
++        try {
++            return InferenceSessionPtr(std::make_shared<Session>(env, model, weights));
++        } catch (const std::exception& e) {
++            MLVC_LOG_ERROR("CUDA session: %s", e.what());
++            return fail();
++        }
++    }
++    expected<void> ValidateModelCache(std::string_view) const override
++    {
++        return make_error_code(Error::model_cache_error);
++    }
++    expected<bool> PrepareModelCache(std::string_view, std::span<const std::byte>,
++                                     const std::map<std::string, std::span<const std::byte>>&, std::string_view) override
++    {
++        return false;
++    }
++    const InferenceEngineInfo& GetInfo() const override { return info; }
++};
++}  // namespace
++expected<std::unique_ptr<IInferenceEngine>> MakeLinuxCudaEngine()
++{
++    try {
++        return std::unique_ptr<IInferenceEngine>(std::make_unique<Engine>());
++    } catch (const std::exception& e) {
++        MLVC_LOG_ERROR("CUDA engine: %s", e.what());
++        return fail();
++    }
++}
++}  // namespace libmlvc
+diff --git a/src/libmlvc/inference/ort/engine.hpp b/src/libmlvc/inference/ort/engine.hpp
+new file mode 100644
+index 0000000..cc32e17
+--- /dev/null
++++ b/src/libmlvc/inference/ort/engine.hpp
+@@ -0,0 +1,6 @@
++// Experimental Linux CUDA backend for libmlvc; MIT, see repository LICENSE.
++#pragma once
++#include "libmlvc/inference/interface.hpp"
++namespace libmlvc {
++expected<std::unique_ptr<IInferenceEngine>> MakeLinuxCudaEngine();
++}
+diff --git a/src/libmlvc/platform_info.cpp b/src/libmlvc/platform_info.cpp
+index 88565b3..3183aa8 100644
+--- a/src/libmlvc/platform_info.cpp
++++ b/src/libmlvc/platform_info.cpp
+@@ -13,6 +13,9 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
++#if defined(MLVC_PLATFORM_LINUX)
++#include <sys/utsname.h>
++#endif
+
+ #if defined(_MSC_VER)
+     #include <intrin.h>
+@@ -88,6 +91,8 @@ OsVersion GetOsVersion()
+         }
+     }
+     return {};
++#elif defined(MLVC_PLATFORM_LINUX)
++    utsname u{}; OsVersion v{}; if(uname(&u)==0)std::sscanf(u.release,"%d.%d.%d",&v.major,&v.minor,&v.build); return v;
+ #else
+     #error "Unsupported platform"
+ #endif
+@@ -111,6 +116,8 @@ std::string GetHwManufacturer()
+         RegCloseKey(hKey);
+     }
+     return {};
++#elif defined(MLVC_PLATFORM_LINUX)
++    return {};
+ #else
+     #error "Unsupported platform"
+ #endif
+@@ -137,6 +144,8 @@ std::string GetHwModel()
+         RegCloseKey(hKey);
+     }
+     return {};
++#elif defined(MLVC_PLATFORM_LINUX)
++    return {};
+ #else
+     #error "Unsupported platform"
+ #endif
+@@ -486,6 +495,8 @@ bool IsSupportedOs(const PlatformInfo& platform)
+         return false;
+     }
+     return true;
++#elif defined(MLVC_PLATFORM_LINUX)
++    return true; // experimental backend; actual CPU and CUDA checks follow
+ #else
+     #error "Unsupported platform"
+ #endif
+@@ -529,6 +540,8 @@ const PlatformInfo& GetPlatformInfo()
+         info.osName = OS_NAME_IOS;
+ #elif defined(MLVC_PLATFORM_WINCLASSIC)
+         info.osName = OS_NAME_WINDOWS;
++#elif defined(MLVC_PLATFORM_LINUX)
++        info.osName = "Linux";
+ #else
+     #error "Unsupported platform for OS name"
+ #endif
+diff --git a/tools/live-worker/main.cpp b/tools/live-worker/main.cpp
+new file mode 100644
+index 0000000..a577f09
+--- /dev/null
++++ b/tools/live-worker/main.cpp
+@@ -0,0 +1,323 @@
++// MIT. Private local process, native GPU-only MLVC encoder/decoder.
++#include "protocol.hpp"
++#include <algorithm>
++#include <array>
++#include <cerrno>
++#include <chrono>
++#include <csignal>
++#include <cstdio>
++#include <cstring>
++#include <libmlvc/experimental_latent.hpp>
++#include <libmlvc/libmlvc.hpp>
++#include <optional>
++#include <stdexcept>
++#include <sys/prctl.h>
++#include <unistd.h>
++#include <vector>
++using namespace libmlvc;
++using namespace mlvc_live;
++namespace {
++template <class T>
++T take(expected<T>&& v)
++{
++    if (!v) throw std::system_error(v.error());
++    return std::move(v.value());
++}
++enum class Read { Ok, Eof, Error };
++Read read_exact(void* ptr, size_t n)
++{
++    auto* p = static_cast<std::byte*>(ptr);
++    size_t i = 0;
++    while (i < n) {
++        auto r = ::read(STDIN_FILENO, p + i, n - i);
++        if (r < 0 && errno == EINTR) continue;
++        if (r == 0) return i == 0 ? Read::Eof : Read::Error;
++        if (r < 0) return Read::Error;
++        i += size_t(r);
++    }
++    return Read::Ok;
++}
++bool write_exact(const void* ptr, size_t n)
++{
++    auto* p = static_cast<const std::byte*>(ptr);
++    size_t i = 0;
++    while (i < n) {
++        auto r = ::write(STDOUT_FILENO, p + i, n - i);
++        if (r < 0 && errno == EINTR) continue;
++        if (r <= 0) return false;
++        i += size_t(r);
++    }
++    return true;
++}
++class Worker {
++    std::optional<MlvcManager> manager;
++    std::optional<MlvcEncoder> encoder;
++    std::optional<MlvcDecoder> decoder;
++    std::optional<MlvcParser> parser;
++    // Combined V1/V2 remains interchangeable. Independent roles are fixed
++    // for the lifetime of a process, including across epochs.
++    enum class Role { Unset, Combined, Encode, Decode };
++    Role role = Role::Unset;
++    static Role request_role(uint32_t m)
++    {
++        if (m == magic || m == latent_magic) return Role::Combined;
++        if (m == encode_magic) return Role::Encode;
++        if (m == decode_magic || m == tensor_magic || m == replace_magic) return Role::Decode;
++        return Role::Unset;
++    }
++    std::array<std::optional<int>, 4> slots{};
++    std::vector<std::byte> input, output;
++    uint32_t epoch = 0, seq = 0, width = 0, height = 0;
++    Reply last{};
++    bool dirty = false;
++    const std::filesystem::path bundle;
++
++public:
++    explicit Worker(std::filesystem::path p) : bundle(std::move(p)) {}
++    bool valid(const Request& r) const
++    {
++        const auto flags = base_flags(r.flags);
++        const auto edit = latent_from(r.flags);
++        const auto requested = request_role(r.magic);
++        if (requested == Role::Unset || (role != Role::Unset && requested != role) || !r.epoch || !r.sequence
++            || r.qp > 51 || !size_allowed(r.width, r.height) || !r.payload)
++            return false;
++        if (requested == Role::Decode) {
++            const bool replace = r.magic == replace_magic;
++            if (r.payload > (replace ? max_packet_bytes + max_replacement_bytes + sizeof(uint32_t) + sizeof(TensorHeader)
++                                     : max_packet_bytes)
++                || flags || (r.magic == tensor_magic ? r.slot > all_tensors : r.slot != 0) || !valid_latent(edit)
++                || (replace && r.flags))
++                return false;
++            if (replace && r.epoch != epoch) return false;
++            if (r.epoch < epoch) return false;
++            if (r.epoch > epoch) return r.sequence == 1;
++            return seq != UINT32_MAX && r.sequence == seq + 1 && r.width == width && r.height == height;
++        }
++        if (r.payload != payload_size(r.width, r.height)) return false;
++        if ((r.magic == magic || requested == Role::Encode) && r.flags != flags) return false;
++        if (r.magic == latent_magic && !valid_latent(edit)) return false;
++        if (requested == Role::Encode && flags == FREEZE) return false;
++        if (flags != 0 && flags != IDR && flags != MARK && flags != RECOVER && flags != FREEZE) return false;
++        if (flags == FREEZE && active_latent(edit)) return false;
++        if (flags == MARK || flags == RECOVER) {
++            if (r.slot >= slots.size()) return false;
++        } else if (r.slot)
++            return false;
++        if (r.epoch < epoch) return false;
++        if (r.epoch > epoch) return r.sequence == 1 && (flags == 0 || flags == IDR);
++        if (seq == UINT32_MAX || r.sequence != seq + 1 || r.width != width || r.height != height) return false;
++        if (flags == RECOVER && !slots[r.slot]) return false;
++        if (dirty && !active_latent(edit) && flags != IDR && flags != FREEZE) return false;
++        return flags != FREEZE || !output.empty();
++    }
++    void reset(const Request& r)
++    {
++        if (!manager) {
++            ManagerParams p;
++            p.computeUnit = ComputeUnit::GPU;
++            p.enableModelCache = false;
++            p.sessionPreloadMode = SessionPreloadMode::NONE;
++            manager.emplace(take(MlvcManager::CreateFromDirectory(p, bundle)));
++            if (manager->GetInfo().computeUnit != ComputeUnit::GPU
++                || manager->GetInfo().onnxExecutionProvider != OnnxExecutionProvider::CUDA)
++                throw std::runtime_error("CUDA backend required");
++        }
++        decoder.reset();
++        encoder.reset();
++        parser.reset();
++        if (role != Role::Decode) {
++            auto cfg = take(manager->GetDefaultEncoderConfig(manager->GetAvailableVersions().front()));
++            cfg.SetSize(r.width, r.height);
++            cfg.ltrMode = LtrMode::EXTERNAL;
++            cfg.ltrNumSlots = 4;
++            encoder.emplace(take(manager->CreateEncoder(cfg)));
++        }
++        if (role != Role::Encode) decoder.emplace(take(manager->CreateDecoder()));
++        if (role == Role::Decode) parser.emplace();
++        slots = {};
++        epoch = r.epoch;
++        seq = 0;
++        width = r.width;
++        height = r.height;
++        output.clear();
++        dirty = false;
++    }
++    void pack_output(const Nv12FrameView& f)
++    {
++        if (f.Width() != int(width) || f.Height() != int(height) || f.Stride() < int(width))
++            throw std::runtime_error("invalid decoder geometry");
++        output.resize(payload_size(width, height));
++        for (uint32_t y = 0; y < height; ++y)
++            std::memcpy(output.data() + size_t(y) * width, f.YPlane().data() + size_t(y) * f.Stride(), width);
++        for (uint32_t y = 0; y < height / 2; ++y)
++            std::memcpy(output.data() + size_t(height + y) * width, f.UvPlane().data() + size_t(y) * f.Stride(), width);
++    }
++    static void fill_info(Reply& reply, const FrameInfo& info)
++    {
++        reply.frame_type = info.frameType == FrameType::I_FRAME ? 0 : info.frameType == FrameType::P_FRAME ? 1 : 2;
++        reply.frame_index = uint32_t(info.frameIdx);
++        reply.reference_index = uint32_t(info.refFrameIdx);
++    }
++    struct Snapshot {
++        std::vector<std::byte> bytes;
++        uint32_t count = 0, seen = 0, mask = all_tensors, last = 0;
++        static void append(void* context, uint32_t kind, uint32_t dtype, uint32_t c, uint32_t h, uint32_t w,
++                           const void* data, size_t n)
++        {
++            auto& s = *static_cast<Snapshot*>(context);
++            if (kind <= s.last || kind > tensor_count || !(s.mask & (1u << (kind - 1))) || !n || n > max_tensor_reply
++                || s.bytes.size() + sizeof(TensorHeader) + n > max_tensor_reply)
++                throw std::runtime_error("invalid snapshot tensor");
++            TensorHeader header{ kind, dtype, c, h, w, uint32_t(n) };
++            auto offset = s.bytes.size();
++            s.bytes.resize(offset + sizeof(header) + n);
++            std::memcpy(s.bytes.data() + offset, &header, sizeof(header));
++            std::memcpy(s.bytes.data() + offset + sizeof(header), data, n);
++            ++s.count;
++            s.last = kind;
++            s.seen |= 1u << (kind - 1);
++        }
++    };
++    void decode_packet(const Request& r, Reply& reply, Latent edit)
++    {
++        std::span<const std::byte> packet = input;
++        experimental::Replacement replacement;
++        if (r.magic == replace_magic) {
++            uint32_t n = 0;
++            if (input.size() < sizeof(n) + sizeof(TensorHeader))
++                throw std::runtime_error("truncated replacement request");
++            std::memcpy(&n, input.data(), sizeof(n));
++            if (!n || n > max_packet_bytes || uint64_t(n) + sizeof(n) + sizeof(TensorHeader) > input.size())
++                throw std::runtime_error("invalid replacement packet length");
++            packet = std::span<const std::byte>(input).subspan(sizeof(n), n);
++            TensorHeader h{};
++            std::memcpy(&h, input.data() + sizeof(n) + n, sizeof(h));
++            const auto offset = sizeof(n) + n + sizeof(h);
++            if ((h.kind != Residual0 && h.kind != Residual1) || h.dtype != Int32 || h.channels != 24 || !h.height
++                || !h.width || h.height > 128 || h.width > 128 || uint64_t(h.channels) * h.height * h.width * 4 != h.bytes
++                || h.bytes > max_replacement_bytes || h.bytes != input.size() - offset)
++                throw std::runtime_error("invalid replacement tensor header");
++            replacement = { h.kind, h.channels, h.height, h.width, input.data() + offset, h.bytes };
++        }
++        const auto parsed = take(parser->Parse(packet));
++        const bool idr = parsed.frameType == FrameType::I_FRAME;
++        if (parsed.DisplayWidth() != int(width) || parsed.DisplayHeight() != int(height) || parsed.qp != int(r.qp)
++            || (!seq && !idr) || (replacement.kind && idr) || (!idr && dirty && !active_latent(edit) && !replacement.kind))
++            throw std::runtime_error("invalid independent decoder stream");
++        experimental::LatentScope scope({ edit.mode, edit.amount, edit.target, edit.seed });
++        Snapshot snapshot;
++        snapshot.mask = r.magic == tensor_magic && r.slot ? r.slot : all_tensors;
++        experimental::TensorScope capture(
++            (r.magic == tensor_magic || r.magic == replace_magic) ? Snapshot::append : nullptr, &snapshot, snapshot.mask);
++        experimental::ReplacementScope replace_scope(replacement);
++        const auto decoded = take(decoder->Decode(packet));
++        if (decoded.info.frameIdx != parsed.curFrameIdx || decoded.info.refFrameIdx != parsed.refFrameIdx)
++            throw std::runtime_error("decoder metadata mismatch");
++        dirty = !idr && (dirty || active_latent(edit) || replacement.kind);
++        pack_output(decoded.frame);
++        if (r.magic == tensor_magic || r.magic == replace_magic) {
++            if (snapshot.seen != snapshot.mask || output.size() + sizeof(uint32_t) + snapshot.bytes.size() > max_tensor_reply)
++                throw std::runtime_error("incomplete tensor snapshot");
++            const auto offset = output.size();
++            output.resize(offset + sizeof(uint32_t) + snapshot.bytes.size());
++            std::memcpy(output.data() + offset, &snapshot.count, sizeof(uint32_t));
++            std::memcpy(output.data() + offset + sizeof(uint32_t), snapshot.bytes.data(), snapshot.bytes.size());
++        }
++        fill_info(reply, decoded.info);
++        reply.encoded_bytes = uint32_t(packet.size());
++    }
++    bool frame(const Request& r)
++    {
++        // Reject malformed headers before consuming untrusted payload lengths.
++        if (!valid(r)) throw std::runtime_error("invalid MLVC worker request");
++        input.resize(r.payload);
++        if (read_exact(input.data(), input.size()) != Read::Ok) throw std::runtime_error("truncated MLVC worker frame");
++        const auto start = std::chrono::steady_clock::now();
++        role = request_role(r.magic);
++        if (r.epoch != epoch) reset(r);
++        const auto flags = base_flags(r.flags);
++        const auto edit = latent_from(r.flags);
++        Reply reply{ r.magic, r.epoch, r.sequence, r.width, r.height, 0, 0, 0, 0, 0, r.payload };
++        if (role == Role::Decode) {
++            decode_packet(r, reply, edit);
++        } else if (flags == FREEZE) {
++            reply.frame_type = last.frame_type;
++            reply.frame_index = last.frame_index;
++            reply.reference_index = last.reference_index;
++        } else {
++            EncodeParams ep;
++            ep.qp = QpParams(int(r.qp));
++            ep.forceIdr = flags == IDR;
++            if (flags == MARK) {
++                auto v = encoder->MarkNextFrameAsLtr(int(r.slot));
++                if (!v) throw std::system_error(v.error());
++            }
++            const auto expected_reference = flags == RECOVER ? slots[r.slot] : std::nullopt;
++            if (flags == RECOVER) ep.useLtrSlotIdx = int(r.slot);
++            auto encoded = take(encoder->Encode(Nv12FrameView{ int(width), int(height), input }, ep));
++            if (encoded.bitStream.empty() || encoded.bitStream.size() > UINT32_MAX
++                || (role == Role::Encode && encoded.bitStream.size() > max_packet_bytes))
++                throw std::runtime_error("invalid access unit size");
++            if (role == Role::Encode) {
++                output.assign(encoded.bitStream.begin(), encoded.bitStream.end());
++            } else {
++                experimental::LatentScope scope({ edit.mode, edit.amount, edit.target, edit.seed });
++                auto decoded = take(decoder->Decode(encoded.bitStream));
++                dirty = encoded.info.frameType != FrameType::I_FRAME && (dirty || active_latent(edit));
++                if (decoded.info.frameIdx != encoded.info.frameIdx) throw std::runtime_error("invalid codec result");
++                pack_output(decoded.frame);
++            }
++            const auto info = encoded.info;
++            if (info.frameType == FrameType::I_FRAME) {
++                slots = {};
++                slots[0] = info.frameIdx;
++                reply.frame_type = 0;
++            } else if (info.frameType == FrameType::P_FRAME)
++                reply.frame_type = 1;
++            else {
++                reply.frame_type = 2;
++                for (auto& s : slots)
++                    if (s && *s > info.refFrameIdx) s.reset();
++            }
++            if (flags == MARK && info.frameType != FrameType::I_FRAME) slots[r.slot] = info.frameIdx;
++            if (flags == RECOVER
++                && (info.frameType != FrameType::LTR_RECOVERY || !expected_reference
++                    || info.refFrameIdx != *expected_reference))
++                throw std::runtime_error("requested reference recovery not applied");
++            reply.frame_index = uint32_t(info.frameIdx);
++            reply.reference_index = uint32_t(info.refFrameIdx);
++            reply.encoded_bytes = uint32_t(encoded.bitStream.size());
++            last = reply;
++        }
++        reply.payload = uint32_t(output.size());
++        seq = r.sequence;
++        reply.elapsed_us = uint32_t(std::clamp<int64_t>(
++            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count(), 1,
++            UINT32_MAX));
++        return write_exact(&reply, sizeof(reply)) && write_exact(output.data(), output.size());
++    }
++};
++}  // namespace
++int main(int argc, char** argv)
++try {
++    if (argc != 2 || !std::filesystem::is_directory(argv[1])) return 2;
++    const pid_t parent = getppid();
++    if (parent <= 1 || prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() != parent) return 2;
++    SetLogLevel(LogLevel::Warn);
++    Worker worker(argv[1]);
++    for (;;) {
++        Request r{};
++        switch (read_exact(&r, sizeof(r))) {
++        case Read::Eof:
++            return 0;
++        case Read::Error:
++            return 3;
++        case Read::Ok:
++            if (!worker.frame(r)) return 4;
++        }
++    }
++} catch (const std::exception& e) {
++    std::fprintf(stderr, "MLVC worker: %s\n", e.what());
++    return 1;
++}
+diff --git a/tools/live-worker/protocol.hpp b/tools/live-worker/protocol.hpp
+new file mode 100644
+index 0000000..85e2184
+--- /dev/null
++++ b/tools/live-worker/protocol.hpp
+@@ -0,0 +1,78 @@
++// MIT. Local MLVC worker wire protocol v1; little-endian fixed-width words.
++#pragma once
++#include <bit>
++#include <cstdint>
++#include <limits>
++namespace mlvc_live {
++static_assert(std::endian::native == std::endian::little);
++inline constexpr uint32_t magic = 0x4d4c5631;
++inline constexpr uint32_t latent_magic = 0x4d4c5632;
++// Independent roles transfer actual native access units, never fake tokens.
++inline constexpr uint32_t encode_magic = 0x4d4c5633;
++inline constexpr uint32_t decode_magic = 0x4d4c5634;
++inline constexpr uint32_t tensor_magic = 0x4d4c5635;
++inline constexpr uint32_t replace_magic = 0x4d4c5636;
++inline constexpr uint32_t max_replacement_bytes = 1024 * 1024;
++inline constexpr uint32_t max_tensor_reply = 8 * 1024 * 1024;
++// Dense little-endian CHW, actual decoder tensors. Scalar Q index is 1x1x1.
++enum TensorKind : uint32_t {
++    Hyperlatent = 1,
++    Residual0 = 2,
++    Residual1 = 3,
++    ReferenceIn = 4,
++    ReferenceOut = 5,
++    ShiftedQ = 6
++};
++enum TensorType : uint32_t { Int32 = 1, Float16 = 2 };
++struct TensorHeader {
++    uint32_t kind, dtype, channels, height, width, bytes;
++};
++static_assert(sizeof(TensorHeader) == 24);
++inline constexpr uint32_t tensor_count = 6;
++inline constexpr uint32_t all_tensors = (1u << tensor_count) - 1;
++inline constexpr uint32_t max_packet_bytes = 1024 * 1024;
++
++// V2 preserves the header layout, using previously reserved flag bits.
++struct Latent {
++    uint32_t mode = 0, amount = 0, target = 0, seed = 42;
++};
++inline constexpr uint32_t base_flags(uint32_t flags)
++{
++    return flags & 15;
++}
++inline constexpr Latent latent_from(uint32_t flags)
++{
++    return { (flags >> 4) & 7, (flags >> 7) & 127, (flags >> 14) & 3, flags >> 16 };
++}
++inline constexpr uint32_t pack_latent(Latent e)
++{
++    return (e.mode << 4) | (e.amount << 7) | (e.target << 14) | (e.seed << 16);
++}
++inline constexpr bool valid_latent(Latent e)
++{
++    return e.mode <= 4 && e.amount <= 100 && e.target <= 3 && e.seed <= 65535;
++}
++inline constexpr bool active_latent(Latent e)
++{
++    return e.mode && e.amount;
++}
++
++enum Flags : uint32_t { IDR = 1, MARK = 2, RECOVER = 4, FREEZE = 8 };
++struct Request {
++    uint32_t magic, epoch, sequence, width, height, qp, flags, slot, payload;
++};
++struct Reply {
++    uint32_t magic, epoch, sequence, width, height, frame_type, frame_index, reference_index, encoded_bytes, elapsed_us,
++        payload;
++};
++static_assert(sizeof(Request) == 36 && sizeof(Reply) == 44);
++inline constexpr bool size_allowed(uint32_t w, uint32_t h)
++{
++    return (w == 320 && (h == 180 || h == 192)) || (w == 432 && h == 240) || (w == 640 && (h == 360 || h == 368))
++           || (w == 960 && (h == 540 || h == 544));
++}
++inline constexpr uint32_t payload_size(uint32_t w, uint32_t h)
++{
++    return size_allowed(w, h) ? w * h * 3 / 2 : 0;
++}
++}  // namespace mlvc_live

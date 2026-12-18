@@ -6,12 +6,31 @@ and the decoder source. Their persistent OBS IDs are
 `lll.sight.mlvc_filter`, `lll.sight.mlvc_encoder_filter`, and
 `lll.sight.mlvc_decoder_source`.
 
-Configure with `-DSIGHT_ENABLE_MLVC=ON -DSIGHT_MLVC_ROOT=/path/to/libmlvc`.
-The checkout must include the qualified little-endian V6 native worker protocol
-(`tools/live-worker/protocol.hpp`); configuration checks its checksum.
-Upstream libmlvc alone may not contain this protocol. This source package
-does not provide the qualified worker build, a patched libmlvc checkout, or
-a model bundle.
+## Build the compatible Linux worker
+
+The [Linux/V6 source patch](../extensions/libmlvc/0001-linux-cuda-v6-worker.patch)
+applies to [Microsoft libmlvc at `eb5d60a24cbaa487b9ca33e232e645b511841b96`](https://github.com/microsoft/libmlvc/commit/eb5d60a24cbaa487b9ca33e232e645b511841b96).
+Apply it to a clean libmlvc checkout, not to the Sight tree. The
+[upstream MIT license](../extensions/libmlvc/LICENSE-Microsoft) accompanies
+the patch. A worker binary, CUDA libraries, and model assets are not
+included. Use a C++20 compiler, CMake 3.30 or later, Ninja, Boost.JSON
+(qualified with Boost 1.83), and a local ONNX Runtime CUDA SDK.
+
+```sh
+git -C "$LIBMLVC_ROOT" apply "$SIGHT_ROOT/extensions/libmlvc/0001-linux-cuda-v6-worker.patch"
+cmake -S "$LIBMLVC_ROOT" -B "$LIBMLVC_ROOT/build-linux-worker" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLIBMLVC_EXPERIMENTAL_LINUX_CUDA=ON -DLIBMLVC_BUILD_LIVE_WORKER=ON \
+  -DLIBMLVC_ORT_INCLUDE="$ORT_ROOT/include" \
+  -DLIBMLVC_ORT_LIBRARY="$ORT_ROOT/lib/libonnxruntime.so" \
+  -DLIBMLVC_LOCAL_BOOST_JSON="$BOOST_JSON_ARCHIVE"
+cmake --build "$LIBMLVC_ROOT/build-linux-worker" --target mlvc-live-worker
+```
+
+Compile Sight with `-DSIGHT_ENABLE_MLVC=ON -DSIGHT_MLVC_ROOT="$LIBMLVC_ROOT"`.
+Sight checks the worker's exact little-endian V6 protocol header checksum.
+The locally built worker needs its matching CUDA and cuDNN runtime libraries
+discoverable by the system loader.
 
 For a compatible locally provisioned native worker, set `worker` (absolute
 executable path) and `bundle` (absolute model directory) in Sight's
