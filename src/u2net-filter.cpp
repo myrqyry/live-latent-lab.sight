@@ -319,7 +319,10 @@ void worker_main(U2NetFilter *f)
                     continue;
                 f->active_path = loaded ? model_path : std::string();
                 f->backend_status.complete(model_path,loaded,processor.configured_provider(),processor.last_error());
-                f->backend_status.detail=flow.status();
+                if(family==lll::SegModelType::Longpipe)
+                    f->backend_status.detail=!loaded&&!flow_path.empty()
+                        ?"Longpipe flow is waiting for a valid matte model."
+                        :flow.detail(f->retention.load());
                 f->capture_edge=family==lll::SegModelType::U2Net?320:
                     family==lll::SegModelType::Longpipe&&loaded?std::max(512,processor.input_edge()):512;
                 f->stateless_family=loaded&&family==lll::SegModelType::U2Net;
@@ -447,7 +450,8 @@ void worker_main(U2NetFilter *f)
             f->output_sequence = ++matte_sequence;f->shared_candidate=f->output_sequence;
             f->output_motion = motion_sample;
             f->new_output = true;
-            f->backend_status.detail=flow.status();
+            if(f->requested_family==lll::SegModelType::Longpipe)
+                f->backend_status.detail=flow.detail(retention);
             if(flow.ready()){
                 f->backend_status.detail+="; flow runs="+std::to_string(flow.runs());
                 f->backend_status.detail+="; cuda warp runs="+std::to_string(flow.cuda_warp_runs());
@@ -924,7 +928,7 @@ obs_properties_t *properties(void *data)
     auto*flow_picker=obs_properties_add_path(p,FLOW_PATH,"Longpipe optical flow (optional)",
         OBS_PATH_FILE,"ONNX model (*.onnx)",folder.empty()?nullptr:folder.c_str());
     obs_property_set_long_description(flow_picker,
-        "Select the matching tier/orientation flow graph. Used with nonzero Matte stabilization. "
+        "Select the flow ONNX matching the refined matte’s tier and orientation. Refresh backend status after applying to see the expected pair. "
         "Fresh matting still runs each cycle; mismatched or failed flow falls back to ordinary stabilization.");
     obs_property_set_modified_callback(family,[](obs_properties_t*props,obs_property_t*,obs_data_t*settings){
         auto*field=obs_properties_get(props,FLOW_PATH);

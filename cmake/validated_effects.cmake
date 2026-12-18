@@ -1029,6 +1029,21 @@ find_package(Threads REQUIRED)
 target_link_libraries(sight_flow_matte_test PRIVATE Threads::Threads)
 target_link_libraries(live-latent-lab-sight PRIVATE Threads::Threads)
 add_test(NAME sight_flow_matte_unit COMMAND sight_flow_matte_test)
+# Real CPU ONNX contract check; no OBS instance or automatic model download.
+set(SIGHT_LONGPIPE_READINESS_FLOW "" CACHE FILEPATH "Qualified XS landscape flow for readiness assertions")
+set(SIGHT_LONGPIPE_READINESS_MATTE "" CACHE FILEPATH "Qualified XS landscape matte for wrong-role assertions")
+if(SIGHT_LONGPIPE_READINESS_FLOW AND SIGHT_LONGPIPE_READINESS_MATTE)
+    add_executable(sight_longpipe_flow_readiness_test
+        tests/longpipe-flow-readiness-test.cpp src/common/sight-log.cpp)
+    target_include_directories(sight_longpipe_flow_readiness_test PRIVATE src "${SIGHT_OBS_INCLUDE}" "${SIGHT_ORT_INCLUDE}")
+    target_compile_definitions(sight_longpipe_flow_readiness_test PRIVATE USE_ONNX_MEDIAPIPE SIGHT_ANIMEGAN_ONLY)
+    target_link_libraries(sight_longpipe_flow_readiness_test PRIVATE "${SIGHT_ORT_LIBRARY}" "${SIGHT_OBS_LIBRARY}")
+    set_target_properties(sight_longpipe_flow_readiness_test PROPERTIES BUILD_RPATH "${SIGHT_ORT_LIB_DIR}")
+    add_test(NAME sight_longpipe_flow_readiness COMMAND sight_longpipe_flow_readiness_test
+        "${SIGHT_LONGPIPE_READINESS_FLOW}" "${SIGHT_LONGPIPE_READINESS_MATTE}")
+    set_tests_properties(sight_longpipe_flow_readiness PROPERTIES ENVIRONMENT "SIGHT_ONNX_DEVICE=cpu")
+endif()
+
 add_executable(sight_depth_temporal_test tests/depth_temporal_policy_test.cpp)
 target_include_directories(sight_depth_temporal_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")

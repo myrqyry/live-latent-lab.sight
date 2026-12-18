@@ -52,7 +52,7 @@ class LongpipeFlow {
     std::unique_ptr<Ort::Env> env_;
     std::unique_ptr<Ort::Session> session_;
 #endif
-    std::string status_,provider_;
+    std::string status_,provider_,pair_;
     bool ready_=false,active_=false;
     uint64_t runs_=0,cuda_warp_runs_=0;
 public:
@@ -62,7 +62,7 @@ public:
 #endif
         canvas_pair_.reset();previous_rgb_.clear();previous_alpha_.clear();
         w_=h_=sw_=sh_=0;previous_time_={};
-        if(ready_){active_=false;status_="Flow ready — "+provider_;}
+        if(ready_){active_=false;status_="Flow ready — "+provider_+"; "+pair_;}
     }
     bool ready()const{return ready_;}
     uint64_t runs()const{return runs_;}
@@ -75,32 +75,51 @@ public:
 #endif
     }
     const std::string&status()const{return status_;}
+    std::string detail(float retention)const{
+        if(ready_&&!(retention>0))
+            return status_+"; not running while Matte stabilization is off";
+        return status_;
+    }
     void load(const std::string&path,unsigned cw,unsigned ch,bool prefer_gpu,bool require_cuda){
         reset();ready_=active_=false;runs_=cuda_warp_runs_=0;
 #ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
         cuda_warp_.configure({});small_warp_=false;
 #endif
-        status_.clear();provider_.clear();flow_.clear();
+        status_.clear();provider_.clear();pair_.clear();flow_.clear();
 #if defined(USE_ONNX_MEDIAPIPE) && defined(SIGHT_ANIMEGAN_ONLY)
         session_.reset();env_.reset();
-        if(path.empty())return;
+#endif
+        if(path.empty()){status_="No Longpipe flow selected; using ordinary stabilization when enabled.";return;}
+#if defined(USE_ONNX_MEDIAPIPE) && defined(SIGHT_ANIMEGAN_ONLY)
         try{
-            // (landscape canvas width,height, base width,height, grid width,height)
-            constexpr unsigned tiers[][6]={{384,240,128,80,64,40},{384,224,192,112,48,28},
-                {512,320,256,160,64,40},{640,400,256,160,64,40},{1280,768,320,192,80,48}};
+            struct Tier {const char* label;unsigned cw,ch,bw,bh,fw,fh;};
+            // Official refined matte canvas, base resolution and backward-flow grid.
+            constexpr Tier tiers[]={{"XS",384,240,128,80,64,40},{"Small",384,224,192,112,48,28},
+                {"Medium",512,320,256,160,64,40},{"Large",640,400,256,160,64,40},
+                {"XL",1280,768,320,192,80,48}};
             cw_=cw;ch_=ch;bw_=bh_=fw_=fh_=0;
             for(const auto&t:tiers){
-                if(cw==t[0]&&ch==t[1]){bw_=t[2];bh_=t[3];fw_=t[4];fh_=t[5];break;}
-                if(cw==t[1]&&ch==t[0]){bw_=t[3];bh_=t[2];fw_=t[5];fh_=t[4];break;}
+                const bool landscape=cw==t.cw&&ch==t.ch;
+                const bool portrait=cw==t.ch&&ch==t.cw;
+                if(!landscape&&!portrait)continue;
+                bw_=landscape?t.bw:t.bh;bh_=landscape?t.bh:t.bw;
+                fw_=landscape?t.fw:t.fh;fh_=landscape?t.fh:t.fw;
+                pair_=std::string(t.label)+(landscape?" landscape (":" portrait (")
+                    +std::to_string(cw)+"x"+std::to_string(ch)+")";
+                break;
             }
-            if(!bw_)throw std::runtime_error("Unknown Longpipe canvas");
+            if(!bw_)throw std::runtime_error("Unsupported Longpipe matte canvas "+
+                std::to_string(cw)+"x"+std::to_string(ch));
+            const auto contract="Expected "+pair_+" flow: float32 frames [1,6,"+
+                std::to_string(ch)+","+std::to_string(cw)+"] and float32 flow [1,2,"+
+                std::to_string(fh_)+","+std::to_string(fw_)+"].";
             env_=std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING,"LongpipeFlow");
             Ort::SessionOptions options;
             options.SetIntraOpNumThreads(2);options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
             const char*provider=nullptr;
             session_=lll::open_onnx_session(*env_,path.c_str(),options,prefer_gpu,&provider,require_cuda);
             if(session_->GetInputCount()!=1||session_->GetOutputCount()!=1)
-                throw std::runtime_error("Expected one frames input and one flow output");
+                throw std::runtime_error(contract);
             Ort::AllocatorWithDefaultOptions a;
             auto in_type=session_->GetInputTypeInfo(0),out_type=session_->GetOutputTypeInfo(0);
             const auto in=in_type.GetTensorTypeAndShapeInfo(),out=out_type.GetTensorTypeAndShapeInfo();
@@ -110,8 +129,8 @@ public:
                 out.GetShape()!=std::vector<int64_t>{1,2,fh_,fw_}||
                 std::string(session_->GetInputNameAllocated(0,a).get())!="frames"||
                 std::string(session_->GetOutputNameAllocated(0,a).get())!="flow")
-                throw std::runtime_error("Flow graph must match the selected Longpipe tier and orientation");
-            ready_=true;provider_=provider?provider:"provider unknown";status_="Flow ready — "+provider_;
+                throw std::runtime_error(contract);
+            ready_=true;provider_=provider?provider:"provider unknown";status_="Flow ready — "+provider_+"; "+pair_;
 #ifdef SIGHT_HAVE_LONGPIPE_CUDA_WARP
             // Explicit opt-in; 640 requires its own flag. Never for CPU ORT.
             const char* requested=std::getenv("SIGHT_LONGPIPE_CUDA_WARP");
@@ -127,7 +146,7 @@ public:
             session_.reset();env_.reset();status_="Flow unavailable; using ordinary stabilization. "+std::string(e.what()).substr(0,384);
         }
 #else
-        if(!path.empty())status_="Flow unavailable in this build; using ordinary stabilization.";
+        status_="Flow unavailable in this build; using ordinary stabilization.";
 #endif
     }
     // Return changed alpha count. On inference failure keep fresh alpha,
@@ -149,7 +168,7 @@ public:
         if(comparable&&flow_stationary(previous_rgb_,rgb,w,h)){
             changed=blend_stationary_matte(alpha,rgb,previous_alpha_,previous_rgb_,retention);
             active_=false;
-            status_="Flow ready — "+provider_+"; stationary stabilization";
+            status_="Flow ready — "+provider_+"; "+pair_+"; stationary stabilization";
         }else if(comparable){
             try{
                 auto& frames=canvas_pair_.prepare(canvas);
@@ -174,7 +193,7 @@ public:
                 if(used_cuda)++cuda_warp_runs_;
                 else changed=warp_matte(alpha,rgb,previous_alpha_,previous_rgb_,w,h,flow_,fw_,fh_,bw_,bh_,retention,warp_scratch_);
                 ++runs_;
-                if(!active_){active_=true;status_="Flow active — "+provider_;}
+                if(!active_){active_=true;status_="Flow active — "+provider_+"; "+pair_;}
             }catch(const std::exception&e){
                 ready_=false;session_.reset();env_.reset();reset();flow_.clear();
                 status_="Flow failed; using ordinary stabilization. "+std::string(e.what()).substr(0,384);

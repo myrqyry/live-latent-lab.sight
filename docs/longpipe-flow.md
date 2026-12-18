@@ -9,7 +9,11 @@ required CUDA refuses CPU fallback. The normal cutout remains available
 when the auxiliary flow graph cannot be loaded. Zero retention stops flow
 inference and clears temporal history, but leaves the optional session
 loaded for re-enabling without a model reload. Clearing the file unloads
-the session. Older sources and other model families behave as before.
+the session. **Refresh backend status** shows the applied provider, matched
+tier/orientation and canvas, or why flow is not running. A tensor mismatch is
+rejected before flow inference, with the expected frame and flow shapes
+visible; ordinary matte stabilization remains available. This matches graph
+contracts, not filenames. Older sources and other model families behave as before.
 
 ## Qualified model
 
