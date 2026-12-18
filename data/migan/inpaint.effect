@@ -1,0 +1,21 @@
+uniform float4x4 ViewProj;
+uniform texture2d original_frame;
+uniform texture2d edited_square;
+uniform float4 roi;  // full-image UV: x, y, width, height
+uniform float mix_amount;
+sampler_state linear_clamp {Filter=Linear; AddressU=Clamp; AddressV=Clamp;};
+sampler_state nearest_clamp {Filter=Point; AddressU=Clamp; AddressV=Clamp;};
+struct VertIn {float4 pos:POSITION;float2 uv:TEXCOORD0;};
+struct VertOut {float4 pos:POSITION;float2 uv:TEXCOORD0;};
+VertOut VSMain(VertIn i) {
+ VertOut o;o.pos=mul(float4(i.pos.xyz,1.0),ViewProj);o.uv=i.uv;return o;
+}
+float4 PSMain(VertOut i):TARGET {
+ float4 src=original_frame.Sample(linear_clamp,i.uv);
+ if(i.uv.x<roi.x || i.uv.y<roi.y || i.uv.x>=roi.x+roi.z || i.uv.y>=roi.y+roi.w)
+   return src;
+ float2 local=(i.uv-roi.xy)/roi.zw;
+ float4 edited=edited_square.Sample(nearest_clamp,local);
+ return float4(lerp(src.rgb,edited.rgb,saturate(edited.a*mix_amount)),src.a);
+}
+technique Draw {pass{vertex_shader=VSMain(i);pixel_shader=PSMain(i);}}

@@ -20,14 +20,14 @@ contains them. Preserve the branch refs when cleaning temporary worktrees.
 
 | Effect | Branch | Source folder | Type ID | Verified commit |
 |---|---|---|---|---|
-| MI-GAN Object Removal | `aster/migan-inpaint-probe` | `experiments/migan-obs-filter` | `lll.sight.migan_inpaint_filter` | `c14a63f` |
 | AI False-Color | `aster/gan-colorization-eval` | `experiments/gan-color-obs-filter` | `lll.sight.gan_false_color_filter` | `9bf48ac` |
 
-Camera Denoise (`lll.sight.ivme_denoise_filter`) and GAN Edge Dream
-(`lll.sight.gan_edge_dream_filter`) register in the validated Linux Sight
+Camera Denoise (`lll.sight.ivme_denoise_filter`), GAN Edge Dream
+(`lll.sight.gan_edge_dream_filter`), and MI-GAN Object Removal
+(`lll.sight.migan_inpaint_filter`) register in the validated Linux Sight
 module. Do not install their old standalone modules alongside it.
 
-The two vision-cpp-eval branches have no configured remote; local Git
-history is the source authority. Both standalone modules passed the
-real libobs registration check and individual model-backed OBS smoke tests
+The vision-cpp-eval branch has no configured remote; local Git
+history is the source authority. The standalone module passed the
+real libobs registration check and a model-backed OBS smoke test
 on the local Linux development machine. No legacy aliases are registered.

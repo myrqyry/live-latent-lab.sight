@@ -20,6 +20,7 @@ if(NOT SIGHT_ENABLE_UNVERIFIED_EFFECTS)
     include(cmake/sd_latent_worker.cmake)
     include(cmake/native_p2lrt.cmake)
     include(cmake/edge_dream.cmake)
+    include(cmake/migan.cmake)
     return()
 endif()
 

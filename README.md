@@ -42,10 +42,9 @@ color-only changes may wait for the 250 ms refresh. The six former
 standalone trackers are no longer registered.
 
 Persistent OBS source type IDs use the permanent `lll.sight.` namespace
-without legacy aliases. The main module is distinct from standalone
-experimental filters (including MI-GAN object removal,
-AI false-color and GAN edge dream); see [source type IDs and source ownership](docs/source-type-ids.md).
-The separate experiment registrations are not part of the default preview.
+without legacy aliases. AI False-Color is a distinct standalone experiment,
+not part of the main Sight module. See
+[source type IDs and source ownership](docs/source-type-ids.md).
 
 ### Use with hypershader
 
@@ -230,6 +229,9 @@ rigs with a locally supplied runtime.
 
 [GAN Edge Dream](docs/edge-dream.md) turns live edges into generated images
 using a local crash-isolated CUDA worker that Sight starts automatically.
+
+[MI-GAN Object Removal](docs/migan.md) removes a selected object region with
+a local Vulkan worker that Sight starts automatically.
 
 ## Plugin preferences
 

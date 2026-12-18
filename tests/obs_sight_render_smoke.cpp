@@ -525,6 +525,12 @@ int main(int argc, char **argv)
     constexpr bool expect_edge_dream=false;
 #endif
     bool found_edge_dream=false;
+#ifdef SIGHT_SMOKE_EXPECT_MIGAN
+    constexpr bool expect_migan=true;
+#else
+    constexpr bool expect_migan=false;
+#endif
+    bool found_migan=false;
     bool found_receiver = false;
     bool found_router = false;
     bool found_privacy = false;
@@ -563,6 +569,8 @@ int main(int argc, char **argv)
             found_ivme=true;
         else if(std::strcmp(name,"lll.sight.gan_edge_dream_filter")==0)
             found_edge_dream=true;
+        else if(std::strcmp(name,"lll.sight.migan_inpaint_filter")==0)
+            found_migan=true;
         else if(std::strcmp(name,"lll.sight.unified_tracking_filter")==0)
             found_unified=true;
         else if (std::strcmp(name,"lll.sight.privacy_v2_filter")==0)
@@ -637,7 +645,7 @@ int main(int argc, char **argv)
             obs_shutdown();return 1;
         }
     }
-    if (found_edge_dream!=expect_edge_dream || count != 10+size_t(expect_edge_dream)+size_t(expect_jeveration)+size_t(expect_preprocessors)+size_t(found_ocr)+size_t(found_flow)+size_t(expect_native_sd_live)+size_t(expect_neural_rendering) || found_preprocessors!=expect_preprocessors || found_neural_rendering!=expect_neural_rendering || found_native_sd_live!=expect_native_sd_live || !verified_only || found_jeveration_map!=expect_jeveration || !found_unified ||
+    if (found_edge_dream!=expect_edge_dream || found_migan!=expect_migan || count != 10+size_t(expect_edge_dream)+size_t(expect_migan)+size_t(expect_jeveration)+size_t(expect_preprocessors)+size_t(found_ocr)+size_t(found_flow)+size_t(expect_native_sd_live)+size_t(expect_neural_rendering) || found_preprocessors!=expect_preprocessors || found_neural_rendering!=expect_neural_rendering || found_native_sd_live!=expect_native_sd_live || !verified_only || found_jeveration_map!=expect_jeveration || !found_unified ||
         !found_privacy || !found_sketch || !found_u2net || !found_depth || !found_gpu_detail || !found_ivme ||
         !found_receiver || !found_router) {
         std::cerr << "FAIL: expected exactly the verified Sight filter set\n";

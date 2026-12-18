@@ -113,6 +113,9 @@ extern struct obs_source_info sight_ivme_denoise_filter_info;
 #ifdef SIGHT_HAVE_EDGE_DREAM
 extern struct obs_source_info sight_gan_edge_dream_filter_info;
 #endif
+#ifdef SIGHT_HAVE_MIGAN
+extern struct obs_source_info sight_migan_inpaint_filter_info;
+#endif
 
 #ifdef SIGHT_HAVE_JEVERATION
 extern struct obs_source_info jeveration_source_info;
@@ -142,6 +145,10 @@ bool obs_module_load(void)
 #ifdef SIGHT_HAVE_EDGE_DREAM
     obs_register_source(&sight_gan_edge_dream_filter_info);
     blog(LOG_INFO,"[Sight] SIGHT_EDGE_DREAM_INTEGRATED_20261218");
+#endif
+#ifdef SIGHT_HAVE_MIGAN
+    obs_register_source(&sight_migan_inpaint_filter_info);
+    blog(LOG_INFO,"[Sight] SIGHT_MIGAN_INTEGRATED_20261218");
 #endif
     obs_register_source(&sight_depth_filter_info);
     obs_register_source(&sight_unified_tracking_filter_info);
