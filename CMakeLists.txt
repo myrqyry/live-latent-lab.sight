@@ -18,6 +18,7 @@ if(NOT SIGHT_ENABLE_UNVERIFIED_EFFECTS)
     include(cmake/micro_presence.cmake)
     include(cmake/mlvc.cmake)
     include(cmake/sd_latent_worker.cmake)
+    include(cmake/native_p2lrt.cmake)
     return()
 endif()
 

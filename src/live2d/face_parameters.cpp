@@ -46,10 +46,53 @@ std::string_view standard_parameter(std::string_view id){
     for(auto [legacy,modern]:aliases)if(id==legacy)return modern;
     return id;
 }
-Values face_parameters(const TrackingSignal* face,const std::vector<Parameter>& rig,
-                       const std::vector<std::string>& lip_ids){
-    Values out;
-    if(!face||face->kind!=TrackingKind::Face||face->data.landmarks.size()<468)return out;
+namespace {
+bool usable(const Parameter& p){
+    return !p.id.empty()&&std::isfinite(p.minimum)&&std::isfinite(p.neutral)&&
+        std::isfinite(p.maximum)&&p.minimum<=p.neutral&&p.neutral<=p.maximum;
+}
+ParameterRole role(std::string_view id){
+    using R=ParameterRole;
+    static constexpr std::pair<std::string_view,R> roles[]={
+        {"ParamEyeLOpen",R::EyeL},{"ParamEyeROpen",R::EyeR},{"ParamMouthOpenY",R::MouthOpen},
+        {"ParamMouthForm",R::MouthForm},{"ParamBrowLY",R::BrowLY},{"ParamBrowRY",R::BrowRY},
+        {"ParamBrowLAngle",R::BrowLAngle},{"ParamBrowRAngle",R::BrowRAngle},
+        {"ParamEyeLSmile",R::EyeLSmile},{"ParamEyeRSmile",R::EyeRSmile},{"ParamCheek",R::Cheek},
+        {"ParamMouthPucker",R::Pucker},{"ParamMouthFunnel",R::Funnel},{"ParamEyeBallX",R::GazeX},
+        {"ParamEyeBallY",R::GazeY},{"ParamAngleX",R::HeadX},{"ParamAngleY",R::HeadY},{"ParamAngleZ",R::HeadZ},
+        {"ParamBodyAngleX",R::BodyX},{"ParamBodyAngleY",R::BodyY},{"ParamBodyAngleZ",R::BodyZ},
+        {"ParamBodyLean",R::BodyLean},{"ParamArmLSwing",R::ArmL},{"ParamArmRSwing",R::ArmR},{"ParamBreath",R::Breath}
+    };
+    for(auto [name,r]:roles)if(id==name)return r;
+    return R::Other;
+}
+}
+CompiledParameters compile_parameters(const std::vector<Parameter>& rig,
+    const std::vector<std::string>& lips,const std::vector<std::string>& blinks){
+    CompiledParameters out;out.bindings.reserve(rig.size());
+    std::set<std::string_view> seen,duplicates;
+    for(const auto& p:rig)if(!seen.insert(p.id).second)duplicates.insert(p.id);
+    out.unique=duplicates.empty();
+    for(const auto& p:rig){
+        ParameterBinding b;
+        b.role=role(standard_parameter(p.id));b.usable=usable(p);
+        b.face_valid=b.usable&&!duplicates.contains(p.id);
+        b.lip=lips.empty()?b.role==ParameterRole::MouthOpen:
+            std::find(lips.begin(),lips.end(),p.id)!=lips.end();
+        b.blink=b.role==ParameterRole::EyeL||b.role==ParameterRole::EyeR||
+            std::find(blinks.begin(),blinks.end(),p.id)!=blinks.end();
+        static constexpr std::string_view vowels[]={"","ParamA","ParamI","ParamU","ParamE","ParamO"};
+        if(std::find(lips.begin(),lips.end(),p.id)==lips.end())
+            for(unsigned i=1;i<6;++i)if(p.id==vowels[i])b.vowel=i;
+        out.bindings.push_back(b);
+    }
+    return out;
+}
+namespace {
+template<class Emit>
+void map_face(const TrackingSignal* face,const std::vector<Parameter>& rig,
+              const CompiledParameters& compiled,Emit emit){
+    if(!face||face->kind!=TrackingKind::Face||face->data.landmarks.size()<468)return;
     const auto& data=face->data;
     const auto left=score(data,"eyeBlinkLeft"),right=score(data,"eyeBlinkRight");
     const auto jaw=score(data,"jawOpen");
@@ -86,12 +129,11 @@ Values face_parameters(const TrackingSignal* face,const std::vector<Parameter>& 
             roll=degrees*std::atan2(m[4],m[0]);
         }
     }
-    std::set<std::string> seen,duplicates;
-    for(auto& p:rig)if(!seen.insert(p.id).second)duplicates.insert(p.id);
-    for(auto& p:rig){
-        if(p.id.empty()||duplicates.contains(p.id)||!std::isfinite(p.minimum)||!std::isfinite(p.neutral)||
-           !std::isfinite(p.maximum)||p.minimum>p.neutral||p.neutral>p.maximum)continue;
-        const auto id=standard_parameter(p.id);
+    using R=ParameterRole;
+    for(size_t i=0;i<rig.size();++i){
+        const auto& p=rig[i];const auto& b=compiled.bindings[i];
+        if(!b.face_valid)continue;
+        const auto id=b.role;
         Maybe value;
         auto signed_value=[&](Maybe s)->Maybe{
             if(!s)return {};
@@ -101,57 +143,51 @@ Values face_parameters(const TrackingSignal* face,const std::vector<Parameter>& 
             if(!s)return {};
             return p.neutral+*s*(p.maximum-p.neutral);
         };
-        if(id=="ParamEyeLOpen"&&left)value=p.neutral-*left*(p.neutral-p.minimum);
-        else if(id=="ParamEyeROpen"&&right)value=p.neutral-*right*(p.neutral-p.minimum);
-        else if((lip_ids.empty()?id=="ParamMouthOpenY":
-                 std::find(lip_ids.begin(),lip_ids.end(),p.id)!=lip_ids.end())&&jaw)
+        if(id==R::EyeL&&left)value=p.neutral-*left*(p.neutral-p.minimum);
+        else if(id==R::EyeR&&right)value=p.neutral-*right*(p.neutral-p.minimum);
+        else if(b.lip&&jaw)
             value=p.neutral+*jaw*(p.maximum-p.neutral);
-        else if(id=="ParamMouthForm")value=signed_value(mouth);
-        else if(id=="ParamBrowLY")value=signed_value(brow_l);
-        else if(id=="ParamBrowRY")value=signed_value(brow_r);
-        else if(id=="ParamBrowLAngle")value=signed_value(brow_angle_l);
-        else if(id=="ParamBrowRAngle")value=signed_value(brow_angle_r);
-        else if(id=="ParamEyeLSmile")value=positive_value(squint_l);
-        else if(id=="ParamEyeRSmile")value=positive_value(squint_r);
-        else if(id=="ParamCheek")value=positive_value(cheek);
-        else if(id=="ParamMouthPucker")value=positive_value(pucker);
-        else if(id=="ParamMouthFunnel")value=positive_value(funnel);
-        else if(id=="ParamEyeBallX")value=signed_value(gaze_x);
-        else if(id=="ParamEyeBallY")value=signed_value(gaze_y);
-        else if(id=="ParamAngleX"&&yaw)value=p.neutral+*yaw;
-        else if(id=="ParamAngleY"&&pitch)value=p.neutral+*pitch;
-        else if(id=="ParamAngleZ"&&roll)value=p.neutral+*roll;
-        if(value&&std::isfinite(*value))out.emplace(p.id,std::clamp(*value,p.minimum,p.maximum));
+        else if(id==R::MouthForm)value=signed_value(mouth);
+        else if(id==R::BrowLY)value=signed_value(brow_l);
+        else if(id==R::BrowRY)value=signed_value(brow_r);
+        else if(id==R::BrowLAngle)value=signed_value(brow_angle_l);
+        else if(id==R::BrowRAngle)value=signed_value(brow_angle_r);
+        else if(id==R::EyeLSmile)value=positive_value(squint_l);
+        else if(id==R::EyeRSmile)value=positive_value(squint_r);
+        else if(id==R::Cheek)value=positive_value(cheek);
+        else if(id==R::Pucker)value=positive_value(pucker);
+        else if(id==R::Funnel)value=positive_value(funnel);
+        else if(id==R::GazeX)value=signed_value(gaze_x);
+        else if(id==R::GazeY)value=signed_value(gaze_y);
+        else if(id==R::HeadX&&yaw)value=p.neutral+*yaw;
+        else if(id==R::HeadY&&pitch)value=p.neutral+*pitch;
+        else if(id==R::HeadZ&&roll)value=p.neutral+*roll;
+        if(value&&std::isfinite(*value))emit(i,std::clamp(*value,p.minimum,p.maximum));
     }
-    return out;
 }
-namespace {
-bool usable(const Parameter& p){
-    return !p.id.empty()&&std::isfinite(p.minimum)&&std::isfinite(p.neutral)&&
-        std::isfinite(p.maximum)&&p.minimum<=p.neutral&&p.neutral<=p.maximum;
+template<class Emit>
+void map_audio(float opening,const std::vector<Parameter>& rig,const CompiledParameters& compiled,Emit emit){
+    opening=std::isfinite(opening)?std::clamp(opening,0.f,1.f):0.f;
+    for(size_t i=0;i<rig.size();++i){
+        const auto& p=rig[i];const auto& b=compiled.bindings[i];
+        if(b.usable&&b.lip)emit(i,p.neutral+opening*(p.maximum-p.neutral));
+    }
 }
-}
-Values audio_parameters(float opening,const std::vector<Parameter>& rig,const std::vector<std::string>& lips){
-    Values out;opening=std::isfinite(opening)?std::clamp(opening,0.f,1.f):0.f;
-    for(const auto& p:rig)if(usable(p)&&(lips.empty()?standard_parameter(p.id)=="ParamMouthOpenY":
-        std::find(lips.begin(),lips.end(),p.id)!=lips.end()))
-        out.emplace(p.id,p.neutral+opening*(p.maximum-p.neutral));
-    return out;
-}
-Values body_parameters(const TrackingSignal* body,const std::vector<Parameter>& rig){
-    Values out;
+template<class Emit>
+void map_body(const TrackingSignal* body,const std::vector<Parameter>& rig,
+              const CompiledParameters& compiled,Emit emit){
     // MediaPipe world pose only: never interpret normalized image depth as meters.
-    if(!body||body->kind!=TrackingKind::Body||body->data.world_landmarks.size()!=33)return out;
+    if(!body||body->kind!=TrackingKind::Body||body->data.world_landmarks.size()!=33)return;
     const auto& points=body->data.world_landmarks;
     auto valid=[&](unsigned i){const auto& p=points[i];return std::isfinite(p.confidence)&&p.confidence>=.5f&&
         std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z);};
-    if(!valid(11)||!valid(12)||!valid(23)||!valid(24))return out;
+    if(!valid(11)||!valid(12)||!valid(23)||!valid(24))return;
     const auto& l=points[11];const auto& r=points[12];
     const auto& lh=points[23];const auto& rh=points[24];
     const float sx=l.x-r.x,sy=l.y-r.y,sz=l.z-r.z;
     const float tx=(l.x+r.x-lh.x-rh.x)*.5f,ty=(l.y+r.y-lh.y-rh.y)*.5f,tz=(l.z+r.z-lh.z-rh.z)*.5f;
     const float span=std::hypot(sx,sz),height=std::hypot(tx,ty);
-    if(span<.03f||height<.03f)return out;
+    if(span<.03f||height<.03f)return;
     constexpr float degrees=57.2957795131f;
     const float yaw=degrees*std::atan2(sz,std::abs(sx));
     const float pitch=degrees*std::atan2(tz,height);
@@ -166,18 +202,41 @@ Values body_parameters(const TrackingSignal* body,const std::vector<Parameter>& 
         // Authored swing, not a skeletal IK solution: outward lift from resting arm.
         return std::clamp((shoulder==11?dx:-dx)/length,0.f,1.f);
     };
-    for(const auto& p:rig){
-        if(!usable(p))continue;
+    using R=ParameterRole;
+    for(size_t i=0;i<rig.size();++i){
+        const auto& p=rig[i];const auto& b=compiled.bindings[i];
+        if(!b.usable)continue;
         Maybe v;
-        const auto id=standard_parameter(p.id);
-        if(id=="ParamBodyAngleX")v=p.neutral+yaw;
-        else if(id=="ParamBodyAngleY")v=p.neutral+pitch;
-        else if(id=="ParamBodyAngleZ")v=p.neutral+roll;
-        else if(p.id=="ParamBodyLean")v=p.neutral+lean;
-        else if(p.id=="ParamArmLSwing"){if(auto a=arm(11,13))v=p.neutral+*a*(p.maximum-p.neutral);}
-        else if(p.id=="ParamArmRSwing"){if(auto a=arm(12,14))v=p.neutral+*a*(p.maximum-p.neutral);}
-        if(v&&std::isfinite(*v))out.emplace(p.id,std::clamp(*v,p.minimum,p.maximum));
+        const auto id=b.role;
+        if(id==R::BodyX)v=p.neutral+yaw;
+        else if(id==R::BodyY)v=p.neutral+pitch;
+        else if(id==R::BodyZ)v=p.neutral+roll;
+        else if(id==R::BodyLean)v=p.neutral+lean;
+        else if(id==R::ArmL){if(auto a=arm(11,13))v=p.neutral+*a*(p.maximum-p.neutral);}
+        else if(id==R::ArmR){if(auto a=arm(12,14))v=p.neutral+*a*(p.maximum-p.neutral);}
+        if(v&&std::isfinite(*v))emit(i,std::clamp(*v,p.minimum,p.maximum));
     }
-    return out;
+}
+}
+Values face_parameters(const TrackingSignal* face,const std::vector<Parameter>& rig,const std::vector<std::string>& lips){
+    Values out;auto compiled=compile_parameters(rig,lips);
+    map_face(face,rig,compiled,[&](size_t i,float v){out.emplace(rig[i].id,v);});return out;
+}
+Values body_parameters(const TrackingSignal* body,const std::vector<Parameter>& rig){
+    Values out;auto compiled=compile_parameters(rig);
+    map_body(body,rig,compiled,[&](size_t i,float v){out.emplace(rig[i].id,v);});return out;
+}
+Values audio_parameters(float opening,const std::vector<Parameter>& rig,const std::vector<std::string>& lips){
+    Values out;auto compiled=compile_parameters(rig,lips);
+    map_audio(opening,rig,compiled,[&](size_t i,float v){out.emplace(rig[i].id,v);});return out;
+}
+void face_parameters_into(const TrackingSignal* face,const std::vector<Parameter>& rig,const CompiledParameters& compiled,IndexedValues& out){
+    map_face(face,rig,compiled,[&](size_t i,float v){out[i]=v;});
+}
+void body_parameters_into(const TrackingSignal* body,const std::vector<Parameter>& rig,const CompiledParameters& compiled,IndexedValues& out){
+    map_body(body,rig,compiled,[&](size_t i,float v){out[i]=v;});
+}
+void audio_parameters_into(float opening,const std::vector<Parameter>& rig,const CompiledParameters& compiled,IndexedValues& out,bool max_blend){
+    map_audio(opening,rig,compiled,[&](size_t i,float v){out[i]=max_blend&&out[i]?std::max(*out[i],v):v;});
 }
 }

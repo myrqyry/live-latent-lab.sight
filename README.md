@@ -225,6 +225,9 @@ compatible Linux codec worker and model bundle.
 [Diffusion latent sources](docs/native-sd-latents.md) expose a local encoder,
 processor, denoiser, and decoder in the same Sight module.
 
+[Native PSD2Live](docs/psd2live-native.md) renders compatible portable avatar
+rigs with a locally supplied runtime.
+
 ## Plugin preferences
 
 With Qt6 Widgets available, open **Settings → Live Latent Lab → lll.sight**

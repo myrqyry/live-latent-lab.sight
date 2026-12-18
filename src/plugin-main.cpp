@@ -76,6 +76,9 @@ extern struct obs_source_info sight_sd_latent_denoiser_source_info;
 #ifdef SIGHT_HAVE_LIVE2D
 extern struct obs_source_info sight_native_live2d_source_info;
 #endif
+#ifdef SIGHT_HAVE_P2L
+extern struct obs_source_info sight_native_p2lrt_source_info;
+#endif
 #endif
 
 #ifdef ENABLE_DOCK_PANEL
@@ -177,6 +180,10 @@ bool obs_module_load(void)
 #ifdef SIGHT_HAVE_LIVE2D
     obs_register_source(&sight_native_live2d_source_info);
     blog(LOG_INFO,"[Sight] SIGHT_NATIVE_LIVE2D_SOURCE_20261118");
+#endif
+#ifdef SIGHT_HAVE_P2L
+    obs_register_source(&sight_native_p2lrt_source_info);
+    blog(LOG_INFO,"[Sight] SIGHT_NATIVE_P2LRT_SOURCE_20261118");
 #endif
 #else
     blog(LOG_INFO, "DEBUG_ACTIVE_XYZ123_V3_PLUGIN_LOADING");
