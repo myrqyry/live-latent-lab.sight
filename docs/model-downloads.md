@@ -33,6 +33,18 @@ See [Depth provenance](../tests/README-depth.md) and
 and the tested Face/Pose/Gesture checksums. The exact Gesture Recognizer
 float16/1 URL is in [Hand provenance](../tests/README-hands.md).
 
+## Camera Denoise (Ivme)
+
+Use the local FP32 ONNX export of
+[IvmeLabs/Ivme-Denoise-v1](https://huggingface.co/IvmeLabs/Ivme-Denoise-v1).
+An export helper with the pinned input hashes is available at
+[`tools/export_ivme_onnx.py`](../tools/export_ivme_onnx.py). This is
+not a generic restoration-model loader. The filter recognizes
+`ivme-v1.onnx` in the Sight model directory, preserves explicit paths
+in saved scenes, and recognizes the old standalone model location
+when the preferred file is absent. No model is bundled or fetched by
+the plugin. The model's terms are separate from Sight's source license.
+
 ## Subject Cutout models
 
 Select the matching model family; do not infer normalization from filenames.

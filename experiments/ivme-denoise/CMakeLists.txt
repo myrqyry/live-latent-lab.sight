@@ -27,7 +27,7 @@ endif()
 # Isolated native OBS module: never overwrites the existing Sight plugin.
 add_library(sight-ivme-denoise MODULE
     src/ivme_plugin.cpp
-    src/ivme_filter.cpp
+    "${SIGHT_ROOT}/src/ivme-filter.cpp"
     "${SIGHT_ROOT}/src/core/onnx_ivme_denoiser.cpp")
 target_include_directories(sight-ivme-denoise PRIVATE
     /usr/include/obs "${SIGHT_ROOT}/src" "${ORT_DIR}/include")
@@ -37,7 +37,7 @@ set_target_properties(sight-ivme-denoise PROPERTIES
     PREFIX "" BUILD_RPATH "${ORT_DIR}/lib"
     INSTALL_RPATH "$ORIGIN")
 install(TARGETS sight-ivme-denoise LIBRARY DESTINATION bin/64bit)
-install(FILES data/sight-ivme-denoise.effect DESTINATION data)
+install(FILES "${SIGHT_ROOT}/data/sight-ivme-denoise.effect" DESTINATION data)
 install(FILES data/locale/en-US.ini DESTINATION data/locale)
 install(FILES "${ORT_SO}" DESTINATION bin/64bit)
 
@@ -49,13 +49,13 @@ if(IVME_TEST_MODEL)
       COMMAND xvfb-run -a -s "-screen 0 1280x720x24"
       $<TARGET_FILE:ivme_obs_smoke>
       $<TARGET_FILE:sight-ivme-denoise>
-      "${CMAKE_CURRENT_LIST_DIR}/data" "${IVME_TEST_MODEL}")
+      "${SIGHT_ROOT}/data" "${IVME_TEST_MODEL}")
   set_tests_properties(ivme_real_onnx_obs_filter PROPERTIES TIMEOUT 90)
   add_test(NAME ivme_real_onnx_obs_native_720p
       COMMAND xvfb-run -a -s "-screen 0 1280x720x24"
       $<TARGET_FILE:ivme_obs_native_720p_smoke>
       $<TARGET_FILE:sight-ivme-denoise>
-      "${CMAKE_CURRENT_LIST_DIR}/data" "${IVME_TEST_MODEL}")
+      "${SIGHT_ROOT}/data" "${IVME_TEST_MODEL}")
   set_tests_properties(ivme_real_onnx_obs_native_720p PROPERTIES TIMEOUT 90
     PASS_REGULAR_EXPRESSION "First REAL native ONNX denoised frame 1280x720")
 endif()

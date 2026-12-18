@@ -4,6 +4,8 @@ uniform float4x4 ViewProj;
 uniform texture2d original_frame;
 uniform texture2d denoised_frame;
 uniform float mix_amount;
+uniform float4 region_bounds;
+uniform bool region_active;
 sampler_state linear_clamp {
     Filter = Linear;
     AddressU = Clamp;
@@ -16,7 +18,17 @@ VertOut VSMain(VertIn i){
 }
 float4 PSMain(VertOut i):TARGET{
     float4 src=original_frame.Sample(linear_clamp,i.uv);
+    float region_weight=1.0;
+    if(region_active){
+        float2 lo=i.uv-region_bounds.xy;
+        float2 hi=region_bounds.zw-i.uv;
+        if(min(min(lo.x,lo.y),min(hi.x,hi.y))<=0.0)return src;
+        // Feather inward only so no stale pixel crosses the selected boundary.
+        float2 span=max(region_bounds.zw-region_bounds.xy,float2(0.00001,0.00001));
+        float2 inset=min(lo,hi)/span;
+        region_weight=smoothstep(0.0,0.025,min(inset.x,inset.y));
+    }
     float4 clean=denoised_frame.Sample(linear_clamp,i.uv);
-    return float4(lerp(src.rgb,clean.rgb,saturate(mix_amount)),src.a);
+    return float4(lerp(src.rgb,clean.rgb,saturate(mix_amount)*region_weight),src.a);
 }
 technique Draw {pass{vertex_shader=VSMain(i);pixel_shader=PSMain(i);}}

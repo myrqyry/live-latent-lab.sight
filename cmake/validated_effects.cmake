@@ -64,6 +64,8 @@ find_package(nlohmann_json 3.2 REQUIRED)
 
 include("${CMAKE_CURRENT_LIST_DIR}/baseline-sources.cmake")
 add_library(live-latent-lab-sight MODULE ${SIGHT_BASELINE_SOURCES})
+target_sources(live-latent-lab-sight PRIVATE src/ivme-filter.cpp src/core/onnx_ivme_denoiser.cpp)
+target_compile_definitions(live-latent-lab-sight PRIVATE SIGHT_INTEGRATED_IVME)
 target_link_libraries(live-latent-lab-sight PRIVATE nlohmann_json::nlohmann_json)
 target_compile_definitions(live-latent-lab-sight PRIVATE
     SIGHT_ANIMEGAN_ONLY USE_ONNX_MEDIAPIPE)
@@ -159,6 +161,14 @@ set_target_properties(live-latent-lab-sight PROPERTIES
 # Refuse accidental system-wide installation of this user-owned OBS plugin.
 # The guard must execute before the first file(INSTALL) directive.
 # An explicit safe --prefix staging directory remains supported.
+install(CODE [[
+    get_filename_component(_sight_plugin_parent "${CMAKE_INSTALL_PREFIX}" DIRECTORY)
+    if(EXISTS "${_sight_plugin_parent}/sight-ivme-denoise/bin" OR
+       IS_SYMLINK "${_sight_plugin_parent}/sight-ivme-denoise/bin")
+        message(FATAL_ERROR "Standalone Ivme uses the same filter ID. Move its bin directory outside OBS's plugin search path before replacing it with integrated Sight. Keep its models and settings.")
+    endif()
+]])
+
 install(CODE [[
     if(CMAKE_INSTALL_PREFIX MATCHES "^/usr(/|$)" OR
        CMAKE_INSTALL_PREFIX STREQUAL "/")
@@ -262,6 +272,7 @@ install(FILES data/locale/en-US.ini DESTINATION data/locale)
 install(FILES data/presets/anime.json DESTINATION data/presets)
 install(FILES
     data/sight-gpu-detail.effect
+    data/sight-ivme-denoise.effect
     data/sight-depth-camera.effect
     data/sight-privacy-conceal.effect
     data/sight-spatial-motion.effect
@@ -2233,4 +2244,29 @@ if(SIGHT_ENABLE_LONGPIPE_CUDA_WARP AND TARGET sight_obs_effect_render_smoke AND
         set_tests_properties(sight_longpipe_large_warp_${mode}_obs PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
             ENVIRONMENT "SIGHT_ONNX_DEVICE=cuda;SIGHT_SMOKE_EXPECT_ONNX_DEVICE=cuda;LIBGL_ALWAYS_SOFTWARE=1;SIGHT_SMOKE_CUTOUT_DEVICE=2;SIGHT_SMOKE_WIDTH=640;SIGHT_SMOKE_HEIGHT=400;SIGHT_SMOKE_EFFECT=lll.sight.u2net_filter;SIGHT_SMOKE_CUTOUT_MODEL=2;SIGHT_SMOKE_CUTOUT_FLOW=${SIGHT_LONGPIPE_LARGE_FLOW};SIGHT_SMOKE_CUTOUT_FLOW_EXPECT=stationary stabilization;SIGHT_SMOKE_CUTOUT_SHARED=1;SIGHT_SMOKE_IMAGE_PLUGIN=${SIGHT_IMAGE_SOURCE_MODULE};SIGHT_SMOKE_IMAGE_FILE=${SIGHT_LONGPIPE_LARGE_IMAGE};SIGHT_SMOKE_EXPECT_FOREGROUND=1;SIGHT_SMOKE_HOLD_MS=2200;SIGHT_SMOKE_CUTOUT_FLOW_MOVE=${SIGHT_LONGPIPE_LARGE_MOVED_IMAGE};SIGHT_LONGPIPE_CUDA_WARP=1;SIGHT_LONGPIPE_CUDA_WARP_SMALL=${small};SIGHT_LONGPIPE_CUDA_WARP_GRAPH=${graph};SIGHT_SMOKE_EXPECT_CUDA_WARP=${expect};SIGHT_SMOKE_EXPECT_WARP_GRAPH=${expect_graph};SIGHT_LONGPIPE_CUDA_WARP_RESERVE_MIB=256")
     endforeach()
+endif()
+
+# Real model fixtures are local to the builder, never part of the install.
+set(SIGHT_IVME_TEST_MODEL "" CACHE FILEPATH "Local Ivme v1 ONNX test model")
+if(SIGHT_IVME_TEST_MODEL AND SIGHT_XVFB_RUN)
+    if(NOT EXISTS "${SIGHT_IVME_TEST_MODEL}")
+        message(FATAL_ERROR "Ivme test model does not exist")
+    endif()
+    add_executable(sight_ivme_tiled_test tests/ivme_tiled_test.cpp src/core/onnx_ivme_denoiser.cpp)
+    target_include_directories(sight_ivme_tiled_test PRIVATE src "${SIGHT_ORT_INCLUDE}")
+    target_link_libraries(sight_ivme_tiled_test PRIVATE "${SIGHT_ORT_LIBRARY}")
+    add_test(NAME sight_ivme_tiled_cpu COMMAND sight_ivme_tiled_test "${SIGHT_IVME_TEST_MODEL}" cpu)
+    set_tests_properties(sight_ivme_tiled_cpu PROPERTIES TIMEOUT 60)
+    add_executable(sight_ivme_integrated_obs experiments/ivme-denoise/tests_obs_filter.cpp)
+    target_include_directories(sight_ivme_integrated_obs PRIVATE "${SIGHT_OBS_INCLUDE}")
+    target_link_libraries(sight_ivme_integrated_obs PRIVATE "${SIGHT_OBS_LIBRARY}" ${CMAKE_DL_LIBS})
+    set(_ivme_test_config "${CMAKE_CURRENT_BINARY_DIR}/ivme-test-config")
+    file(MAKE_DIRECTORY "${_ivme_test_config}/live-latent-lab-sight/models" "${_ivme_test_config}/xdg")
+    file(CREATE_LINK "${SIGHT_IVME_TEST_MODEL}" "${_ivme_test_config}/live-latent-lab-sight/models/ivme-v1.onnx" SYMBOLIC)
+    add_test(NAME sight_ivme_integrated_cpu_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+        "$<TARGET_FILE:sight_ivme_integrated_obs>" "$<TARGET_FILE:live-latent-lab-sight>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data" "${SIGHT_IVME_TEST_MODEL}")
+    set_tests_properties(sight_ivme_integrated_cpu_obs PROPERTIES RUN_SERIAL TRUE TIMEOUT 60
+        ENVIRONMENT "SIGHT_SMOKE_MODULE_CONFIG_ROOT=${_ivme_test_config};XDG_CONFIG_HOME=${_ivme_test_config}/xdg;IVME_TEST_ROI=1;IVME_TEST_EXPECT_DEFAULT=${_ivme_test_config}/live-latent-lab-sight/models/ivme-v1.onnx;SIGHT_ONNX_DEVICE=cpu")
 endif()

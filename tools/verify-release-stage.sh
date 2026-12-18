@@ -65,6 +65,7 @@ fi
 require_file "data/sight-tracking-overlay.effect"
 require_file "data/sight-depth-camera.effect"
 require_file "data/sight-gpu-detail.effect"
+require_file "data/sight-ivme-denoise.effect"
 require_file "data/locale/en-US.ini"
 require_file "data/licenses/sight/LICENSE"
 require_file "data/licenses/sight/LICENSING.md"

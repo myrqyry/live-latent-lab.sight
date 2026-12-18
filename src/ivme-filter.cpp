@@ -1,5 +1,6 @@
 #include <obs-module.h>
 #include <graphics/graphics.h>
+#include <graphics/vec4.h>
 #include <util/platform.h>
 #include <algorithm>
 #include <atomic>
@@ -17,6 +18,7 @@
 #include <utility>
 #include <vector>
 #include "core/onnx_ivme_denoiser.hpp"
+#include "common/preferences.hpp"
 
 namespace {
 constexpr auto NAME="lll.sight Camera Denoise (Ivme)";
@@ -26,6 +28,8 @@ constexpr auto SIGMA="noise_sigma";
 constexpr auto STRENGTH="blend_strength";
 constexpr auto ENABLED="effect_enabled";
 constexpr auto HOLD="hold_last_output";
+constexpr auto CUDA="cuda_backend";
+constexpr auto TILED="tiled_inference";
 constexpr uint64_t MAX_AGE_MS=2500;
 uint64_t now_ms(){
  return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -34,23 +38,23 @@ uint64_t now_ms(){
 uint32_t cap_edge(int64_t value){
  switch(value){
  case 0:case 128:case 192:case 256:case 384:case 512:
- case 640:case 768:case 1024:case 1280:return uint32_t(value);
+ case 640:case 768:case 1024:case 1280:case 1920:return uint32_t(value);
  default:return 256;
  }
 }
-std::pair<uint32_t,uint32_t> size_for(uint32_t w,uint32_t h,uint32_t requested){
- if(!w||!h)return {0,0};
+std::pair<uint32_t,uint32_t> size_for(uint32_t w,uint32_t h,uint32_t requested,bool tiled){
+ if(!w||!h||(!tiled&&requested==1920))return {0,0};
  // This CPU ONNX model consumed ~4GB and ~8s at 1280x720 on this PC.
  // The 1024px original per-axis cap was arbitrary; the 1MP budget is not.
- constexpr uint32_t max_dimension=1280;
- constexpr uint64_t max_pixels=1024ULL*1024ULL;
+ const uint32_t max_dimension=tiled?1920:1280;
+ const uint64_t max_pixels=tiled?1920ULL*1080:1024ULL*1024;
  if(requested==0){
   if(w>max_dimension||h>max_dimension||uint64_t(w)*h>max_pixels||
-     (w%4)||(h%4))return {0,0};
+     w<32||h<32||(!tiled&&((w%4)||(h%4))))return {0,0};
   return {w,h};
  }
  const uint32_t large=std::max(w,h);
- const uint32_t effective=std::min(large,requested);
+ const uint32_t effective=std::min({large,requested,max_dimension});
  auto align=[&](uint32_t v){
   uint32_t raw=uint32_t((uint64_t(v)*effective+large/2)/large);
   return std::max(32u,(raw+2u)/4u*4u);
@@ -60,6 +64,28 @@ std::pair<uint32_t,uint32_t> size_for(uint32_t w,uint32_t h,uint32_t requested){
     uint64_t(out_w)*out_h>max_pixels)return {0,0};
  return {out_w,out_h};
 }
+struct RegionSettings {
+ bool enabled=false;
+ double x=.25,y=.25,width=.5,height=.5;
+ bool operator==(const RegionSettings&) const=default;
+};
+RegionSettings read_region(obs_data_t* data){
+ auto value=[&](const char* name,double fallback,double lo,double hi){
+  const double v=obs_data_get_double(data,name);
+  return std::isfinite(v)?std::clamp(v,lo,hi):fallback;
+ };
+ return {obs_data_get_bool(data,"region_enabled"),value("region_x",.25,0.,.99),
+   value("region_y",.25,0.,.99),value("region_width",.5,.01,1.),
+   value("region_height",.5,.01,1.)};
+}
+lll::IvmeRegion pixels_for(const RegionSettings& region,uint32_t w,uint32_t h){
+ if(!region.enabled)return {0,0,w,h};
+ const auto x=std::min(w-1,uint32_t(std::floor(region.x*w)));
+ const auto y=std::min(h-1,uint32_t(std::floor(region.y*h)));
+ const auto right=std::clamp(uint32_t(std::ceil((region.x+region.width)*w)),x+1,w);
+ const auto bottom=std::clamp(uint32_t(std::ceil((region.y+region.height)*h)),y+1,h);
+ return {x,y,right-x,bottom-y};
+}
 struct Filter {
  obs_source_t* source=nullptr;
  std::mutex control_mutex;
@@ -67,13 +93,16 @@ struct Filter {
  std::thread worker;
  bool stopping=false, load_required=false, frame_ready=false;
  std::string wanted_path;
- uint64_t generation=0;
- uint32_t input_w=0,input_h=0;
+ std::atomic<uint64_t> generation{0};
+ RegionSettings region;
+ lll::IvmeRegion input_region{};
+ uint32_t input_w=0,input_h=0,input_source_w=0,input_source_h=0;
  std::vector<uint8_t> input_rgba;
  std::atomic<bool> ready{false};
  std::atomic<bool> wants_frame{false};
  std::atomic<bool> enabled{true};
  std::atomic<bool> hold_last_output{false};
+ std::atomic<bool> cuda{false},tiled{false};
  std::atomic<uint32_t> edge{256};
  std::atomic<float> sigma{25.f};
  std::atomic<float> strength{1.f};
@@ -81,7 +110,9 @@ struct Filter {
  // Worker produces pixels; render thread consumes them.
  std::mutex result_mutex;
  std::vector<uint8_t> output_rgba;
- uint32_t output_w=0,output_h=0;
+ uint32_t output_w=0,output_h=0,output_source_w=0,output_source_h=0;
+ uint64_t output_generation=0;
+ lll::IvmeRegion output_region{};
  uint64_t output_stamp=0;
  bool new_output=false;
  // GPU resources on the graphics thread only.
@@ -101,33 +132,36 @@ void worker_main(Filter* f){
   std::string path;
   uint64_t generation=0;
   std::vector<uint8_t> rgba;
-  uint32_t w=0,h=0;
-  bool load=false;
+  uint32_t w=0,h=0,source_w=0,source_h=0;
+  lll::IvmeRegion region{};
+  bool region_only=false;
+  bool load=false,cuda=false,tiled=false;
+  float sigma=25.f;
   {
    std::unique_lock lk(f->control_mutex);
    f->cv.wait(lk,[&]{return f->stopping||f->load_required||f->frame_ready;});
    if(f->stopping)return;
-   generation=f->generation;
+   generation=f->generation;cuda=f->cuda;region_only=f->region.enabled;tiled=f->tiled||region_only;sigma=f->sigma;
    if(f->load_required){
     load=true;path=f->wanted_path;
     f->load_required=false;f->frame_ready=false;
    }else{
     rgba=std::move(f->input_rgba);
-    w=f->input_w;h=f->input_h;
+    w=f->input_w;h=f->input_h;source_w=f->input_source_w;source_h=f->input_source_h;region=f->input_region;
     f->frame_ready=false;
    }
   }
   if(load){
    previous_w=0;previous_h=0;
-   const bool ok=!path.empty()&&processor.load(path);
+   const bool ok=!path.empty()&&processor.load(path,cuda);
    loaded_model=ok?path:"";
    {
     std::lock_guard lk(f->control_mutex);
-    if(f->generation!=generation)continue;
+    if(f->generation!=generation){f->load_required=true;continue;}
     f->ready=ok;
     f->wants_frame=ok;
    }
-   if(ok)blog(LOG_INFO,"[Sight/Ivme] Loaded native ONNX checkpoint: %s",path.c_str());
+   if(ok)blog(LOG_INFO,"[Sight/Ivme] IVME_BACKEND_20261212 backend=%s",processor.using_cuda()?"cuda":"cpu");
    else blog(LOG_WARNING,"[Sight/Ivme] Checkpoint unavailable: %s",
               processor.last_error().c_str());
    continue;
@@ -138,12 +172,16 @@ void worker_main(Filter* f){
   }
   // ONNX Runtime NCHWc's shape-specialized kernels may reject shape changes
   // on the same session. Rebuild only after a *real* capture geometry change.
-  if(previous_w!=w||previous_h!=h){
-   previous_w=w;previous_h=h;
-   if(loaded_model.empty()||!processor.load(loaded_model)){
+  const uint32_t model_w=tiled?256:w,model_h=tiled?256:h;
+  if(previous_w!=model_w||previous_h!=model_h){
+   // Initial session has not processed a frame yet; retain it.
+   const bool rebuild=previous_w&&previous_h;
+   previous_w=model_w;previous_h=model_h;
+   if(rebuild&&(loaded_model.empty()||!processor.load(loaded_model,cuda))){
     blog(LOG_WARNING,"[Sight/Ivme] Could not reset ORT session for new capture geometry: %s",
          processor.last_error().c_str());
-    f->ready=false;f->wants_frame=false;
+    std::lock_guard lk(f->control_mutex);
+    if(f->generation==generation){f->ready=false;f->wants_frame=false;f->reset_texture=true;}
     continue;
    }
   }
@@ -151,12 +189,19 @@ void worker_main(Filter* f){
   for(size_t i=0;i<size_t(w)*h;++i)
    memcpy(rgb.data()+i*3,rgba.data()+i*4,3);
   std::vector<uint8_t> denoised;
-  const float sigma=f->sigma.load();
   const auto start=now_ms();
-  const bool ok=processor.denoise(rgb.data(),w,h,sigma,denoised);
+  auto cancelled=[&]{std::lock_guard lk(f->control_mutex);return f->stopping||f->generation!=generation;};
+  const bool ok=tiled?processor.denoise_region(rgb.data(),w,h,sigma,denoised,region,cancelled)
+                     :processor.denoise(rgb.data(),w,h,sigma,denoised);
   const uint64_t elapsed=now_ms()-start;
   if(!ok){
-   blog(LOG_ERROR,"[Sight/Ivme] Native inference failed: %s",processor.last_error().c_str());
+   std::lock_guard lk(f->control_mutex);
+   if(generation==f->generation&&!f->stopping){
+    blog(LOG_ERROR,"[Sight/Ivme] Native inference failed: %s",processor.last_error().c_str());
+    f->reset_texture=true;f->ready=false;f->wants_frame=false;
+    std::lock_guard outlk(f->result_mutex);
+    f->new_output=false;f->output_stamp=0;f->output_rgba.clear();
+   }
   }else if(denoised.size()==size_t(w)*h*3){
    // Keep the source alpha for the compositor; do not generate or fill alpha.
    std::vector<uint8_t> out(size_t(w)*h*4);
@@ -169,11 +214,13 @@ void worker_main(Filter* f){
     if(generation==f->generation && f->ready){
      std::lock_guard outlk(f->result_mutex);
      f->output_rgba=std::move(out);
-     f->output_w=w;f->output_h=h;
+     f->output_w=w;f->output_h=h;f->output_source_w=source_w;f->output_source_h=source_h;
+     f->output_generation=generation;f->output_region=region;
      f->output_stamp=now_ms();f->new_output=true;
     }
    }
    if(!f->announced){
+    blog(LOG_INFO,"[Sight/Ivme] IVME_RESTORATION_20261212 backend=%s tiled=%d roi=%ux%u",cuda?"cuda":"cpu",tiled,region.width,region.height);
     blog(LOG_INFO,"[Sight/Ivme] First REAL native ONNX denoised frame %ux%u (%llu ms)",
          w,h,static_cast<unsigned long long>(elapsed));
     f->announced=true;
@@ -189,10 +236,12 @@ void* create(obs_data_t* settings,obs_source_t* context){
  const char* p=obs_data_get_string(settings,MODEL);
  f->wanted_path=p?p:"";
  f->edge=cap_edge(obs_data_get_int(settings,EDGE));
- f->sigma=float(std::clamp(obs_data_get_double(settings,SIGMA),1.,80.));
- f->strength=float(std::clamp(obs_data_get_double(settings,STRENGTH),0.,1.));
+ f->sigma=float(std::isfinite(obs_data_get_double(settings,SIGMA))?std::clamp(obs_data_get_double(settings,SIGMA),1.,80.):25.);
+ f->strength=float(std::isfinite(obs_data_get_double(settings,STRENGTH))?std::clamp(obs_data_get_double(settings,STRENGTH),0.,1.):0.);
  f->enabled=obs_data_get_bool(settings,ENABLED);
  f->hold_last_output=obs_data_get_bool(settings,HOLD);
+ f->cuda=obs_data_get_bool(settings,CUDA);f->tiled=obs_data_get_bool(settings,TILED);
+ f->region=read_region(settings);
  f->generation=1;
  f->load_required=!f->wanted_path.empty();
  f->worker=std::thread(worker_main,f);
@@ -222,20 +271,25 @@ void update(void* data,obs_data_t* settings){
  const std::string requested=path?path:"";
  const bool enable=obs_data_get_bool(settings,ENABLED);
  const uint32_t edge=cap_edge(obs_data_get_int(settings,EDGE));
- const float sigma=float(std::clamp(obs_data_get_double(settings,SIGMA),1.,80.));
- const float strength=float(std::clamp(obs_data_get_double(settings,STRENGTH),0.,1.));
- const bool enabled_changed=f->enabled.exchange(enable)!=enable;
- const bool edge_changed=f->edge.exchange(edge)!=edge;
- const bool sigma_changed=f->sigma.exchange(sigma)!=sigma;
- f->strength=strength;
- f->hold_last_output=obs_data_get_bool(settings,HOLD);
+ const float sigma=float(std::isfinite(obs_data_get_double(settings,SIGMA))?std::clamp(obs_data_get_double(settings,SIGMA),1.,80.):25.);
+ const float strength=float(std::isfinite(obs_data_get_double(settings,STRENGTH))?std::clamp(obs_data_get_double(settings,STRENGTH),0.,1.):0.);
+ const bool cuda=obs_data_get_bool(settings,CUDA),tiled=obs_data_get_bool(settings,TILED);
+ const auto region=read_region(settings);
  bool reload=false;
  {
   std::lock_guard lk(f->control_mutex);
-  if(requested!=f->wanted_path){
+  const bool enabled_changed=f->enabled.exchange(enable)!=enable;
+  const bool edge_changed=f->edge.exchange(edge)!=edge;
+  const bool sigma_changed=f->sigma.exchange(sigma)!=sigma;
+  const bool backend_changed=f->cuda.exchange(cuda)!=cuda;
+  const bool tiled_changed=f->tiled.exchange(tiled)!=tiled;
+  const bool region_changed=!(f->region==region);f->region=region;
+  f->strength=strength;
+  f->hold_last_output=obs_data_get_bool(settings,HOLD);
+  if(requested!=f->wanted_path||backend_changed||(enable&&enabled_changed&&!f->ready)){
    f->wanted_path=requested;f->load_required=true;reload=true;f->ready=false;
   }
-  if(reload||enabled_changed||edge_changed||sigma_changed){
+  if(reload||enabled_changed||edge_changed||sigma_changed||tiled_changed||region_changed){
    ++f->generation;f->frame_ready=false;
    f->wants_frame=f->ready.load();
    f->reset_texture=true;
@@ -245,29 +299,72 @@ void update(void* data,obs_data_t* settings){
  }
  if(reload)f->cv.notify_one();
 }
-void defaults(obs_data_t* d){
- // Stable user-local model path, separate from the existing Sight plugin.
+std::string legacy_model(){
  const char* home=std::getenv("HOME");
- const std::string default_model=home?std::string(home)+
-  "/.config/obs-studio/plugins/sight-ivme-denoise/models/ivme-v1.onnx":"";
+ const char* xdg=std::getenv("XDG_CONFIG_HOME");
+ if(xdg&&*xdg)return (std::filesystem::path(xdg)/"obs-studio/plugins/sight-ivme-denoise/models/ivme-v1.onnx").string();
+ return home?(std::filesystem::path(home)/".config/obs-studio/plugins/sight-ivme-denoise/models/ivme-v1.onnx").string():"";
+}
+std::string model_directory(){
+#ifdef SIGHT_INTEGRATED_IVME
+ if(auto configured=sight_preferences::directory();!configured.empty())return configured;
+ std::unique_ptr<char,decltype(&bfree)> path(obs_module_config_path("models"),bfree);
+ if(path&&std::filesystem::path(path.get()).is_absolute())return path.get();
+ std::unique_ptr<char,decltype(&bfree)> fallback(os_get_config_path_ptr("obs-studio/plugin_config/live-latent-lab-sight/models"),bfree);
+ return fallback?fallback.get():"";
+#else
+ return std::filesystem::path(legacy_model()).parent_path().string();
+#endif
+}
+void defaults(obs_data_t* d){
+ // Preserve existing saved model paths, and prefer persistent model storage
+ // for new integrated filters. No downloads or migration on the render thread.
+ const auto dir=model_directory();
+ std::string default_model=dir.empty()?"":(std::filesystem::path(dir)/"ivme-v1.onnx").string();
+ std::error_code ec;
+ if(!std::filesystem::is_regular_file(default_model,ec)){
+  auto old=legacy_model();ec.clear();
+  if(std::filesystem::is_regular_file(old,ec))default_model=std::move(old);
+ }
  obs_data_set_default_string(d,MODEL,default_model.c_str());
  obs_data_set_default_int(d,EDGE,256);
  obs_data_set_default_double(d,SIGMA,25.);
  obs_data_set_default_double(d,STRENGTH,1.);
  obs_data_set_default_bool(d,ENABLED,true);
  obs_data_set_default_bool(d,HOLD,false);
+ obs_data_set_default_bool(d,CUDA,false);
+ obs_data_set_default_bool(d,TILED,false);
+ obs_data_set_default_bool(d,"region_enabled",false);
+ obs_data_set_default_double(d,"region_x",.25);
+ obs_data_set_default_double(d,"region_y",.25);
+ obs_data_set_default_double(d,"region_width",.5);
+ obs_data_set_default_double(d,"region_height",.5);
 }
 obs_properties_t* properties(void*){
  auto* p=obs_properties_create();
  obs_properties_add_bool(p,ENABLED,"Enable denoising");
+ auto* cuda=obs_properties_add_bool(p,CUDA,"CUDA inference (requires CUDA-enabled local ONNX Runtime)");
+ obs_property_set_long_description(cuda,"Explicit GPU request. No automatic switch to CPU if the CUDA provider cannot initialize. CPU shape operations may remain.");
+ auto* tiled=obs_properties_add_bool(p,TILED,"Tiled restoration (256px windows)");
+ obs_property_set_long_description(tiled,"Processes 192px cores with 32px context on each edge. Allows native frames up to 1920x1080 or equivalent pixel budget. Slower than single-pass; may show seams on some inputs.");
+ auto* group=obs_properties_create();
+ auto* region=obs_properties_add_bool(group,"region_enabled","Restore selected region only");
+ obs_property_set_long_description(region,"Runs only tiles intersecting the selected rectangle. Outside pixels remain live and unchanged even in hold mode. Coordinates are normalized top-left and size; the rectangle is clipped to the frame.");
+ obs_properties_add_float_slider(group,"region_x","Left",0.,.99,.01);
+ obs_properties_add_float_slider(group,"region_y","Top",0.,.99,.01);
+ obs_properties_add_float_slider(group,"region_width","Width",.01,1.,.01);
+ obs_properties_add_float_slider(group,"region_height","Height",.01,1.,.01);
+ obs_properties_add_group(p,"restoration_region","Restoration region",OBS_GROUP_NORMAL,group);
  obs_properties_add_bool(p,HOLD,"Hold last processed frame (stop-motion; opt-in)");
+ const auto folder=model_directory();
  obs_properties_add_path(p,MODEL,"Ivme ONNX model",OBS_PATH_FILE,
-                         "ONNX model (*.onnx)",nullptr);
+                         "ONNX model (*.onnx)",folder.empty()?nullptr:folder.c_str());
  auto* edge=obs_properties_add_list(p,EDGE,"Processing resolution (max edge)",
                                    OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
- obs_property_list_add_int(edge,"Native source (1MP safety budget; very slow)",0);
+ obs_property_list_add_int(edge,"Native source (1MP direct / 1080p tiled budget)",0);
  for(auto value:{128,192,256,384,512,640,768,1024,1280})
   obs_property_list_add_int(edge,std::to_string(value).c_str(),value);
+ obs_property_list_add_int(edge,"1920 (tiled / region only)",1920);
  obs_properties_add_float_slider(p,SIGMA,"Noise level (sigma)",1,80,1);
  obs_properties_add_float_slider(p,STRENGTH,"Mix with original",0,1,.01);
  return p;
@@ -309,8 +406,18 @@ void render(void* data,gs_effect_t*){
   }
   if(!f->effect){obs_source_skip_video_filter(f->source);return;}
  }
- const auto [w,h]=size_for(width,height,f->edge);
+ uint64_t generation;
+ uint32_t edge;
+ RegionSettings region;
+ bool tiled;
+ {
+  std::unique_lock lk(f->control_mutex,std::try_to_lock);
+  if(!lk){obs_source_skip_video_filter(f->source);return;}
+  generation=f->generation;edge=f->edge;region=f->region;tiled=f->tiled||region.enabled;
+ }
+ const auto [w,h]=size_for(width,height,edge,tiled);
  if(!w||!h){obs_source_skip_video_filter(f->source);return;}
+ const auto requested_region=pixels_for(region,w,h);
  if(f->wants_frame.exchange(false)){
   bool submitted=false;
   if(!f->capture)f->capture=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
@@ -330,9 +437,10 @@ void render(void* data,gs_effect_t*){
      std::vector<uint8_t> frame(size_t(w)*h*4);
      for(size_t y=0;y<h;++y)
       memcpy(frame.data()+y*w*4,pixels+y*pitch,w*4);
-     std::lock_guard lk(f->control_mutex);
-     if(f->ready&&!f->load_required){
+     std::unique_lock lk(f->control_mutex,std::try_to_lock);
+     if(lk&&f->generation==generation&&f->ready&&!f->load_required){
       f->input_rgba=std::move(frame);f->input_w=w;f->input_h=h;
+      f->input_source_w=width;f->input_source_h=height;f->input_region=requested_region;
       f->frame_ready=true;submitted=true;f->cv.notify_one();
      }
     }
@@ -341,8 +449,13 @@ void render(void* data,gs_effect_t*){
   }
   if(!submitted&&f->ready)f->wants_frame=true;
  }
+ lll::IvmeRegion restored_region{};
  {
-  std::lock_guard lk(f->result_mutex);
+  std::unique_lock lk(f->result_mutex,std::try_to_lock);
+  if(!lk){obs_source_skip_video_filter(f->source);return;}
+  if(f->output_generation!=generation||f->output_source_w!=width||f->output_source_h!=height||
+     w!=f->output_w||h!=f->output_h){obs_source_skip_video_filter(f->source);return;}
+  restored_region=f->output_region;
   if(f->new_output){
    if(!f->output||gs_texture_get_width(f->output)!=f->output_w||
       gs_texture_get_height(f->output)!=f->output_h){
@@ -361,7 +474,7 @@ void render(void* data,gs_effect_t*){
    obs_source_skip_video_filter(f->source);return;
   }
  }
- if(!f->output){obs_source_skip_video_filter(f->source);return;}
+ if(!f->output||f->generation!=generation){obs_source_skip_video_filter(f->source);return;}
  if(!f->original)f->original=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
  if(!draw_target(f,target,f->original,width,height,width,height)){
   obs_source_skip_video_filter(f->source);return;
@@ -370,10 +483,17 @@ void render(void* data,gs_effect_t*){
  auto* orig=gs_effect_get_param_by_name(f->effect,"original_frame");
  auto* clean=gs_effect_get_param_by_name(f->effect,"denoised_frame");
  auto* blend=gs_effect_get_param_by_name(f->effect,"mix_amount");
- if(!source_tex||!orig||!clean||!blend){obs_source_skip_video_filter(f->source);return;}
+ auto* bounds=gs_effect_get_param_by_name(f->effect,"region_bounds");
+ auto* region_active=gs_effect_get_param_by_name(f->effect,"region_active");
+ if(!source_tex||!orig||!clean||!blend||!bounds||!region_active||f->generation!=generation){obs_source_skip_video_filter(f->source);return;}
  gs_effect_set_texture(orig,source_tex);
  gs_effect_set_texture(clean,f->output);
  gs_effect_set_float(blend,f->strength);
+ vec4 rectangle;
+ vec4_set(&rectangle,float(restored_region.x)/w,float(restored_region.y)/h,
+          float(restored_region.x+restored_region.width)/w,float(restored_region.y+restored_region.height)/h);
+ gs_effect_set_vec4(bounds,&rectangle);
+ gs_effect_set_bool(region_active,region.enabled);
  while(gs_effect_loop(f->effect,"Draw"))
   gs_draw_sprite(source_tex,0,width,height);
 }

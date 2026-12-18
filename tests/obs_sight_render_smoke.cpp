@@ -518,7 +518,7 @@ int main(int argc, char **argv)
     constexpr bool expect_native_sd_live=false;
 #endif
     bool found_sketch = false, found_u2net = false, found_depth = false;
-    bool found_gpu_detail = false;
+    bool found_gpu_detail = false, found_ivme=false;
     bool found_receiver = false;
     bool found_router = false;
     bool found_privacy = false;
@@ -547,6 +547,8 @@ int main(int argc, char **argv)
             found_depth = true;
         else if (std::strcmp(name, "lll.sight.gpu_detail_filter") == 0)
             found_gpu_detail = true;
+        else if(std::strcmp(name,"lll.sight.ivme_denoise_filter")==0)
+            found_ivme=true;
         else if(std::strcmp(name,"lll.sight.unified_tracking_filter")==0)
             found_unified=true;
         else if (std::strcmp(name,"lll.sight.privacy_v2_filter")==0)
@@ -619,8 +621,8 @@ int main(int argc, char **argv)
             obs_shutdown();return 1;
         }
     }
-    if (count != 9+size_t(expect_preprocessors)+size_t(found_ocr)+size_t(found_flow)+size_t(expect_native_sd_live)+size_t(expect_neural_rendering) || found_preprocessors!=expect_preprocessors || found_neural_rendering!=expect_neural_rendering || found_native_sd_live!=expect_native_sd_live || !verified_only || !found_unified ||
-        !found_privacy || !found_sketch || !found_u2net || !found_depth || !found_gpu_detail ||
+    if (count != 10+size_t(expect_preprocessors)+size_t(found_ocr)+size_t(found_flow)+size_t(expect_native_sd_live)+size_t(expect_neural_rendering) || found_preprocessors!=expect_preprocessors || found_neural_rendering!=expect_neural_rendering || found_native_sd_live!=expect_native_sd_live || !verified_only || !found_unified ||
+        !found_privacy || !found_sketch || !found_u2net || !found_depth || !found_gpu_detail || !found_ivme ||
         !found_receiver || !found_router) {
         std::cerr << "FAIL: expected exactly the verified Sight filter set\n";
         obs_shutdown();return 1;

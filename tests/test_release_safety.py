@@ -64,6 +64,20 @@ class ReleaseSafetyTests(unittest.TestCase):
                 attempted.stdout + attempted.stderr,
             )
 
+            legacy = pathlib.Path(tmp) / "plugins" / "sight-ivme-denoise" / "bin"
+            legacy.mkdir(parents=True)
+            marker = legacy / "keep"
+            marker.write_text("unchanged")
+            destination = legacy.parent.parent / "live-latent-lab-sight"
+            conflict = subprocess.run(
+                ["cmake", "--install", str(build), "--prefix", str(destination)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertIn("Standalone Ivme uses the same filter ID", conflict.stdout + conflict.stderr)
+            self.assertFalse(destination.exists())
+            self.assertEqual(marker.read_text(), "unchanged")
+
     def test_split_runtime_can_build_but_cannot_stage_mismatched_notices(self):
         with tempfile.TemporaryDirectory(prefix="sight-split-ort-") as tmp:
             root = pathlib.Path(tmp)

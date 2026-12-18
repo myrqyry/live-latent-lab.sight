@@ -90,6 +90,10 @@ static void on_frontend_finished_loading(enum obs_frontend_event event, void *da
 }
 #endif
 
+#ifdef SIGHT_INTEGRATED_IVME
+extern struct obs_source_info sight_ivme_denoise_filter_info;
+#endif
+
 bool obs_module_load(void)
 {
     // Route processor diagnostics (shared with standalone test binaries)
@@ -102,6 +106,10 @@ bool obs_module_load(void)
     obs_register_source(&neural_enhance_filter_info);
     obs_register_source(&sight_u2net_filter_info);
     obs_register_source(&sight_gpu_detail_filter_info);
+#ifdef SIGHT_INTEGRATED_IVME
+    obs_register_source(&sight_ivme_denoise_filter_info);
+    blog(LOG_INFO,"[Sight] IVME_NATIVE_INTEGRATED registered=1");
+#endif
     obs_register_source(&sight_depth_filter_info);
     obs_register_source(&sight_unified_tracking_filter_info);
 #ifdef SIGHT_HAVE_PREPROCESSORS

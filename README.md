@@ -23,6 +23,7 @@ All entries use the `lll.sight` prefix in OBS.
 | --- | --- |
 | Tracking | Face, body, hands and gestures, holistic, objects, and optional GPU WholeBody (RTMW) |
 | Portrait Sketch (ControlNet Prep) | Model-based portrait line art |
+| Camera Denoise (Ivme) | Local ONNX restoration, with optional tiled and selected-region processing |
 | Preprocessors | Native image transforms, depth, edge maps and MediaPipe face-landmark guides |
 | Subject Cutout (U2Net, MODNet, Longpipe) | Foreground separation, optional motion-compensated Longpipe stabilization and shared matte |
 | Depth Camera (Depth Anything) | Relative inverse depth, fog, depth of field and shared depth map |
@@ -42,7 +43,7 @@ standalone trackers are no longer registered.
 
 Persistent OBS source type IDs use the permanent `lll.sight.` namespace
 without legacy aliases. The main module is distinct from standalone
-experimental filters (including Ivme denoise, MI-GAN object removal,
+experimental filters (including MI-GAN object removal,
 AI false-color and GAN edge dream); see [source type IDs and source ownership](docs/source-type-ids.md).
 The separate experiment registrations are not part of the default preview.
 
@@ -70,7 +71,7 @@ rejected. See [autoframing qualification](docs/autoframing.md).
 
 
 
-The expanded Linux build registers the eleven entries above. Preprocessors, Spatial Motion
+The expanded Linux build includes the effects listed above. Preprocessors, Spatial Motion
 and Text Obfuscation require optional system libraries; WholeBody needs
 LiteRT GPU support. Native Live2D remains an [optional local development build](docs/live2d-native.md) using a separately acquired official SDK; it is excluded from the default preview binary, not removed from the source. Unvalidated generative effects remain gated.
 
@@ -125,6 +126,18 @@ noise suppression and a maximum per-pixel correction. It preserves
 source dimensions and bypasses unsupported color spaces or missing
 shader assets. See [GPU Detail](docs/gpu-detail.md) for limitations and
 qualification.
+
+## Camera Denoise (Ivme)
+
+On Linux, add **lll.sight Camera Denoise (Ivme)** from Sight itself. It
+uses the same filter ID as the previous standalone plugin, so existing
+scenes can retain their filter settings. Do not load both versions in one
+OBS session; move the old standalone binary out of OBS's plugin search
+path while preserving its model and settings. Select a compatible local
+[Ivme ONNX export](docs/model-downloads.md#camera-denoise-ivme).
+No separate OBS plugin or service is required. Sight does not download the model.
+The CPU path works with Sight's baseline ONNX Runtime. The CUDA control
+requires a CUDA-capable ONNX Runtime; it does not silently fall back.
 
 ## Native Preprocessors
 
