@@ -359,6 +359,27 @@ int main(int argc, char **argv)
         if (id == "scribble_hed" && !obs_property_list_item_disabled(modes, i))
             scribble_hed_listed = true;
     }
+    bool moge_controls=!moge_listed;
+    if(moge_listed&&modes){
+        auto* settings=obs_data_create();
+        auto* toggle=obs_properties_get(properties,"moge_relight");
+        auto* strength=obs_properties_get(properties,"moge_light_strength");
+        auto* status=obs_properties_get(properties,"moge_status");
+        if(toggle&&strength&&status){
+            obs_data_set_string(settings,"mode_id","normal_moge2");
+            obs_property_modified(modes,settings);
+            const bool normals_only=obs_property_visible(toggle)&&obs_property_visible(status)&&
+                !obs_property_visible(strength);
+            obs_data_set_bool(settings,"moge_relight",true);
+            obs_property_modified(toggle,settings);
+            const bool relight=obs_property_visible(strength);
+            obs_data_set_string(settings,"mode_id","teed");
+            obs_property_modified(modes,settings);
+            moge_controls=normals_only&&relight&&!obs_property_visible(toggle)&&
+                !obs_property_visible(status)&&!obs_property_visible(strength);
+        }
+        obs_data_release(settings);
+    }
     if (properties) obs_properties_destroy(properties);
     if (!native_found || neural_exposed || !teed_listed ||
         !pidinet_listed || !scribble_pidinet_listed ||
@@ -585,6 +606,14 @@ int main(int argc, char **argv)
         auto* filter=obs_source_create("lll.sight.preprocessors_filter","MoGe normals",cfg,nullptr);
         obs_data_release(cfg);
         bool detected=false,motion=false,missing=false,restored=false,switched=false;
+        bool ready_status=false,missing_status=false;
+        const auto status_contains=[&](const char* phrase){
+            auto* props=obs_source_properties(filter);
+            auto* status=props?obs_properties_get(props,"moge_status"):nullptr;
+            const bool found=status&&std::string(obs_property_description(status)).find(phrase)!=std::string::npos;
+            if(props)obs_properties_destroy(props);
+            return found;
+        };
         const bool relight=std::getenv("SIGHT_PREPROCESSORS_RELIGHT")!=nullptr;
         bool neutral=!relight,directional=!relight,return_map=!relight,alpha_ok=!relight,stale_ok=!relight;
         bool reuse_ok=!relight;
@@ -712,11 +741,13 @@ int main(int argc, char **argv)
                          <<" alpha="<<alpha_ok<<" stale="<<stale_ok<<" map_return="<<return_map<<" same_map="<<reuse_ok<<std::endl;
             }
             const auto failed=stat(filter,"failed");
-            select("moge_model_path","/sight-qualification/absent.tflite");
+            ready_status=status_contains("LiteRT GPU ready");
+            select("moge_model_path","/nonexistent");
             for(int i=0;i<150;++i){
                 if(render(source,output)&&changed(baseline,output)==0&&stat(filter,"failed")>failed){missing=true;break;}
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
+            missing_status=status_contains("original video retained");
             auto before=stat(filter,"completed");select("moge_model_path",model);restored=wait_normal(before);
             select("mode_id","off");
             bool off=false;
@@ -728,10 +759,12 @@ int main(int argc, char **argv)
             obs_source_filter_remove(source,filter);
         }
         std::cout<<"SIGHT_MOGE_NORMAL listed="<<moge_listed<<" detected="<<detected<<" front_pixels="<<ink
-                 <<" changed_input="<<motion<<" missing="<<missing<<" restored="<<restored<<" switched="<<switched<<std::endl;
+                 <<" changed_input="<<motion<<" missing="<<missing<<" restored="<<restored<<" switched="<<switched
+                 <<" ready_status="<<ready_status<<" missing_status="<<missing_status
+                 <<" controls="<<moge_controls<<" rtmw="<<rtmw_listed<<std::endl;
         if(filter)obs_source_release(filter);
         obs_source_release(source);drain_ui();obs_wait_for_destroy_queue();obs_shutdown();
-        return !(moge_listed&&detected&&motion&&missing&&restored&&switched&&neutral&&directional&&alpha_ok&&stale_ok&&return_map&&reuse_ok);
+        return !(moge_listed&&detected&&motion&&missing&&restored&&switched&&ready_status&&missing_status&&neutral&&directional&&alpha_ok&&stale_ok&&return_map&&reuse_ok);
     }
     const char* pose_model=std::getenv("SIGHT_PREPROCESSORS_RTMW_MODEL");
     if(const char* model=pose_model?pose_model:std::getenv("SIGHT_PREPROCESSORS_FACE_MODEL")){

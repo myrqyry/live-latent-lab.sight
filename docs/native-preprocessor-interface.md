@@ -54,7 +54,7 @@ and confidence gating independently of the runtime.
 
 ## MoGe-2 Small Surface Normals
 
-In the Linux LiteRT GPU build (`SIGHT_ENABLE_RTMW=ON`), choose **MoGe-2
+In a [Linux LiteRT GPU build with MoGe enabled](moge-settings.md), choose **MoGe-2
 Small Surface Normals (GPU)** under **Depth and Normals**. Select
 `moge_fp16.tflite` from the [MoGe-2 LiteRT model publisher](https://huggingface.co/litert-community/MoGe-2-LiteRT)
 at revision `6af93bb77c766c9c63aa364e51506a98cc35ccba`. The accepted file

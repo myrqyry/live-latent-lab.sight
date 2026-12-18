@@ -163,7 +163,7 @@ Model-backed modes require compatible local model files; unavailable modes pass 
 [WholeBody pose guide](docs/native-preprocessor-interface.md#rtmw-wholebody-pose-guide)
 uses local RTMW-m and YOLOX-Nano models in GPU-enabled builds. The optional
 [MoGe-2 surface normal map](docs/native-preprocessor-interface.md#moge-2-small-surface-normals)
-uses a local, pinned FP16 TFLite export in the same GPU-enabled build. Turn on
+uses a local, pinned FP16 TFLite export and [can be enabled without RTMW](docs/moge-settings.md). Turn on
 **Relight original video** to apply an adjustable SDR directional light
 using the current normal map. The mode defaults to displaying the map.
 
