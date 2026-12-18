@@ -29,6 +29,29 @@ It checks face pixels, a no-face frame, exact passthrough with a missing
 model, and recovery after restoring the model. The model-free unit case
 also checks the output contract and input rejection.
 
+## RTMW WholeBody pose guide
+
+On Linux builds with RTMW enabled, choose **RTMW WholeBody Pose (GPU)**
+under **Pose and Faces**, then select compatible RTMW-m WholeBody
+and YOLOX-Nano TFLite models. Sight uses its existing LiteRT GPU
+backend and shared GPU initialization guard. The worker follows the
+highest-scoring person and uses the 133-point COCO WholeBody topology
+to render a monochrome guide while preserving source alpha. It is not a
+multiperson tracker, an OpenPose-format export, or pixel-compatible
+with other conditioning preprocessors.
+
+A successful frame with no person returns an empty guide. A missing
+model, unavailable GPU runtime, or inference failure passes through
+the input. Switching modes releases the RTMW instance on its worker
+thread. This option does not download or bundle weights, start a
+service, or silently fall back to CPU inference.
+
+The optional `sight_preprocessors_rtmw_real_obs` regression uses
+locally provisioned GPU models to check guide pixels, person loss,
+missing-model passthrough, recovery, and Off/back switching. The
+model-free preprocessor test exercises the renderer's input checks
+and confidence gating independently of the runtime.
+
 ## OBS source-specific procedures
 
 All seven procedures live on each individual Sight Preprocessors filter

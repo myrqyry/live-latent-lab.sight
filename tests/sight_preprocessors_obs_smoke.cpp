@@ -280,7 +280,7 @@ int main(int argc, char **argv)
         std::cerr << "Usage: sight_preprocessors_obs_smoke /path/to/module.so /path/to/data\n";
         return 2;
     }
-    if (!obs_startup("en-US", nullptr, nullptr)) return 1;
+    if (!obs_startup("en-US", std::getenv("SIGHT_SMOKE_MODULE_CONFIG_ROOT"), nullptr)) return 1;
     obs_set_ui_task_handler(queue_ui);
     obs_video_info video{};
     video.graphics_module = "libobs-opengl";
@@ -330,11 +330,12 @@ int main(int argc, char **argv)
     auto *modes = properties ? obs_properties_get(properties, "mode_id") : nullptr;
     bool native_found = false, neural_exposed = false, teed_listed = false;
     bool pidinet_listed = false, scribble_pidinet_listed = false;
-    bool hed_listed = false, scribble_hed_listed = false, face_listed=false;
+    bool hed_listed = false, scribble_hed_listed = false, face_listed=false,rtmw_listed=false;
     if (modes) for (size_t i = 0; i < obs_property_list_item_count(modes); ++i) {
         const std::string id = obs_property_list_item_string(modes, i);
         if (id == "standard_lineart" && !obs_property_list_item_disabled(modes, i))
             native_found = true;
+        if(id=="rtmw_pose"&&!obs_property_list_item_disabled(modes,i))rtmw_listed=true;
         if(id=="mediapipe_face"&&!obs_property_list_item_disabled(modes,i))face_listed=true;
         if (id == "anime_lineart")
             neural_exposed = true;
@@ -569,15 +570,23 @@ int main(int argc, char **argv)
         return switched&&returned&&first&&wet&&dry&&controls&&clip_reset&&clipped?0:1;
     }
 
-    if(const char* model=std::getenv("SIGHT_PREPROCESSORS_FACE_MODEL")){
+    const char* pose_model=std::getenv("SIGHT_PREPROCESSORS_RTMW_MODEL");
+    if(const char* model=pose_model?pose_model:std::getenv("SIGHT_PREPROCESSORS_FACE_MODEL")){
+        const bool pose=pose_model!=nullptr;
+        const bool listed=pose?rtmw_listed:face_listed;
+        const char* model_key=pose?"rtmw_model_path":"face_model_path";
         const char* runtime=std::getenv("SIGHT_PREPROCESSORS_FACE_RUNTIME");
         auto* cfg=obs_data_create();
-        obs_data_set_string(cfg,"mode_id","mediapipe_face");
-        obs_data_set_string(cfg,"face_model_path",model);
+        obs_data_set_string(cfg,"mode_id",pose?"rtmw_pose":"mediapipe_face");
+        obs_data_set_string(cfg,model_key,model);
+        if(pose){
+            const char* detector=std::getenv("SIGHT_PREPROCESSORS_RTMW_DETECTOR");
+            obs_data_set_string(cfg,"rtmw_detector_path",detector?detector:"");
+        }
         obs_data_set_string(cfg,"face_runtime_path",runtime?runtime:"");
         auto* filter=obs_source_create("lll.sight.preprocessors_filter","Face guide",cfg,nullptr);
         obs_data_release(cfg);
-        bool detected=false,cleared=false,missing=false,restored=false;
+        bool detected=false,cleared=false,missing=false,restored=false,switched=!pose;
         auto gray_ink=[&](){
             size_t ink=0;bool gray=true;
             for(size_t p=0;p<output.size();p+=4){
@@ -587,7 +596,7 @@ int main(int argc, char **argv)
             return gray?ink:0;
         };
         size_t count=0;
-        if(filter&&face_listed){
+        if(filter&&listed){
             obs_source_filter_add(source,filter);
             for(int i=0;i<180;++i){
                 if(render(source,output)&&stat(filter,"completed")>0){
@@ -607,25 +616,41 @@ int main(int argc, char **argv)
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
             alternate_requested=false;
-            cfg=obs_data_create();obs_data_set_string(cfg,"face_model_path","/sight-qualification/nonexistent.task");
+            cfg=obs_data_create();obs_data_set_string(cfg,model_key,"/sight-qualification/nonexistent.task");
             obs_source_update(filter,cfg);obs_data_release(cfg);
             auto failures=stat(filter,"failed");
             for(int i=0;i<100;++i){
                 if(render(source,output)&&changed(baseline,output)==0&&stat(filter,"failed")>failures){missing=true;break;}
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
-            cfg=obs_data_create();obs_data_set_string(cfg,"face_model_path",model);obs_source_update(filter,cfg);obs_data_release(cfg);
+            cfg=obs_data_create();obs_data_set_string(cfg,model_key,model);obs_source_update(filter,cfg);obs_data_release(cfg);
             const auto before_restore=stat(filter,"completed");
             for(int i=0;i<180;++i){
                 if(render(source,output)&&stat(filter,"completed")>before_restore&&gray_ink()>50){restored=true;break;}
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
+            if(pose&&restored){
+                cfg=obs_data_create();obs_data_set_string(cfg,"mode_id","off");
+                obs_source_update(filter,cfg);obs_data_release(cfg);
+                bool off=false;
+                for(int i=0;i<100;++i){
+                    if(render(source,output)&&changed(baseline,output)==0){off=true;break;}
+                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                }
+                cfg=obs_data_create();obs_data_set_string(cfg,"mode_id","rtmw_pose");
+                obs_source_update(filter,cfg);obs_data_release(cfg);
+                const auto count_before=stat(filter,"completed");
+                for(int i=0;i<180&&off;++i){
+                    if(render(source,output)&&stat(filter,"completed")>count_before&&gray_ink()>50){switched=true;break;}
+                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                }
+            }
             obs_source_filter_remove(source,filter);
         }
-        std::cout<<"SIGHT_FACE_PREPROCESSOR listed="<<face_listed<<" detected="<<detected<<" ink="<<count<<" empty="<<cleared<<" missing="<<missing<<" restored="<<restored<<std::endl;
+        std::cout<<(pose?"SIGHT_RTMW_PREPROCESSOR listed=":"SIGHT_FACE_PREPROCESSOR listed=")<<listed<<" detected="<<detected<<" ink="<<count<<" empty="<<cleared<<" missing="<<missing<<" restored="<<restored<<" switched="<<switched<<std::endl;
         if(filter)obs_source_release(filter);
         obs_source_release(source);drain_ui();obs_shutdown();
-        return !(face_listed&&detected&&cleared&&missing&&restored);
+        return !(listed&&detected&&cleared&&missing&&restored&&switched);
     }
     if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")){
         // Run the real native luminance preprocessor with and without the

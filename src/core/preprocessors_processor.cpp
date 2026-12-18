@@ -69,6 +69,7 @@ const std::vector<ModeSpec> kModes = {
     {"metric3d_normal", "Metric3D Normal (model)", "Depth and Normals", Backend::ModelRequired},
     {"hand_refiner", "Hand Refiner (model + hand input)", "Depth and Normals", Backend::ModelRequired},
 
+    {"rtmw_pose", "RTMW WholeBody Pose (GPU)", "Pose and Faces", Backend::ModelRequired},
     {"dwpose", "DWPose (model)", "Pose and Faces", Backend::ModelRequired},
     {"openpose", "OpenPose (model)", "Pose and Faces", Backend::ModelRequired},
     {"openpose_full", "OpenPose Full (model)", "Pose and Faces", Backend::ModelRequired},

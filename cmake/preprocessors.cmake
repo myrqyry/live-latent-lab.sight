@@ -22,7 +22,7 @@ target_include_directories(live-latent-lab-sight SYSTEM PRIVATE ${OpenCV_INCLUDE
 target_link_libraries(live-latent-lab-sight PRIVATE ${OpenCV_LIBS})
 add_executable(sight_preprocessors_unit_test
     tests/sight_preprocessors_unit_test.cpp
-    src/core/preprocessors_processor.cpp)
+    src/core/preprocessors_processor.cpp src/core/tracking_overlay.cpp)
 target_include_directories(sight_preprocessors_unit_test PRIVATE src/core src)
 target_include_directories(sight_preprocessors_unit_test SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(sight_preprocessors_unit_test PRIVATE ${OpenCV_LIBS})

@@ -1,5 +1,6 @@
 #include "preprocessors_processor.hpp"
 #include "core/face_control_map.hpp"
+#include "core/wholebody_control_map.hpp"
 #include <algorithm>
 // Keep assertions enabled even in CMake Release/NDEBUG test builds.
 #ifdef NDEBUG
@@ -58,6 +59,25 @@ int main()
                              "tile_shuffle"}) {
         assert(has_change(mode) && "native mode must change actual pixels");
     }
+
+    sight::TrackingData pose;
+    std::vector<uint8_t> pose_map;
+    assert(sight::wholebody_control_map(input,w,h,pose,pose_map));
+    for(size_t i=0;i<pose_map.size();i+=4)
+        assert(pose_map[i]==0&&pose_map[i+1]==0&&pose_map[i+2]==0&&pose_map[i+3]==input[i+3]);
+    pose.landmarks.resize(133,{.5f,.5f,0.f,0.f});
+    pose.landmarks[5]={.25f,.25f,0.f,1.f};
+    pose.landmarks[6]={.75f,.25f,0.f,1.f};
+    assert(sight::wholebody_control_map(input,w,h,pose,pose_map));
+    assert(pose_map[(24*w+64)*4]>0);
+    assert(pose_map[(48*w+64)*4]==0); // low-confidence points excluded
+    for(size_t i=0;i<pose_map.size();i+=4)
+        assert(pose_map[i]==pose_map[i+1]&&pose_map[i]==pose_map[i+2]&&pose_map[i+3]==input[i+3]);
+    const auto valid_pose=pose_map;
+    pose.landmarks[0].confidence=NAN;
+    assert(!sight::wholebody_control_map(input,w,h,pose,pose_map)&&pose_map==valid_pose);
+    pose.landmarks.resize(132);
+    assert(!sight::wholebody_control_map(input,w,h,pose,pose_map)&&pose_map==valid_pose);
 
     sight::TrackingData face;
     std::vector<uint8_t> map;

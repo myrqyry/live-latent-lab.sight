@@ -133,7 +133,9 @@ single filter includes native Canny, binary, lineart, PyraCanny, scribble,
 luminance, intensity, palette and tile shuffle modes, plus adjustable
 [OpenCV enhancement modes](docs/opencv-enhancements.md), [camera geometry](docs/camera-geometry.md) and local Depth
 Anything V2, TEED, PiDiNet and HED ONNX inference. The [MediaPipe face-landmark guide](docs/native-preprocessor-interface.md#mediapipe-face-landmark-guide) uses a local Face Landmarker task model to render a monochrome conditioning image.
-Model-backed modes require compatible local model files; unavailable modes pass through the source instead of fabricating output. No ComfyUI or Python service is required at runtime.
+Model-backed modes require compatible local model files; unavailable modes pass through the source instead of fabricating output. No ComfyUI or Python service is required at runtime. The optional
+[WholeBody pose guide](docs/native-preprocessor-interface.md#rtmw-wholebody-pose-guide)
+uses local RTMW-m and YOLOX-Nano models in GPU-enabled builds.
 
 The optional dependency-free Rust normalization/postprocessing core is
 enabled with `-DSIGHT_ENABLE_RUST_PREPROCESSOR_CORE=ON` and built with

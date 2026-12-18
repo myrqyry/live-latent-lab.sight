@@ -19,6 +19,10 @@
 #include "core/onnx_pidinet_processor.hpp"
 #include "core/onnx_hed_processor.hpp"
 #include "core/face_control_map.hpp"
+#ifdef SIGHT_HAVE_RTMW
+#include "core/rtmw_tracker.hpp"
+#include "core/wholebody_control_map.hpp"
+#endif
 #include "core/holistic_runtime_discovery.hpp"
 #include "core/pidinet_scribble.hpp"
 #include <opencv2/imgproc.hpp>
@@ -87,6 +91,9 @@ struct Filter {
     std::string pidinet_model_path;
     std::string hed_model_path;
     std::string face_model_path,face_runtime_path;
+#ifdef SIGHT_HAVE_RTMW
+    std::string rtmw_model_path,rtmw_detector_path;
+#endif
     int hed_resolution = 256;
     bool hed_safe = false;
     int pidinet_resolution = 256;
@@ -354,6 +361,10 @@ void worker_main(Filter *filter)
     sight::TasksTracker face_tracker;
     uint64_t face_generation=0;
     int64_t face_timestamp=-1;
+#ifdef SIGHT_HAVE_RTMW
+    std::unique_ptr<sight::RtmwTracker> pose_tracker;
+    uint64_t pose_generation=0;
+#endif
     Workspace work;
 #ifdef SIGHT_HAVE_CAMERA_GEOMETRY
     sight::CameraProfile camera_profile;
@@ -377,6 +388,9 @@ void worker_main(Filter *filter)
         preprocessors::Settings settings;
         std::string depth_model_path, teed_model_path, pidinet_model_path;
         std::string hed_model_path,camera_profile_path,stereo_profile_path,face_model_path,face_runtime_path;
+#ifdef SIGHT_HAVE_RTMW
+        std::string pose_model_path,pose_detector_path;
+#endif
         int hed_resolution = 256;
         bool hed_safe = false;
         int teed_resolution = 256, teed_safe_steps = 2;
@@ -393,9 +407,20 @@ void worker_main(Filter *filter)
         {
             std::unique_lock lock(filter->input_mutex);
             filter->input_ready.wait(lock, [&] {
-                return filter->stopping || filter->frame_queued;
+                return filter->stopping || filter->frame_queued
+#ifdef SIGHT_HAVE_RTMW
+                    || (pose_tracker && (filter->mode_id != "rtmw_pose" || pose_generation != filter->generation))
+#endif
+                    ;
             });
             if (filter->stopping) return;
+#ifdef SIGHT_HAVE_RTMW
+            if (pose_tracker && (filter->mode_id != "rtmw_pose" || pose_generation != filter->generation)) {
+                lock.unlock();
+                pose_tracker.reset();
+                continue;
+            }
+#endif
             input.swap(filter->incoming);
             width = filter->incoming_w;
             height = filter->incoming_h;
@@ -415,6 +440,10 @@ void worker_main(Filter *filter)
 #endif
             hed_model_path = filter->hed_model_path;
             face_model_path=filter->face_model_path;face_runtime_path=filter->face_runtime_path;
+#ifdef SIGHT_HAVE_RTMW
+            pose_model_path=filter->rtmw_model_path;
+            pose_detector_path=filter->rtmw_detector_path;
+#endif
             hed_resolution = filter->hed_resolution;
             hed_safe = filter->hed_safe;
             request_generation = filter->generation;
@@ -481,6 +510,35 @@ void worker_main(Filter *filter)
                 request_when,request_generation,request_revision.binding,
                 {float(settings.temporal_strength),float(settings.temporal_tolerance),float(settings.temporal_variance_sigma)},result);
             reused=temporal.reused_pixels();
+        }else
+#endif
+#ifdef SIGHT_HAVE_RTMW
+        if(mode=="rtmw_pose"){
+            if(pose_generation!=request_generation){
+                pose_generation=request_generation;
+                pose_tracker=std::make_unique<sight::RtmwTracker>();
+                std::unique_ptr<char,decltype(&bfree)> guard(obs_module_config_path("initialization-guards"),&bfree);
+                if(pose_tracker->load(pose_model_path,pose_detector_path,"",sight::RtmwPersonBackend::YoloX,.35f,
+                                      guard?guard.get():""))
+                    blog(LOG_INFO,"SIGHT_WHOLEBODY_CONTROL_MAP RTMW + YOLOX GPU ready");
+                else {
+                    blog(LOG_WARNING,"[Sight/Preprocessors] RTMW unavailable: %s",pose_tracker->last_error().c_str());
+                    pose_tracker.reset();
+                }
+            }
+            if(pose_tracker&&width&&height&&width<=8192&&height<=8192&&input.size()==size_t(width)*height*4){
+                try{
+                    cv::Mat source(int(height),int(width),CV_8UC4,input.data()),resized;
+                    const double scale=std::min(1.,512./std::max(width,height));
+                    cv::resize(source,resized,cv::Size(std::max(1,int(std::lround(width*scale))),
+                        std::max(1,int(std::lround(height*scale)))),0,0,cv::INTER_AREA);
+                    sight::TrackingData pose;
+                    const auto timestamp=std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count();
+                    valid=pose_tracker->detect(resized.data,resized.cols,resized.rows,timestamp,pose)&&
+                          sight::wholebody_control_map(input,width,height,pose,result);
+                }catch(const std::exception&){valid=false;}
+            }
         }else
 #endif
         if(mode=="mediapipe_face"){
@@ -659,6 +717,13 @@ void worker_main(Filter *filter)
                 if (mode == "hed" || mode == "scribble_hed")
                     ++filter->hed_completed;
             } else {
+#ifdef SIGHT_HAVE_RTMW
+                if(mode=="rtmw_pose"){
+                    std::lock_guard out_lock(filter->output_mutex);
+                    filter->output_pixels.clear();filter->upload_due=false;
+                    filter->clear_gpu_output=true;
+                }
+#endif
                 ++filter->failed;
             }
             input.swap(filter->incoming);
@@ -756,7 +821,11 @@ void update(void *data, obs_data_t *settings)
          requested == "depth_anything_v2" ||
          requested == "teed" || requested == "pidinet" ||
          requested == "scribble_pidinet" || requested == "hed" ||
-         requested == "scribble_hed" || requested=="mediapipe_face") ? requested : "off";
+         requested == "scribble_hed" || requested=="mediapipe_face"
+#ifdef SIGHT_HAVE_RTMW
+         || requested=="rtmw_pose"
+#endif
+         ) ? requested : "off";
     if (requested != "off" && normalized == "off") {
         blog(LOG_WARNING, "[LLL/Preprocessors] Unavailable mode '%s': "
              "neural backend not connected or invalid ID; using passthrough",
@@ -821,6 +890,10 @@ void update(void *data, obs_data_t *settings)
         f->hed_resolution = std::clamp(
             int(obs_data_get_int(settings, "hed_resolution")), 128, 768);
         f->hed_safe = obs_data_get_bool(settings, "hed_safe");
+#ifdef SIGHT_HAVE_RTMW
+        f->rtmw_model_path=obs_data_get_string(settings,"rtmw_model_path");
+        f->rtmw_detector_path=obs_data_get_string(settings,"rtmw_detector_path");
+#endif
         f->settings = opts;
         ++f->generation;
         f->incoming.clear();
@@ -834,6 +907,10 @@ void update(void *data, obs_data_t *settings)
         f->upload_due = false;
     }
     f->clear_gpu_output = true;
+#ifdef SIGHT_HAVE_RTMW
+    // Settings may select Off, which never submits a new frame.
+    f->input_ready.notify_one();
+#endif
 }
 
 void *create(obs_data_t *settings, obs_source_t *source)
@@ -928,6 +1005,10 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_string(settings,"face_runtime_path",runtime.c_str());
     const auto models=sight_preferences::directory();
     obs_data_set_default_string(settings,"face_model_path",models.empty()?"":(models+"/face_landmarker.task").c_str());
+#ifdef SIGHT_HAVE_RTMW
+    obs_data_set_default_string(settings,"rtmw_model_path",models.empty()?"":(models+"/rtmw_wholebody.tflite").c_str());
+    obs_data_set_default_string(settings,"rtmw_detector_path",models.empty()?"":(models+"/yolox_nano.tflite").c_str());
+#endif
     obs_data_set_default_string(settings, "backend_status",
          "Native OpenCV, Depth Anything V2, TEED, PiDiNet, HED ONNX and MediaPipe face landmarks. "
         "Other model-backed preprocessors remain unimplemented.");
@@ -941,6 +1022,10 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
     const bool blur = mode == "standard_lineart" || mode == "scribble_xdog";
     const bool enhancement=preprocessors::is_enhancement(mode);
     auto visible=[&](const char* key,bool show){if(auto*p=obs_properties_get(properties,key))obs_property_set_visible(p,show);};
+#ifdef SIGHT_HAVE_RTMW
+    visible("rtmw_model_path",mode=="rtmw_pose");
+    visible("rtmw_detector_path",mode=="rtmw_pose");
+#endif
     visible("face_model_path",mode=="mediapipe_face");
     visible("face_runtime_path",mode=="mediapipe_face"&&sight_preferences::tracking_runtime_override().empty());
     visible("enhance_strength",enhancement);
@@ -999,7 +1084,11 @@ obs_properties_t *properties(void *data)
             std::strcmp(mode.id, "scribble_pidinet") != 0 &&
             std::strcmp(mode.id, "hed") != 0 &&
             std::strcmp(mode.id, "scribble_hed") != 0 &&
-            std::strcmp(mode.id, "mediapipe_face") != 0) continue;
+            std::strcmp(mode.id, "mediapipe_face") != 0
+#ifdef SIGHT_HAVE_RTMW
+            && std::strcmp(mode.id,"rtmw_pose")!=0
+#endif
+            ) continue;
         // Tile Preprocessor is an identity map without a downstream
         // ControlNet consumer; don't clutter Sight with a duplicate of Off.
         if (std::strcmp(mode.id, "tile") == 0) continue;
@@ -1073,6 +1162,12 @@ obs_properties_t *properties(void *data)
                             OBS_PATH_FILE,"Task models (*.task)",sight_preferences::directory().c_str());
     obs_properties_add_path(p,"face_runtime_path","MediaPipe Tasks runtime",
                             OBS_PATH_FILE,"Shared libraries (*.so)",sight_preferences::directory(true).c_str());
+#ifdef SIGHT_HAVE_RTMW
+    obs_properties_add_path(p,"rtmw_model_path","RTMW-m WholeBody model",
+                            OBS_PATH_FILE,"TFLite models (*.tflite)",sight_preferences::directory().c_str());
+    obs_properties_add_path(p,"rtmw_detector_path","YOLOX-Nano person detector",
+                            OBS_PATH_FILE,"TFLite models (*.tflite)",sight_preferences::directory().c_str());
+#endif
     obs_properties_add_text(p, "backend_status", "Available backends", OBS_TEXT_INFO);
     std::string selected = "standard_lineart";
     if (auto *f = static_cast<Filter *>(data)) {
