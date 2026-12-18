@@ -1,0 +1,13 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d reconstruction;
+uniform float strength;
+sampler_state linear_sample {Filter=Linear;AddressU=Clamp;AddressV=Clamp;};
+struct VertData {float4 pos:POSITION;float2 uv:TEXCOORD0;};
+VertData VS(VertData v){v.pos=mul(float4(v.pos.xyz,1),ViewProj);return v;}
+float4 PS(VertData v):TARGET {
+    float4 src=image.Sample(linear_sample,v.uv);
+    float3 decoded=reconstruction.Sample(linear_sample,v.uv).rgb;
+    return float4(lerp(src.rgb,decoded,strength),src.a);
+}
+technique Draw {pass {vertex_shader=VS(v);pixel_shader=PS(v);}}

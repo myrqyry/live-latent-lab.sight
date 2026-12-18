@@ -1,5 +1,5 @@
 #pragma once
-// Linux-only, private socket transport to a trusted local Python worker.
+// Linux-only, private socket transport to a trusted local inference worker.
 // No shell, network, scene-controlled executable, or inherited stdin/stdout.
 #include "../runtime/posix-child.hpp"
 #include <algorithm>
@@ -8,6 +8,8 @@
 #include <csignal>
 #include <cstdint>
 #include <fcntl.h>
+#include <limits>
+#include <optional>
 #include <poll.h>
 #include <spawn.h>
 #include <string>
@@ -27,6 +29,7 @@ public:
     Process(const Process&)=delete;
     Process& operator=(const Process&)=delete;
     ~Process(){close();}
+    pid_t pid() const noexcept {return std::max<pid_t>(child_.pid(),0);}
     void close() {
         if(fd_>=0){::close(fd_);fd_=-1;}
         int status=0;
@@ -59,10 +62,12 @@ public:
         if(flags<0||fcntl(fd_,F_SETFL,flags|O_NONBLOCK)<0){close();return false;}
         return true;
     }
-    template<class Cancel>
-    bool exchange(const std::vector<uint8_t>& in,std::vector<uint8_t>& out,
-                  int timeout_ms,Cancel cancelled,size_t response_size=0) {
-        if(fd_<0||in.empty())return false;
+    // Read a fixed header, validate its body length, then receive the
+    // body under the same cancellation/deadline budget.
+    template<class Cancel,class BodySize>
+    bool exchange_framed(const std::vector<uint8_t>& in,std::vector<uint8_t>& out,
+                  int timeout_ms,Cancel cancelled,size_t header_size,BodySize body_size) {
+        if(fd_<0||in.empty()||!header_size||timeout_ms<=0)return false;
         auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms);
         auto transfer=[&](const uint8_t *sendbuf,uint8_t *recvbuf,size_t n) {
             size_t offset=0;
@@ -83,8 +88,18 @@ public:
             }
             return true;
         };
-        out.resize(response_size?response_size:in.size());
-        return transfer(in.data(),nullptr,in.size())&&transfer(nullptr,out.data(),out.size());
+        out.resize(header_size);
+        if(!transfer(in.data(),nullptr,in.size())||!transfer(nullptr,out.data(),header_size))return false;
+        auto body=body_size(out);
+        if(!body||*body>std::numeric_limits<size_t>::max()-header_size)return false;
+        out.resize(header_size+*body);
+        return transfer(nullptr,out.data()+header_size,*body);
+    }
+    template<class Cancel>
+    bool exchange(const std::vector<uint8_t>& in,std::vector<uint8_t>& out,
+                  int timeout_ms,Cancel cancelled,size_t response_size=0) {
+        return exchange_framed(in,out,timeout_ms,cancelled,response_size?response_size:in.size(),
+            [](const auto&)->std::optional<size_t>{return 0;});
     }
 };
 } // namespace sight::nr

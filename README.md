@@ -219,6 +219,9 @@ remain user-provisioned, not bundled.
 [Micro Person Presence](docs/micro-person-presence.md) provides a native CPU
 presence signal in a custom Linux build without a separate service.
 
+[MLVC](docs/mlvc.md) provides local neural video encoding and decoding with a
+compatible Linux codec worker and model bundle.
+
 ## Plugin preferences
 
 With Qt6 Widgets available, open **Settings → Live Latent Lab → lll.sight**

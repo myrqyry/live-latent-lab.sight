@@ -53,6 +53,11 @@ extern struct obs_source_info sight_spatial_motion_filter_info;
 extern struct obs_source_info sight_tracking_receiver_filter_info;
 extern struct obs_source_info sight_value_router_filter_info;
 extern struct obs_source_info sight_native_vrm_source_info;
+#ifdef SIGHT_HAVE_MLVC
+extern struct obs_source_info sight_mlvc_filter_info;
+extern struct obs_source_info sight_mlvc_encoder_filter_info;
+extern struct obs_source_info sight_mlvc_decoder_source_info;
+#endif
 #ifdef SIGHT_HAVE_NEURAL_RENDERING
 extern struct obs_source_info sight_neural_rendering_filter_info;
 #endif
@@ -142,6 +147,11 @@ bool obs_module_load(void)
     obs_register_source(&jeveration_source_info);
     obs_register_source(&jeveration_map_filter_info);
     blog(LOG_INFO,"[Sight] JEVERATION_PUBLIC_NATIVE registered=1");
+#endif
+#ifdef SIGHT_HAVE_MLVC
+    obs_register_source(&sight_mlvc_filter_info);
+    obs_register_source(&sight_mlvc_encoder_filter_info);
+    obs_register_source(&sight_mlvc_decoder_source_info);
 #endif
 #ifdef SIGHT_HAVE_NEURAL_RENDERING
     obs_register_source(&sight_neural_rendering_filter_info);
