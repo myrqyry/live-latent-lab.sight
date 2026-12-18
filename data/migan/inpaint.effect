@@ -1,6 +1,8 @@
 uniform float4x4 ViewProj;
 uniform texture2d original_frame;
 uniform texture2d edited_square;
+uniform texture2d painted_mask;
+uniform bool use_painted;
 uniform float4 roi;  // full-image UV: x, y, width, height
 uniform float mix_amount;
 sampler_state linear_clamp {Filter=Linear; AddressU=Clamp; AddressV=Clamp;};
@@ -13,6 +15,8 @@ VertOut VSMain(VertIn i) {
 float4 PSMain(VertOut i):TARGET {
  float4 src=original_frame.Sample(linear_clamp,i.uv);
  if(i.uv.x<roi.x || i.uv.y<roi.y || i.uv.x>=roi.x+roi.z || i.uv.y>=roi.y+roi.w)
+   return src;
+ if(use_painted && painted_mask.Sample(nearest_clamp,i.uv).r<0.5)
    return src;
  float2 local=(i.uv-roi.xy)/roi.zw;
  float4 edited=edited_square.Sample(nearest_clamp,local);

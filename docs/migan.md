@@ -1,10 +1,18 @@
 # MI-GAN Object Removal
 
 In OBS, add **lll.sight Object Removal (MI-GAN)** to a video source
-and place its rectangular mask around an unwanted object. The worker inpaints
-a square context crop on the local Vulkan GPU. Sight composites only the
-selected area and preserves the source alpha. This is a fixed source-space
-mask, not object tracking. It works best on a stationary background.
+and mark an unwanted object with a rectangle or a static painted mask.
+The worker inpaints a square context crop on the local Vulkan GPU.
+Sight composites only the selected area and preserves the source alpha.
+Masks stay fixed to source coordinates; they do not track objects.
+
+On Qt builds, **Edit rectangle visually…** and **Paint mask visually…**
+use a frozen preview of the source without running MI-GAN. Left-drag to
+paint and right-drag or select Eraser to leave holes. OK applies the
+mask; Cancel leaves the current settings untouched. The painted mask is
+stored as a bounded bitmap, not a screenshot. A resized source bypasses
+the painted effect until you repaint for the new dimensions. If widely
+separated strokes do not fit inside the square crop, use separate filters.
 
 Sight starts the worker automatically as a child process. It keeps the
 worker's vision.cpp and ggml runtime separate from the main OBS process.
