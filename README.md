@@ -127,6 +127,15 @@ source dimensions and bypasses unsupported color spaces or missing
 shader assets. See [GPU Detail](docs/gpu-detail.md) for limitations and
 qualification.
 
+## Jeveration
+
+In Linux builds linked against the CUDA ONNX Runtime SDK, add
+**lll.sight Jeveration** to generate or analyze a still within OBS.
+The same source supports text-to-image, image conditioning, and
+segmentation, depth, or normal maps with the matching local assets.
+**lll.sight Scene Analysis Effects** uses the last matching still map
+without running a second model. See the [Jeveration setup and capabilities](docs/jeveration-native.md).
+
 ## Camera Denoise (Ivme)
 
 On Linux, add **lll.sight Camera Denoise (Ivme)** from Sight itself. It

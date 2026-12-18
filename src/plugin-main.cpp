@@ -94,6 +94,11 @@ static void on_frontend_finished_loading(enum obs_frontend_event event, void *da
 extern struct obs_source_info sight_ivme_denoise_filter_info;
 #endif
 
+#ifdef SIGHT_HAVE_JEVERATION
+extern struct obs_source_info jeveration_source_info;
+extern struct obs_source_info jeveration_map_filter_info;
+#endif
+
 bool obs_module_load(void)
 {
     // Route processor diagnostics (shared with standalone test binaries)
@@ -126,6 +131,11 @@ bool obs_module_load(void)
     obs_register_source(&sight_tracking_receiver_filter_info);
     obs_register_source(&sight_value_router_filter_info);
     obs_register_source(&sight_native_vrm_source_info);
+#ifdef SIGHT_HAVE_JEVERATION
+    obs_register_source(&jeveration_source_info);
+    obs_register_source(&jeveration_map_filter_info);
+    blog(LOG_INFO,"[Sight] JEVERATION_PUBLIC_NATIVE registered=1");
+#endif
 #ifdef SIGHT_HAVE_NEURAL_RENDERING
     obs_register_source(&sight_neural_rendering_filter_info);
 #endif

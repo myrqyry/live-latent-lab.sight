@@ -6,6 +6,45 @@ namespace sight::generative {
 inline void tip(obs_properties_t* p,const char* key,const char* description){
     if(auto* prop=obs_properties_get(p,key))obs_property_set_long_description(prop,description);
 }
+struct PromptPreset{const char* mode;const char* id;const char* name;const char* text;};
+inline constexpr PromptPreset prompts[]={
+    {"text","cabin","Mountain cabin","a small red cabin beside a turquoise lake, mountains and pine trees, digital illustration"},
+    {"text","pixel","Pixel art landscape","A peaceful little seaside town at sunset, crisp 16-bit pixel art, limited pastel palette, detailed tiled rooftops."},
+    {"text","anime","Anime background","A quiet sunlit neighborhood with plants and overhead power lines, hand-painted modern anime background, soft colors."},
+    {"text","photo","Cinematic portrait","A cinematic portrait in a warmly lit studio, natural skin texture, shallow depth of field, soft directional light."},
+    {"text","product","Product photograph","A small ceramic object on a simple pedestal, clean studio product photography, soft shadows, neutral background."},
+    {"text","dream","Dreamlike illustration","An otherworldly garden of glowing flowers, dreamy pastel atmosphere, soft gradients and delicate illustration."},
+    {"text","retro","Retro futuristic city","A retro futuristic city at blue hour, neon signage, geometric architecture, atmospheric film grain."},
+    {"style","anime","Modern anime","Convert this image into a clean modern anime illustration, keep the same composition."},
+    {"style","watercolor","Watercolor","Repaint this entire image as a loose watercolor painting on paper: soft washes, bleeding edges, visible paper texture, light pencil lines. Keep the same composition, people and objects in the same places."},
+    {"style","pixel","Pixel art","Convert this image into a crisp 16-bit pixel art illustration with a limited color palette. Preserve the composition and recognizable subjects."},
+    {"style","ink","Ink and paper","Redraw this image in expressive black ink with subtle paper grain and fine cross-hatching. Preserve the composition."},
+    {"style","clay","Clay miniature","Reimagine this scene as a handmade clay miniature with soft studio lighting. Keep the same subjects and arrangement."},
+    {"style","comic","Graphic novel","Render this scene as a graphic novel panel with bold outlines and restrained color. Preserve the composition."},
+    {"style","retro","Retro film","Give this image the look of a vintage color film photograph with gentle grain and warm highlights. Preserve the scene."},
+    {"hed","photo","Natural photograph","A natural photograph with realistic materials, balanced daylight, clear details and soft shadows."},
+    {"hed","anime","Anime illustration","A clean modern anime illustration, expressive linework, flat colors and soft shading."},
+    {"hed","ink","Illustrated ink","A carefully inked illustration with cross-hatched shadows and a restrained warm palette."},
+    {"hed","product","Studio object","A polished studio product photograph, clean surfaces and diffuse lighting."},
+    {"depth","photo","Natural environment","A natural photograph of the scene, realistic materials, soft daylight and atmospheric perspective."},
+    {"depth","miniature","Miniature diorama","A detailed miniature diorama with handmade materials, soft studio lighting and subtle depth of field."},
+    {"depth","anime","Anime scenery","A hand-painted anime background with gentle lighting, rich colors and clear foreground and background."},
+    {"depth","cinema","Cinematic scene","A cinematic scene with dramatic but natural lighting, subtle haze and realistic surface detail."},
+};
+inline void fill_prompts(obs_property_t* list,std::string_view mode){
+    obs_property_list_clear(list);
+    obs_property_list_add_string(list,"Choose a prompt preset…","");
+    for(const auto& p:prompts)if(mode==p.mode)obs_property_list_add_string(list,p.name,p.id);
+}
+inline bool apply_prompt(obs_properties_t*,obs_property_t*,obs_data_t* d){
+    const std::string_view id=obs_data_get_string(d,"prompt_preset"),mode=obs_data_get_string(d,"mode");
+    if(id.empty())return false;
+    for(const auto& p:prompts)if(mode==p.mode&&id==p.id){
+        obs_data_set_string(d,"prompt",p.text);
+        obs_data_set_string(d,"prompt_preset","");return true;
+    }
+    obs_data_set_string(d,"prompt_preset","");return true;
+}
 struct LookPreset {const char* id;const char* name;const char* text;};
 inline constexpr LookPreset looks[]={
     {"anime","Modern anime","clean modern anime illustration, expressive linework, soft cel shading, delicate colors"},
@@ -47,6 +86,20 @@ inline bool apply_live(obs_properties_t*,obs_property_t*,obs_data_t* d){
         break;
     }
     obs_data_set_string(d,"performance_preset","");return true;
+}
+struct EffectPreset{const char* id;const char* name;int density,strength,angle;};
+inline constexpr EffectPreset effects[]={
+    {"mist","Light mist",12,60,0},{"fog","Dense fog",45,100,0},{"haze","Subtle distance haze",8,35,0},
+    {"left","Soft light from left",20,55,-65},{"right","Soft light from right",20,55,65},{"front","Front light",20,75,0},
+    {"default","Restore effect defaults",20,100,0},
+};
+inline bool apply_effect(obs_properties_t*,obs_property_t*,obs_data_t* d){
+    const std::string_view id=obs_data_get_string(d,"effect_preset");
+    if(id.empty())return false;
+    for(const auto& p:effects)if(id==p.id){
+        obs_data_set_int(d,"density",p.density);obs_data_set_int(d,"strength",p.strength);obs_data_set_int(d,"angle",p.angle);break;
+    }
+    obs_data_set_string(d,"effect_preset","");return true;
 }
 struct MotionPreset{const char* id;const char* name;double zoom,x,y,rotation,denoise;};
 inline constexpr MotionPreset motions[]={

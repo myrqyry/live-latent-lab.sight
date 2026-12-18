@@ -2270,3 +2270,5 @@ if(SIGHT_IVME_TEST_MODEL AND SIGHT_XVFB_RUN)
     set_tests_properties(sight_ivme_integrated_cpu_obs PROPERTIES RUN_SERIAL TRUE TIMEOUT 60
         ENVIRONMENT "SIGHT_SMOKE_MODULE_CONFIG_ROOT=${_ivme_test_config};XDG_CONFIG_HOME=${_ivme_test_config}/xdg;IVME_TEST_ROI=1;IVME_TEST_EXPECT_DEFAULT=${_ivme_test_config}/live-latent-lab-sight/models/ivme-v1.onnx;SIGHT_ONNX_DEVICE=cpu")
 endif()
+
+include(cmake/jeveration.cmake)

@@ -524,6 +524,12 @@ int main(int argc, char **argv)
     bool found_privacy = false;
     bool found_ocr = false, found_flow = false, found_unified = false;
     bool found_preprocessors=false;
+#ifdef SIGHT_SMOKE_EXPECT_JEVERATION
+    constexpr bool expect_jeveration=true;
+#else
+    constexpr bool expect_jeveration=false;
+#endif
+    bool found_jeveration_map=false;
 #ifdef SIGHT_SMOKE_EXPECT_PREPROCESSORS
     constexpr bool expect_preprocessors=true;
 #else
@@ -559,6 +565,8 @@ int main(int argc, char **argv)
             found_router = true;
         else if (std::strcmp(name,"lll.sight.text_obfuscation_filter")==0)
             found_ocr=true;
+        else if(std::strcmp(name,"lll.sight.jeveration_map_filter")==0)
+            found_jeveration_map=true;
         else if(std::strcmp(name,"lll.sight.preprocessors_filter")==0)
             found_preprocessors=true;
         else if(std::strcmp(name,"lll.sight.spatial_motion_filter")==0)
@@ -621,7 +629,7 @@ int main(int argc, char **argv)
             obs_shutdown();return 1;
         }
     }
-    if (count != 10+size_t(expect_preprocessors)+size_t(found_ocr)+size_t(found_flow)+size_t(expect_native_sd_live)+size_t(expect_neural_rendering) || found_preprocessors!=expect_preprocessors || found_neural_rendering!=expect_neural_rendering || found_native_sd_live!=expect_native_sd_live || !verified_only || !found_unified ||
+    if (count != 10+size_t(expect_jeveration)+size_t(expect_preprocessors)+size_t(found_ocr)+size_t(found_flow)+size_t(expect_native_sd_live)+size_t(expect_neural_rendering) || found_preprocessors!=expect_preprocessors || found_neural_rendering!=expect_neural_rendering || found_native_sd_live!=expect_native_sd_live || !verified_only || found_jeveration_map!=expect_jeveration || !found_unified ||
         !found_privacy || !found_sketch || !found_u2net || !found_depth || !found_gpu_detail || !found_ivme ||
         !found_receiver || !found_router) {
         std::cerr << "FAIL: expected exactly the verified Sight filter set\n";
