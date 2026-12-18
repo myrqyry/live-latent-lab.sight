@@ -1,0 +1,38 @@
+// Analyzed still photo and numerical map share one immutable publication.
+// Never derive data from the colored diagnostic preview.
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d photo_image;
+uniform texture2d map_image;
+uniform float2 fit;
+uniform float2 fit_offset;
+uniform int task;
+uniform int class_id;
+uniform float fog_density;
+uniform float3 light_direction;
+uniform float strength;
+sampler_state point_sample { Filter=Point; AddressU=Clamp; AddressV=Clamp; };
+struct Vert { float4 pos:POSITION; float2 uv:TEXCOORD0; };
+Vert VSMain(Vert v_in){
+    Vert v;v.pos=mul(float4(v_in.pos.xyz,1.0),ViewProj);v.uv=v_in.uv;return v;
+}
+float4 PSMain(Vert v_in):TARGET {
+    float2 uv=(v_in.uv-fit_offset)/fit;
+    if(uv.x<0.0||uv.y<0.0||uv.x>=1.0||uv.y>=1.0)return float4(0.0,0.0,0.0,0.0);
+    float4 source=photo_image.Sample(point_sample,uv);
+    float4 map=map_image.Sample(point_sample,uv);
+    if(task==1){
+        float keep=abs(map.r-float(class_id))<0.5?1.0:0.0;
+        return source*keep;
+    }
+    if(task==2){
+        float amount=(1.0-exp(-max(map.r,0.0)*fog_density))*strength;
+        return float4(lerp(source.rgb,float3(0.82,0.88,0.95),amount),source.a);
+    }
+    if(task==3){
+        float gain=lerp(1.0,0.5+max(dot(map.rgb,light_direction),0.0),strength);
+        return float4(saturate(source.rgb*gain),source.a);
+    }
+    return image.Sample(point_sample,v_in.uv);
+}
+technique Draw { pass { vertex_shader=VSMain(v_in); pixel_shader=PSMain(v_in); } }

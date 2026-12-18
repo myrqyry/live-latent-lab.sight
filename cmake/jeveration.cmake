@@ -32,6 +32,7 @@ target_sources(live-latent-lab-sight PRIVATE
 set_property(SOURCE src/plugin-main.cpp APPEND PROPERTY COMPILE_DEFINITIONS SIGHT_HAVE_JEVERATION)
 set_property(SOURCE tests/obs_sight_render_smoke.cpp APPEND PROPERTY COMPILE_DEFINITIONS SIGHT_SMOKE_EXPECT_JEVERATION)
 target_link_libraries(live-latent-lab-sight PRIVATE sight_jeveration_tokenizer OpenSSL::Crypto)
+install(FILES data/sight-still-map.effect DESTINATION data)
 
 add_executable(sight_jeveration_obs_test tests/jeveration/test_obs.cpp)
 target_include_directories(sight_jeveration_obs_test PRIVATE "${SIGHT_OBS_INCLUDE}" "${CMAKE_CURRENT_SOURCE_DIR}/src")
