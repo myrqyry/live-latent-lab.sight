@@ -1900,6 +1900,17 @@ endif()
 include(cmake/rust-frame-core.cmake)
 include(cmake/preprocessors.cmake)
 
+set(SIGHT_MOGE_MODEL "" CACHE FILEPATH "Local MoGe-2 Small FP16 TFLite test model")
+if(SIGHT_ENABLE_RTMW AND SIGHT_MOGE_MODEL AND TARGET sight_preprocessors_obs_smoke)
+    add_test(NAME sight_preprocessors_moge_real_obs
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+            "$<TARGET_FILE:sight_preprocessors_obs_smoke>"
+            "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_preprocessors_moge_real_obs PROPERTIES TIMEOUT 75 RUN_SERIAL TRUE
+        ENVIRONMENT "SIGHT_PREPROCESSORS_MOGE_MODEL=${SIGHT_MOGE_MODEL}"
+        ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:${_semantic_ort_dir}")
+endif()
+
 # Native WholeBody integration uses local test models, never release inputs.
 if(SIGHT_ENABLE_RTMW AND SIGHT_RTMW_MODEL AND SIGHT_YOLOX_MODEL
    AND SIGHT_MEDIAPIPE_TEST_RGBA AND TARGET sight_preprocessors_obs_smoke)

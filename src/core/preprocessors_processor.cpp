@@ -64,6 +64,7 @@ const std::vector<ModeSpec> kModes = {
     {"depth_anything_v2", "Depth Anything V2 (model)", "Depth and Normals", Backend::ModelRequired},
     {"normal_midas", "MiDaS Normal (model)", "Depth and Normals", Backend::ModelRequired},
     {"normal_bae", "BAE Normal (model)", "Depth and Normals", Backend::ModelRequired},
+    {"normal_moge2", "MoGe-2 Small Surface Normals (GPU)", "Depth and Normals", Backend::ModelRequired},
     {"normal_dsine", "DSINE Normal (model)", "Depth and Normals", Backend::ModelRequired},
     {"metric3d_depth", "Metric3D Depth (model)", "Depth and Normals", Backend::ModelRequired},
     {"metric3d_normal", "Metric3D Normal (model)", "Depth and Normals", Backend::ModelRequired},

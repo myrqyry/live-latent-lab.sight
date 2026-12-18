@@ -52,6 +52,33 @@ missing-model passthrough, recovery, and Off/back switching. The
 model-free preprocessor test exercises the renderer's input checks
 and confidence gating independently of the runtime.
 
+## MoGe-2 Small Surface Normals
+
+In the Linux LiteRT GPU build (`SIGHT_ENABLE_RTMW=ON`), choose **MoGe-2
+Small Surface Normals (GPU)** under **Depth and Normals**. Select
+`moge_fp16.tflite` from the [MoGe-2 LiteRT model publisher](https://huggingface.co/litert-community/MoGe-2-LiteRT)
+at revision `6af93bb77c766c9c63aa364e51506a98cc35ccba`. The accepted file
+is 70,700,032 bytes with SHA-256
+`5fad202c564646d43ee9b5c448e84c42a14dd909b46b78c6ae6f0f1b8534d6b4`.
+The optional GPU build uses OpenSSL Crypto to verify that exact model.
+Other exports are not interchangeable: the normals and point tensors
+have the same dimensions but different meanings.
+
+This mode outputs camera-space normals as RGB `(x, y, -z)`; surfaces
+facing the camera appear blue, invalid pixels are black, and source
+alpha is preserved. It resizes the input to the model's square frame
+and maps the result back to the source. That can affect geometric
+accuracy for non-square sources. It does not relight the source,
+provide a tangent-space map, or supply camera calibration or metric
+geometry. Missing or rejected models pass through the source. The
+model is never bundled or downloaded, and there is no CPU fallback
+or background service to start.
+
+Regression coverage includes the model-free map contract and
+`sight_preprocessors_moge_real_obs`, which uses the pinned local model
+and checks rendered normals, a changed input, missing-model
+passthrough, restoration, and Off/back switching.
+
 ## OBS source-specific procedures
 
 All seven procedures live on each individual Sight Preprocessors filter

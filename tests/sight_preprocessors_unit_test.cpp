@@ -1,6 +1,7 @@
 #include "preprocessors_processor.hpp"
 #include "core/face_control_map.hpp"
 #include "core/wholebody_control_map.hpp"
+#include "core/moge_normal_map.hpp"
 #include <algorithm>
 // Keep assertions enabled even in CMake Release/NDEBUG test builds.
 #ifdef NDEBUG
@@ -59,6 +60,30 @@ int main()
                              "tile_shuffle"}) {
         assert(has_change(mode) && "native mode must change actual pixels");
     }
+
+    // MoGe's pinned layout uses two equally sized float3 tensors:
+    // normals first, points third. Never guess from size alone.
+    constexpr size_t mn=size_t(sight::moge_edge)*sight::moge_edge;
+    std::vector<std::vector<float>> geometry{std::vector<float>(mn*3),
+        {1.f},std::vector<float>(mn*3,4.f),std::vector<float>(mn,1.f)};
+    for(size_t i=0;i<mn;++i)geometry[0][3*i+2]=-1.f;
+    std::vector<uint8_t> normals;
+    assert(sight::moge_normal_map(geometry,input,w,h,normals));
+    for(size_t i=0;i<normals.size();i+=4)
+        assert(normals[i]==128&&normals[i+1]==128&&normals[i+2]==255&&normals[i+3]==input[i+3]);
+    for(size_t i=0;i<mn;++i)geometry[3][i]=(i%sight::moge_edge)<sight::moge_edge/2?0.f:1.f;
+    assert(sight::moge_normal_map(geometry,input,w,h,normals));
+    assert(normals[0]==0&&normals[1]==0&&normals[2]==0&&normals[3]==input[3]);
+    assert(normals[(w-1)*4+2]==255);
+    const auto previous_normal=normals;
+    geometry[0][3*(mn-1)]=NAN;
+    assert(!sight::moge_normal_map(geometry,input,w,h,normals)&&normals==previous_normal);
+    geometry[0][3*(mn-1)]=0;
+    geometry[3].pop_back();
+    assert(!sight::moge_normal_map(geometry,input,w,h,normals)&&normals==previous_normal);
+    geometry[3].push_back(1);
+    std::swap(geometry[0],geometry[2]);
+    assert(!sight::moge_normal_map(geometry,input,w,h,normals)&&normals==previous_normal);
 
     sight::TrackingData pose;
     std::vector<uint8_t> pose_map;

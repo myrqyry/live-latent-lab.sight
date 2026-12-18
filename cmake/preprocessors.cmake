@@ -20,6 +20,11 @@ target_sources(live-latent-lab-sight PRIVATE
     src/core/onnx_hed_processor.cpp)
 target_include_directories(live-latent-lab-sight SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(live-latent-lab-sight PRIVATE ${OpenCV_LIBS})
+if(SIGHT_ENABLE_RTMW AND TARGET sight_litert_runtime)
+    # Verify the exact optional MoGe export before opening it with LiteRT.
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    target_link_libraries(live-latent-lab-sight PRIVATE OpenSSL::Crypto)
+endif()
 add_executable(sight_preprocessors_unit_test
     tests/sight_preprocessors_unit_test.cpp
     src/core/preprocessors_processor.cpp src/core/tracking_overlay.cpp)

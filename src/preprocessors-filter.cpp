@@ -22,6 +22,7 @@
 #ifdef SIGHT_HAVE_RTMW
 #include "core/rtmw_tracker.hpp"
 #include "core/wholebody_control_map.hpp"
+#include "core/moge_normal_processor.hpp"
 #endif
 #include "core/holistic_runtime_discovery.hpp"
 #include "core/pidinet_scribble.hpp"
@@ -92,7 +93,7 @@ struct Filter {
     std::string hed_model_path;
     std::string face_model_path,face_runtime_path;
 #ifdef SIGHT_HAVE_RTMW
-    std::string rtmw_model_path,rtmw_detector_path;
+    std::string rtmw_model_path,rtmw_detector_path,moge_model_path;
 #endif
     int hed_resolution = 256;
     bool hed_safe = false;
@@ -364,6 +365,8 @@ void worker_main(Filter *filter)
 #ifdef SIGHT_HAVE_RTMW
     std::unique_ptr<sight::RtmwTracker> pose_tracker;
     uint64_t pose_generation=0;
+    std::unique_ptr<sight::MogeNormalProcessor> normals;
+    uint64_t normals_generation=0;
 #endif
     Workspace work;
 #ifdef SIGHT_HAVE_CAMERA_GEOMETRY
@@ -389,7 +392,7 @@ void worker_main(Filter *filter)
         std::string depth_model_path, teed_model_path, pidinet_model_path;
         std::string hed_model_path,camera_profile_path,stereo_profile_path,face_model_path,face_runtime_path;
 #ifdef SIGHT_HAVE_RTMW
-        std::string pose_model_path,pose_detector_path;
+        std::string pose_model_path,pose_detector_path,normals_model_path;
 #endif
         int hed_resolution = 256;
         bool hed_safe = false;
@@ -406,18 +409,24 @@ void worker_main(Filter *filter)
 #endif
         {
             std::unique_lock lock(filter->input_mutex);
+#ifdef SIGHT_HAVE_RTMW
+            auto retire_pose=[&]{return pose_tracker && (filter->mode_id!="rtmw_pose" || pose_generation!=filter->generation);};
+            auto retire_normals=[&]{return normals && (filter->mode_id!="normal_moge2" || normals_generation!=filter->generation);};
+#endif
             filter->input_ready.wait(lock, [&] {
                 return filter->stopping || filter->frame_queued
 #ifdef SIGHT_HAVE_RTMW
-                    || (pose_tracker && (filter->mode_id != "rtmw_pose" || pose_generation != filter->generation))
+                    || retire_pose() || retire_normals()
 #endif
                     ;
             });
             if (filter->stopping) return;
 #ifdef SIGHT_HAVE_RTMW
-            if (pose_tracker && (filter->mode_id != "rtmw_pose" || pose_generation != filter->generation)) {
+            const bool release_pose=retire_pose(), release_normals=retire_normals();
+            if(release_pose||release_normals){
                 lock.unlock();
-                pose_tracker.reset();
+                if(release_pose)pose_tracker.reset();
+                if(release_normals)normals.reset();
                 continue;
             }
 #endif
@@ -443,6 +452,7 @@ void worker_main(Filter *filter)
 #ifdef SIGHT_HAVE_RTMW
             pose_model_path=filter->rtmw_model_path;
             pose_detector_path=filter->rtmw_detector_path;
+            normals_model_path=filter->moge_model_path;
 #endif
             hed_resolution = filter->hed_resolution;
             hed_safe = filter->hed_safe;
@@ -513,7 +523,26 @@ void worker_main(Filter *filter)
         }else
 #endif
 #ifdef SIGHT_HAVE_RTMW
-        if(mode=="rtmw_pose"){
+        if(mode=="normal_moge2"){
+            if(normals_generation!=request_generation){
+                normals_generation=request_generation;
+                normals=std::make_unique<sight::MogeNormalProcessor>();
+                std::unique_ptr<char,decltype(&bfree)> guard(obs_module_config_path("initialization-guards"),&bfree);
+                if(normals->load(normals_model_path,guard?guard.get():""))
+                    blog(LOG_INFO,"SIGHT_MOGE_NORMAL_MAP verified LiteRT GPU ready");
+                else{
+                    blog(LOG_WARNING,"[Sight/Preprocessors] MoGe unavailable: %s",normals->last_error().c_str());
+                    normals.reset();
+                }
+            }
+            if(normals){
+                valid=normals->estimate(input,width,height,result);
+                if(!valid&&!normals->ready()){
+                    blog(LOG_WARNING,"[Sight/Preprocessors] MoGe inference failed: %s",normals->last_error().c_str());
+                    normals.reset();
+                }
+            }
+        }else if(mode=="rtmw_pose"){
             if(pose_generation!=request_generation){
                 pose_generation=request_generation;
                 pose_tracker=std::make_unique<sight::RtmwTracker>();
@@ -718,7 +747,7 @@ void worker_main(Filter *filter)
                     ++filter->hed_completed;
             } else {
 #ifdef SIGHT_HAVE_RTMW
-                if(mode=="rtmw_pose"){
+                if(mode=="rtmw_pose"||mode=="normal_moge2"){
                     std::lock_guard out_lock(filter->output_mutex);
                     filter->output_pixels.clear();filter->upload_due=false;
                     filter->clear_gpu_output=true;
@@ -823,7 +852,7 @@ void update(void *data, obs_data_t *settings)
          requested == "scribble_pidinet" || requested == "hed" ||
          requested == "scribble_hed" || requested=="mediapipe_face"
 #ifdef SIGHT_HAVE_RTMW
-         || requested=="rtmw_pose"
+         || requested=="rtmw_pose" || requested=="normal_moge2"
 #endif
          ) ? requested : "off";
     if (requested != "off" && normalized == "off") {
@@ -893,6 +922,7 @@ void update(void *data, obs_data_t *settings)
 #ifdef SIGHT_HAVE_RTMW
         f->rtmw_model_path=obs_data_get_string(settings,"rtmw_model_path");
         f->rtmw_detector_path=obs_data_get_string(settings,"rtmw_detector_path");
+        f->moge_model_path=obs_data_get_string(settings,"moge_model_path");
 #endif
         f->settings = opts;
         ++f->generation;
@@ -1008,6 +1038,7 @@ void defaults(obs_data_t *settings)
 #ifdef SIGHT_HAVE_RTMW
     obs_data_set_default_string(settings,"rtmw_model_path",models.empty()?"":(models+"/rtmw_wholebody.tflite").c_str());
     obs_data_set_default_string(settings,"rtmw_detector_path",models.empty()?"":(models+"/yolox_nano.tflite").c_str());
+    obs_data_set_default_string(settings,"moge_model_path",models.empty()?"":(models+"/moge_fp16.tflite").c_str());
 #endif
     obs_data_set_default_string(settings, "backend_status",
          "Native OpenCV, Depth Anything V2, TEED, PiDiNet, HED ONNX and MediaPipe face landmarks. "
@@ -1025,6 +1056,7 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
 #ifdef SIGHT_HAVE_RTMW
     visible("rtmw_model_path",mode=="rtmw_pose");
     visible("rtmw_detector_path",mode=="rtmw_pose");
+    visible("moge_model_path",mode=="normal_moge2");
 #endif
     visible("face_model_path",mode=="mediapipe_face");
     visible("face_runtime_path",mode=="mediapipe_face"&&sight_preferences::tracking_runtime_override().empty());
@@ -1086,7 +1118,7 @@ obs_properties_t *properties(void *data)
             std::strcmp(mode.id, "scribble_hed") != 0 &&
             std::strcmp(mode.id, "mediapipe_face") != 0
 #ifdef SIGHT_HAVE_RTMW
-            && std::strcmp(mode.id,"rtmw_pose")!=0
+            && std::strcmp(mode.id,"rtmw_pose")!=0 && std::strcmp(mode.id,"normal_moge2")!=0
 #endif
             ) continue;
         // Tile Preprocessor is an identity map without a downstream
@@ -1166,6 +1198,8 @@ obs_properties_t *properties(void *data)
     obs_properties_add_path(p,"rtmw_model_path","RTMW-m WholeBody model",
                             OBS_PATH_FILE,"TFLite models (*.tflite)",sight_preferences::directory().c_str());
     obs_properties_add_path(p,"rtmw_detector_path","YOLOX-Nano person detector",
+                            OBS_PATH_FILE,"TFLite models (*.tflite)",sight_preferences::directory().c_str());
+    obs_properties_add_path(p,"moge_model_path","MoGe-2 Small FP16 model",
                             OBS_PATH_FILE,"TFLite models (*.tflite)",sight_preferences::directory().c_str());
 #endif
     obs_properties_add_text(p, "backend_status", "Available backends", OBS_TEXT_INFO);

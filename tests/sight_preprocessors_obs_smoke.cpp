@@ -114,7 +114,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
     const uint8_t *bytes = rgba.data();
     obs_enter_graphics();
     p->tex = gs_texture_create(W, H, GS_RGBA, 1, &bytes, 0);
-    if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")||std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
+    if(std::getenv("SIGHT_PREPROCESSORS_MOGE_MODEL")||std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")||std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
         // A mirrored asymmetric pattern changes the actual spatial content.
         if(flow_fixture){
             const auto original=rgba;
@@ -330,11 +330,12 @@ int main(int argc, char **argv)
     auto *modes = properties ? obs_properties_get(properties, "mode_id") : nullptr;
     bool native_found = false, neural_exposed = false, teed_listed = false;
     bool pidinet_listed = false, scribble_pidinet_listed = false;
-    bool hed_listed = false, scribble_hed_listed = false, face_listed=false,rtmw_listed=false;
+    bool hed_listed = false, scribble_hed_listed = false, face_listed=false,rtmw_listed=false,moge_listed=false;
     if (modes) for (size_t i = 0; i < obs_property_list_item_count(modes); ++i) {
         const std::string id = obs_property_list_item_string(modes, i);
         if (id == "standard_lineart" && !obs_property_list_item_disabled(modes, i))
             native_found = true;
+        if(id=="normal_moge2"&&!obs_property_list_item_disabled(modes,i))moge_listed=true;
         if(id=="rtmw_pose"&&!obs_property_list_item_disabled(modes,i))rtmw_listed=true;
         if(id=="mediapipe_face"&&!obs_property_list_item_disabled(modes,i))face_listed=true;
         if (id == "anime_lineart")
@@ -570,6 +571,69 @@ int main(int argc, char **argv)
         return switched&&returned&&first&&wet&&dry&&controls&&clip_reset&&clipped?0:1;
     }
 
+    if(const char* model=std::getenv("SIGHT_PREPROCESSORS_MOGE_MODEL")){
+        auto* cfg=obs_data_create();
+        obs_data_set_string(cfg,"mode_id","normal_moge2");
+        obs_data_set_string(cfg,"moge_model_path",model);
+        auto* filter=obs_source_create("lll.sight.preprocessors_filter","MoGe normals",cfg,nullptr);
+        obs_data_release(cfg);
+        bool detected=false,motion=false,missing=false,restored=false,switched=false;
+        auto normal_pixels=[&](){
+            size_t count=0;
+            for(size_t i=0;i+3<output.size();i+=4){
+                if(output[i+2]>160&&output[i+2]>output[i]&&output[i+2]>output[i+1])++count;
+            }
+            return count;
+        };
+        size_t ink=0;
+        auto wait_normal=[&](int64_t before){
+            for(int i=0;i<300;++i){
+                if(render(source,output)&&stat(filter,"completed")>before&&
+                   normal_pixels()>W*H/8&&changed(baseline,output)>W*H/4){
+                    ink=normal_pixels();return true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            return false;
+        };
+        auto select=[&](const char* key,const char* value){
+            auto* d=obs_data_create();obs_data_set_string(d,key,value);
+            obs_source_update(filter,d);obs_data_release(d);
+        };
+        if(filter&&moge_listed){
+            obs_source_filter_add(source,filter);
+            detected=wait_normal(0);
+            const auto original_map=output;
+            const auto motion_start=stat(filter,"completed");
+            alternate_requested=true;
+            for(int i=0;i<300&&detected;++i){
+                if(render(source,output)&&stat(filter,"completed")>motion_start+1&&
+                   normal_pixels()>W*H/8&&changed(original_map,output)>W*H/10){motion=true;break;}
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            alternate_requested=false;
+            const auto failed=stat(filter,"failed");
+            select("moge_model_path","/sight-qualification/absent.tflite");
+            for(int i=0;i<150;++i){
+                if(render(source,output)&&changed(baseline,output)==0&&stat(filter,"failed")>failed){missing=true;break;}
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            auto before=stat(filter,"completed");select("moge_model_path",model);restored=wait_normal(before);
+            select("mode_id","off");
+            bool off=false;
+            for(int i=0;i<100;++i){
+                if(render(source,output)&&changed(baseline,output)==0){off=true;break;}
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            before=stat(filter,"completed");select("mode_id","normal_moge2");switched=off&&wait_normal(before);
+            obs_source_filter_remove(source,filter);
+        }
+        std::cout<<"SIGHT_MOGE_NORMAL listed="<<moge_listed<<" detected="<<detected<<" front_pixels="<<ink
+                 <<" changed_input="<<motion<<" missing="<<missing<<" restored="<<restored<<" switched="<<switched<<std::endl;
+        if(filter)obs_source_release(filter);
+        obs_source_release(source);drain_ui();obs_wait_for_destroy_queue();obs_shutdown();
+        return !(moge_listed&&detected&&motion&&missing&&restored&&switched);
+    }
     const char* pose_model=std::getenv("SIGHT_PREPROCESSORS_RTMW_MODEL");
     if(const char* model=pose_model?pose_model:std::getenv("SIGHT_PREPROCESSORS_FACE_MODEL")){
         const bool pose=pose_model!=nullptr;
