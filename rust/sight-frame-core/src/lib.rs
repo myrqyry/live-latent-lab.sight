@@ -336,3 +336,5 @@ pub unsafe extern "C" fn sight_pidinet_probs_to_gray_v1(
 }
 
 pub mod vrm;
+
+pub mod sd_latent;

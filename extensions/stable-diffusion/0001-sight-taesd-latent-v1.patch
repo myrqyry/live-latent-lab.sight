@@ -1,0 +1,320 @@
+diff --git a/src/api/api.cpp b/src/api/api.cpp
+index 72cd6d4..5c1ffec 100644
+--- a/src/api/api.cpp
++++ b/src/api/api.cpp
+@@ -243,3 +243,218 @@ sd_status_t sd_preprocess_canny(const sd_tensor_t* image, float high_threshold,
+         return SD_STATUS_OK;
+     });
+ }
++
++// Sight experimental SD1 TAESD split VAE API. Owned immutable C tensors;
++// shape order is W,H,C,N (W contiguous), in diffusion-scaled units.
++#include "model/vae/vae.hpp"
++#include "core/probe/conv_direct.h"
++#include "api/sight_latent_input.h"
++namespace {
++template<class Encode,class Decode>
++sd_status_t sight_vae_transform(const sd_tensor_t* in,sd_tensor_t** out,bool encode,Encode encode_fn,Decode decode_fn){
++        auto valid_dim=[](int64_t n,int64_t min,int64_t max){return n>=min&&n<=max;};
++        if(encode){
++            if(in->type!=SD_TENSOR_U8||in->shape.size()!=3||in->shape[0]!=3||
++               !valid_dim(in->shape[1],64,1024)||!valid_dim(in->shape[2],64,1024)||
++               in->shape[1]%64||in->shape[2]%64)
++                return sd::api::error(SD_STATUS_INVALID_ARGUMENT,nullptr,"expected RGB U8 CWH, dimensions multiples of 64");
++            auto image=sd_image_to_tensor(sd::api::image_view(*in));
++            auto z=encode_fn(image);
++            if(z.shape()!=std::vector<int64_t>{in->shape[1]/8,in->shape[2]/8,4,1}||
++               !std::all_of(z.data(),z.data()+z.numel(),[](float v){return std::isfinite(v);}))
++                return sd::api::error(SD_STATUS_GENERATION_FAILED,nullptr,"invalid encoded latent");
++            *out=new sd_tensor_t(std::move(z));
++        }else{
++            if(in->type!=SD_TENSOR_F32||in->shape.size()!=4||in->shape[2]!=4||in->shape[3]!=1||
++               !valid_dim(in->shape[0],8,128)||!valid_dim(in->shape[1],8,128)||
++               in->shape[0]%8||in->shape[1]%8)
++                return sd::api::error(SD_STATUS_INVALID_ARGUMENT,nullptr,"expected FP32 WH41 diffusion latent");
++            const auto* values=static_cast<const float*>(in->data());
++            if(!std::all_of(values,values+in->bytes/sizeof(float),[](float v){return std::isfinite(v)&&std::abs(v)<=64.f;}))
++                return sd::api::error(SD_STATUS_OUT_OF_RANGE,nullptr,"nonfinite or out-of-range latent");
++            sd::Tensor<float> z(in->shape);
++            std::memcpy(z.data(),values,in->bytes);
++            auto image=decode_fn(z);
++            const auto w=in->shape[0]*8,h=in->shape[1]*8;
++            if(image.shape()!=std::vector<int64_t>{w,h,3,1}||
++               !std::all_of(image.data(),image.data()+image.numel(),[](float v){return std::isfinite(v);}))
++                return sd::api::error(SD_STATUS_GENERATION_FAILED,nullptr,"invalid decoded image");
++            auto result=sd::api::allocate_tensor(SD_TENSOR_U8,{3,w,h});
++            auto* rgb=static_cast<uint8_t*>(result.get()->mutable_data());
++            for(int64_t i=0;i<w*h;++i)for(int64_t c=0;c<3;++c)
++                rgb[i*3+c]=uint8_t(std::lround(std::clamp(image.data()[c*w*h+i],0.f,1.f)*255.f));
++            *out=sd_tensor_retain(result.get());
++        }
++        return SD_STATUS_OK;
++}
++sd_status_t sight_vae_operation(sd_ctx_t* ctx,const sd_tensor_t* in,sd_tensor_t** out,bool encode) {
++    if(out)*out=nullptr;
++    return sd::api::call([&] {
++        if(!ctx||!ctx->sd||!in||!out)
++            return sd::api::error(SD_STATUS_INVALID_ARGUMENT,nullptr,"context, input and output required");
++        auto& engine=*ctx->sd;
++        StableDiffusionGGML::ExecutionScope operation(engine);
++        if(!operation.operation.acquired)return sd::api::error(SD_STATUS_BUSY,nullptr,"context busy");
++        if(!operation.ready)return sd::api::error(SD_STATUS_LOAD_FAILED,nullptr,"context refresh failed");
++        if(engine.version!=VERSION_SD1||!engine.first_stage_model||
++           engine.first_stage_model->get_desc()!="taesd"||engine.get_vae_scale_factor()!=8||
++           engine.get_latent_channel()!=4)
++            return sd::api::error(SD_STATUS_UNSUPPORTED,nullptr,"requires SD1 TAESD context");
++        return sight_vae_transform(in,out,encode,
++            [&](const auto& image){return engine.encode_first_stage(image);},
++            [&](const auto& z){return engine.decode_first_stage(z);});
++    },SD_STATUS_GENERATION_FAILED);
++}
++
++}
++extern "C" SD_API sd_status_t sight_sd_encode_v1(sd_ctx_t* ctx,const sd_tensor_t* image,sd_tensor_t** out) {
++    return sight_vae_operation(ctx,image,out,true);
++}
++extern "C" SD_API sd_status_t sight_sd_decode_v1(sd_ctx_t* ctx,const sd_tensor_t* latent,sd_tensor_t** out) {
++    return sight_vae_operation(ctx,latent,out,false);
++}
++
++// One explicit SD1 LCM img2img denoise operation with no RGB roundtrip.
++static sd_status_t sight_denoise_operation(sd_ctx_t* ctx,const sd_tensor_t* latent,
++                  const char* prompt,int64_t seed,float strength,int steps,sd_result_t** out,sd_tensor_t** tensor_out){
++    if(out)*out=nullptr;
++    if(tensor_out)*tensor_out=nullptr;
++    return sd::api::call([&]{
++        if(!ctx||!ctx->sd||!latent||(!out&&!tensor_out)||!prompt||!std::isfinite(strength)||strength<=0||strength>.93f||
++           steps<1||steps>8||latent->type!=SD_TENSOR_F32||latent->shape.size()!=4||
++           latent->shape[2]!=4||latent->shape[3]!=1||
++           latent->shape[0]<8||latent->shape[0]>128||latent->shape[0]%8||
++           latent->shape[1]<8||latent->shape[1]>128||latent->shape[1]%8)
++            return sd::api::error(SD_STATUS_INVALID_ARGUMENT,nullptr,"invalid latent denoise arguments");
++        auto& engine=*ctx->sd;
++        std::unique_lock<std::recursive_mutex> lock(engine.execution_mutex,std::try_to_lock);
++        if(!lock.owns_lock()||engine.executing_)return sd::api::error(SD_STATUS_BUSY,nullptr,"context busy");
++        if(engine.version!=VERSION_SD1||!engine.first_stage_model||
++           engine.first_stage_model->get_desc()!="taesd"||engine.get_vae_scale_factor()!=8||
++           engine.get_latent_channel()!=4||engine.animatediff_num_frames>1)
++            return sd::api::error(SD_STATUS_UNSUPPORTED,nullptr,"requires SD1 TAESD still-image LCM-compatible context");
++        const auto* values=static_cast<const float*>(latent->data());
++        if(!std::all_of(values,values+latent->bytes/4,[](float v){return std::isfinite(v)&&std::abs(v)<=64.f;}))
++            return sd::api::error(SD_STATUS_OUT_OF_RANGE,nullptr,"invalid latent values");
++        sd::Tensor<float> z(latent->shape);
++        std::memcpy(z.data(),values,latent->bytes);
++        auto opt=std::unique_ptr<sd_img_gen_opt_t,decltype(&sd_opt_free)>(sd_img_gen_opt_create(),sd_opt_free);
++        if(!opt)return sd::api::error(SD_STATUS_OUT_OF_MEMORY,nullptr,"options allocation failed");
++        auto* o=opt.get();
++        if(sd_opt_set_string(o,"prompt",prompt)!=SD_STATUS_OK||
++           sd_opt_set_int(o,"width",latent->shape[0]*8)!=SD_STATUS_OK||
++           sd_opt_set_int(o,"height",latent->shape[1]*8)!=SD_STATUS_OK||
++           sd_opt_set_int(o,"seed",seed)!=SD_STATUS_OK||
++           sd_opt_set_int(o,"sample.steps",steps)!=SD_STATUS_OK||
++           sd_opt_set_float(o,"sample.guidance.txt_cfg",1)!=SD_STATUS_OK||
++           sd_opt_set_float(o,"strength",strength)!=SD_STATUS_OK||
++           sd_opt_set_string(o,"sample.method","lcm")!=SD_STATUS_OK||
++           sd_opt_set_string(o,"sample.scheduler","lcm")!=SD_STATUS_OK||
++           sd_opt_set_string(o,"sample.args","strength_as_noise_level=true,force_first_sigma=true")!=SD_STATUS_OK)
++            return sd::api::error(SD_STATUS_INVALID_ARGUMENT,nullptr,"latent denoise options rejected");
++        if(!tensor_out){
++            sight_experimental::LatentScope scope(&engine,&z);
++            return sd_generate_image(ctx,o,out);
++        }
++        // Same options and pipeline as ordinary LCM, with no image-result
++        // wrapper. Keep the normal execution scope and cancellation cleanup.
++        sd::OptConfig config;
++        auto status=sd::api::resolve(o,sd::api::Image,config);
++        if(status!=SD_STATUS_OK)return status;
++        StableDiffusionGGML::ExecutionScope execution(engine);
++        if(!execution.ready)return sd::api::error(execution.operation.acquired?SD_STATUS_LOAD_FAILED:SD_STATUS_BUSY,nullptr,"context unavailable");
++        sd::Tensor<float> generated;
++        sight_experimental::LatentScope scope(&engine,&z,&generated);
++        if(!sd::pipeline::generate_image(&engine,&config.image,nullptr,nullptr,nullptr))
++            return sd::api::error(engine.get_cancel_flag()==SD_CANCEL_ALL?SD_STATUS_CANCELLED:SD_STATUS_GENERATION_FAILED,nullptr,"latent generation failed");
++        if(generated.shape()!=latent->shape||
++           !std::all_of(generated.data(),generated.data()+generated.numel(),[](float v){return std::isfinite(v)&&std::abs(v)<=64.f;}))
++            return sd::api::error(SD_STATUS_GENERATION_FAILED,nullptr,"invalid denoised latent");
++        *tensor_out=new sd_tensor_t(std::move(generated));
++        return SD_STATUS_OK;
++    },SD_STATUS_GENERATION_FAILED);
++}
++
++extern "C" SD_API sd_status_t sight_sd_denoise_v1(sd_ctx_t* ctx,const sd_tensor_t* latent,
++                  const char* prompt,int64_t seed,float strength,int steps,sd_result_t** out){
++    return sight_denoise_operation(ctx,latent,prompt,seed,strength,steps,out,nullptr);
++}
++extern "C" SD_API sd_status_t sight_sd_denoise_latent_v1(sd_ctx_t* ctx,const sd_tensor_t* latent,
++                  const char* prompt,int64_t seed,float strength,int steps,sd_tensor_t** out){
++    return sight_denoise_operation(ctx,latent,prompt,seed,strength,steps,nullptr,out);
++}
++
++
++// Dedicated TAESD loader: owns only the VAE weights and runtime.
++// Member destruction order keeps the backend and manager alive for the runner.
++std::shared_ptr<VAE> sight_make_tae(ggml_backend_t,const String2TensorStorage&,std::shared_ptr<ModelManager>);
++struct sight_tae_ctx_t {
++    SDBackendManager backends;
++    std::shared_ptr<ModelManager> manager;
++    std::shared_ptr<VAE> tae;
++    std::mutex mutex;
++    int threads=4;
++    ~sight_tae_ctx_t(){
++        // Release registered parameter storage while the runner's
++        // tensor descriptors still exist (as in reset_runners).
++        if(tae)tae->runner_end();
++        if(manager)manager->unregister_param_tensors(ModelComponent::VAE);
++    }
++};
++extern "C" SD_API sd_status_t sight_tae_create_v1(const char* path,const char* backend,sight_tae_ctx_t** out){
++    if(out)*out=nullptr;
++    return sd::api::call([&]{
++        if(!out||!path||!*path||!backend||(std::strcmp(backend,"CUDA0")&&std::strcmp(backend,"CPU")))
++            return sd::api::error(SD_STATUS_INVALID_ARGUMENT,nullptr,"TAESD path and CPU or CUDA0 backend required");
++        auto ctx=std::make_unique<sight_tae_ctx_t>();
++        ModelLoader loader;
++        if(!loader.init_from_file_and_convert_name(path,"tae.",VERSION_SD1))
++            return sd::api::error(SD_STATUS_LOAD_FAILED,nullptr,"could not load TAESD file");
++        std::string error;
++        if(!ctx->backends.init(backend,backend,nullptr,&error))
++            return sd::api::error(SD_STATUS_LOAD_FAILED,nullptr,"TAESD backend configuration failed");
++        auto gpu=ctx->backends.runtime_backend(SDBackendModule::VAE);
++        auto params=ctx->backends.params_backend(SDBackendModule::VAE);
++        if(!gpu||!params||(!std::strcmp(backend,"CUDA0")&&
++           (sd_backend_is_cpu(gpu)||sd_backend_is_cpu(params))))
++            return sd::api::error(SD_STATUS_LOAD_FAILED,nullptr,"requested TAESD backend unavailable");
++        ctx->manager=std::make_shared<ModelManager>();
++        ctx->manager->set_n_threads(ctx->threads);
++        ctx->manager->set_enable_mmap(false);
++        ctx->tae=sight_make_tae(gpu,loader.get_tensor_storage_map(),ctx->manager);
++        std::map<std::string,ggml_tensor*> tensors;
++        ctx->tae->get_param_tensors(tensors);
++        // Require every encoder and decoder weight; reject unrelated/incomplete files.
++        const auto& stored=loader.get_tensor_storage_map();
++        if(tensors.empty())return sd::api::error(SD_STATUS_LOAD_FAILED,nullptr,"empty TAESD model");
++        for(const auto& entry:tensors)if(!stored.count(entry.first))
++            return sd::api::error(SD_STATUS_LOAD_FAILED,nullptr,"incomplete TAESD weights");
++        if(!ctx->manager->set_loader(std::move(loader))||
++           !ctx->manager->register_param_tensors(ModelComponent::VAE,std::move(tensors),ModelManager::ResidencyMode::ParamBackend,gpu,params)||
++           !ctx->manager->validate_registered_tensors())
++            return sd::api::error(SD_STATUS_LOAD_FAILED,nullptr,"invalid TAESD weights");
++        ctx->tae->set_conv2d_direct_enabled(sd_probe_conv_direct(gpu,false));
++        *out=ctx.release();
++        return SD_STATUS_OK;
++    },SD_STATUS_LOAD_FAILED);
++}
++extern "C" SD_API void sight_tae_free_v1(sight_tae_ctx_t* ctx){delete ctx;}
++namespace {
++sd_status_t sight_tae_transform(sight_tae_ctx_t* ctx,const sd_tensor_t* in,sd_tensor_t** out,bool encode){
++    if(out)*out=nullptr;
++    return sd::api::call([&]{
++        if(!ctx||!in||!out)return sd::api::error(SD_STATUS_INVALID_ARGUMENT,nullptr,"TAESD context, input, output required");
++        std::unique_lock<std::mutex> lock(ctx->mutex,std::try_to_lock);
++        if(!lock.owns_lock())return sd::api::error(SD_STATUS_BUSY,nullptr,"TAESD context busy");
++        return sight_vae_transform(in,out,encode,
++            [&](const auto& image){return ctx->tae->encode(ctx->threads,image,{});},
++            [&](const auto& z){return ctx->tae->decode(ctx->threads,z,{});});
++    },SD_STATUS_GENERATION_FAILED);
++}
++}
++extern "C" SD_API sd_status_t sight_tae_encode_v1(sight_tae_ctx_t* ctx,const sd_tensor_t* in,sd_tensor_t** out){
++    return sight_tae_transform(ctx,in,out,true);
++}
++extern "C" SD_API sd_status_t sight_tae_decode_v1(sight_tae_ctx_t* ctx,const sd_tensor_t* in,sd_tensor_t** out){
++    return sight_tae_transform(ctx,in,out,false);
++}
+diff --git a/src/api/sight_latent_input.h b/src/api/sight_latent_input.h
+new file mode 100644
+index 0000000..2c04a1c
+--- /dev/null
++++ b/src/api/sight_latent_input.h
+@@ -0,0 +1,21 @@
++#pragma once
++#include "core/tensor.hpp"
++class StableDiffusionGGML;
++namespace sight_experimental {
++inline thread_local const StableDiffusionGGML* latent_owner=nullptr;
++inline thread_local const sd::Tensor<float>* initial_latent=nullptr;
++inline thread_local sd::Tensor<float>* output_latent=nullptr;
++struct LatentScope {
++    const StableDiffusionGGML* owner=latent_owner;
++    const sd::Tensor<float>* latent=initial_latent;
++    sd::Tensor<float>* output=output_latent;
++    LatentScope(const StableDiffusionGGML* e,const sd::Tensor<float>* t,sd::Tensor<float>* out=nullptr){
++        latent_owner=e;initial_latent=t;output_latent=out;
++    }
++    ~LatentScope(){latent_owner=owner;initial_latent=latent;output_latent=output;}
++    LatentScope(const LatentScope&)=delete;
++    LatentScope& operator=(const LatentScope&)=delete;
++};
++inline const sd::Tensor<float>* input(const StableDiffusionGGML* e){return e==latent_owner?initial_latent:nullptr;}
++inline sd::Tensor<float>* output(const StableDiffusionGGML* e){return e==latent_owner?output_latent:nullptr;}
++}
+diff --git a/src/pipeline/image.cpp b/src/pipeline/image.cpp
+index f2cdcea..cd1671b 100644
+--- a/src/pipeline/image.cpp
++++ b/src/pipeline/image.cpp
+@@ -1,3 +1,4 @@
++#include "api/sight_latent_input.h"
+ #include "api/result.h"
+ #include "core/option_types.h"
+ #include "generation.h"
+@@ -197,7 +198,8 @@ namespace sd::pipeline {
+         sd::Tensor<float> mask_image_tensor;
+         int image_channels = sd->get_image_channels();
+
+-        if (sd_img_gen_params->init_image.data != nullptr) {
++        const auto* external_latent=sight_experimental::input(sd);
++        if (sd_img_gen_params->init_image.data != nullptr || external_latent) {
+             LOG_INFO("IMG2IMG");
+
+             if (request->strength < 1.f) {
+@@ -255,7 +257,7 @@ namespace sd::pipeline {
+                 plan->sample_steps = static_cast<int>(plan->sigmas.size() - 1);
+             }
+
+-            init_image_tensor = ensure_image_tensor_channels(sd_image_to_tensor(sd_img_gen_params->init_image, request->width, request->height),
++            if(!external_latent)init_image_tensor = ensure_image_tensor_channels(sd_image_to_tensor(sd_img_gen_params->init_image, request->width, request->height),
+                                                              image_channels);
+         }
+
+@@ -290,7 +292,10 @@ namespace sd::pipeline {
+
+         sd::Tensor<float> init_latent;
+         sd::Tensor<float> control_latent;
+-        if (init_image_tensor.empty()) {
++        if(external_latent){
++            if(sd->version!=VERSION_SD1||external_latent->shape()!=std::vector<int64_t>{request->width/8,request->height/8,4,1})return std::nullopt;
++            init_latent=*external_latent;
++        } else if (init_image_tensor.empty()) {
+             if (sd->version == VERSION_QWEN_IMAGE_LAYERED) {
+                 init_latent = sd->generate_init_latent(request->width, request->height, request->qwen_image_layers + 1, true);
+             } else {
+@@ -1202,6 +1207,15 @@ namespace sd::pipeline {
+             final_latents = std::move(hires_final_latents);
+         }
+
++        // Only the explicit experimental latent-only API takes this path.
++        // Do not decode, allocate RGB images or re-encode.
++        if(auto* output=sight_experimental::output(sd)){
++            if(final_latents.size()!=1||sd->get_cancel_flag()==SD_CANCEL_ALL||
++               final_latents.front().shape()!=std::vector<int64_t>{request.width/8,request.height/8,4,1})return false;
++            *output=std::move(final_latents.front());
++            sd->lora_stat();
++            return true;
++        }
+         int num_images = 0;
+         auto result    = decode_image_outputs(sd, request, final_latents, &num_images);
+         if (result == nullptr) {
+diff --git a/src/pipeline/model_builders.cpp b/src/pipeline/model_builders.cpp
+index 389b199..120e563 100644
+--- a/src/pipeline/model_builders.cpp
++++ b/src/pipeline/model_builders.cpp
+@@ -298,3 +298,9 @@ namespace sd::model_builders {
+     }
+
+ }  // namespace sd::model_builders
++
++// Keep TAESD construction in the translation unit that already owns
++// the upstream TAE implementation (its header has non-inline helpers).
++std::shared_ptr<VAE> sight_make_tae(ggml_backend_t backend,const String2TensorStorage& tensors,std::shared_ptr<ModelManager> manager){
++    return std::make_shared<TinyImageAutoEncoder>(backend,tensors,"decoder.layers",false,VERSION_SD1,std::move(manager));
++}

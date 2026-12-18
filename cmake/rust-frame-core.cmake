@@ -1,7 +1,8 @@
 # Optional CPU kernels, shared by VRM and image preprocessing.
 option(SIGHT_ENABLE_RUST_PREPROCESSOR_CORE
     "Use the Rust frame/tensor normalization core for native ONNX Depth" OFF)
-if(SIGHT_ENABLE_RUST_PREPROCESSOR_CORE OR SIGHT_ENABLE_RUST_VRM_CORE)
+option(SIGHT_ENABLE_SD_LATENT_OBS "Register Linux SD1 latent graph sources" OFF)
+if(SIGHT_ENABLE_RUST_PREPROCESSOR_CORE OR SIGHT_ENABLE_RUST_VRM_CORE OR SIGHT_ENABLE_SD_LATENT_OBS)
     find_program(SIGHT_CARGO NAMES cargo HINTS "$ENV{HOME}/.cargo/bin")
     if(NOT SIGHT_CARGO)
         message(FATAL_ERROR
@@ -21,6 +22,7 @@ if(SIGHT_ENABLE_RUST_PREPROCESSOR_CORE OR SIGHT_ENABLE_RUST_VRM_CORE)
         DEPENDS "${SIGHT_RUST_MANIFEST}"
             "${CMAKE_CURRENT_SOURCE_DIR}/rust/sight-frame-core/src/lib.rs"
             "${CMAKE_CURRENT_SOURCE_DIR}/rust/sight-frame-core/src/vrm.rs"
+            "${CMAKE_CURRENT_SOURCE_DIR}/rust/sight-frame-core/src/sd_latent.rs"
             "${CMAKE_CURRENT_SOURCE_DIR}/rust/sight-frame-core/Cargo.lock"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         COMMENT "Building Sight Rust CPU core (offline)"

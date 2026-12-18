@@ -17,6 +17,7 @@ if(NOT SIGHT_ENABLE_UNVERIFIED_EFFECTS)
     include(cmake/neural_rendering.cmake)
     include(cmake/micro_presence.cmake)
     include(cmake/mlvc.cmake)
+    include(cmake/sd_latent_worker.cmake)
     return()
 endif()
 

@@ -222,6 +222,9 @@ presence signal in a custom Linux build without a separate service.
 [MLVC](docs/mlvc.md) provides local neural video encoding and decoding with a
 compatible Linux codec worker and model bundle.
 
+[Diffusion latent sources](docs/native-sd-latents.md) expose a local encoder,
+processor, denoiser, and decoder in the same Sight module.
+
 ## Plugin preferences
 
 With Qt6 Widgets available, open **Settings → Live Latent Lab → lll.sight**

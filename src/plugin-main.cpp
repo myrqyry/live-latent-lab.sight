@@ -67,6 +67,12 @@ extern struct obs_source_info image_gen_source_info;
 #ifdef SIGHT_HAVE_NATIVE_SD_LIVE_FILTER
 extern struct obs_source_info sight_native_sd_live_filter_info;
 #endif
+#ifdef SIGHT_HAVE_SD_LATENT_OBS
+extern struct obs_source_info sight_sd_latent_encoder_filter_info;
+extern struct obs_source_info sight_sd_latent_decoder_source_info;
+extern struct obs_source_info sight_sd_latent_processor_source_info;
+extern struct obs_source_info sight_sd_latent_denoiser_source_info;
+#endif
 #ifdef SIGHT_HAVE_LIVE2D
 extern struct obs_source_info sight_native_live2d_source_info;
 #endif
@@ -161,6 +167,12 @@ bool obs_module_load(void)
 #endif
 #ifdef SIGHT_HAVE_NATIVE_SD_LIVE_FILTER
     obs_register_source(&sight_native_sd_live_filter_info);
+#endif
+#ifdef SIGHT_HAVE_SD_LATENT_OBS
+    obs_register_source(&sight_sd_latent_encoder_filter_info);
+    obs_register_source(&sight_sd_latent_decoder_source_info);
+    obs_register_source(&sight_sd_latent_processor_source_info);
+    obs_register_source(&sight_sd_latent_denoiser_source_info);
 #endif
 #ifdef SIGHT_HAVE_LIVE2D
     obs_register_source(&sight_native_live2d_source_info);
