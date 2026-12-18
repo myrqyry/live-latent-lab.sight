@@ -83,6 +83,11 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
                 rgba[i]=rgba[i+1]=rgba[i+2]=value;
             }
             rgba[i + 3] = 255;
+            if(std::getenv("SIGHT_PREPROCESSORS_RELIGHT_ALPHA")&&x<W/8){
+                rgba[i+3]=128;
+                for(size_t c=0;c<3;++c)rgba[i+c]=uint8_t(unsigned(rgba[i+c])*128/255);
+            }
+
         }
     const bool temporal=std::getenv("SIGHT_PREPROCESSORS_TEMPORAL")!=nullptr;
     auto base=[](int x,int y){return int(128+50*std::sin(x*.17)*std::cos(y*.19)+30*std::sin(x*.41+y*.23));};
@@ -135,7 +140,7 @@ void *pattern_create(obs_data_t *, obs_source_t *source)
         p->alternate=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);
     }
     obs_leave_graphics();
-    if(std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")||std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
+    if(std::getenv("SIGHT_PREPROCESSORS_RELIGHT")||std::getenv("SIGHT_PREPROCESSORS_GPU_FRAME")||std::getenv("SIGHT_PREPROCESSORS_EXACT")||std::getenv("SIGHT_SKETCH_EXACT_MODEL")||std::getenv("SIGHT_DEPTH_EXACT_MODEL")||std::getenv("SIGHT_CUTOUT_EXACT_MODEL")){
         proc_handler_add(obs_source_get_proc_handler(source),RENDERLOOM_REVISION_DECL_V1,
             [](void*context,calldata_t*a){
                 auto*p=static_cast<renderloom_revision_provider_v1*>(calldata_ptr(a,"provider"));
@@ -213,6 +218,8 @@ bool render(obs_source_t *source, std::vector<uint8_t> &pixels)
     auto *target = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
     bool success = false;
     if (surface && target && gs_texrender_begin(target, W, H)) {
+        vec4 transparent{};
+        gs_clear(GS_CLEAR_COLOR,&transparent,0.f,0);
         gs_projection_push();
         gs_matrix_push();
         gs_matrix_identity();
@@ -578,6 +585,9 @@ int main(int argc, char **argv)
         auto* filter=obs_source_create("lll.sight.preprocessors_filter","MoGe normals",cfg,nullptr);
         obs_data_release(cfg);
         bool detected=false,motion=false,missing=false,restored=false,switched=false;
+        const bool relight=std::getenv("SIGHT_PREPROCESSORS_RELIGHT")!=nullptr;
+        bool neutral=!relight,directional=!relight,return_map=!relight,alpha_ok=!relight,stale_ok=!relight;
+        bool reuse_ok=!relight;
         auto normal_pixels=[&](){
             size_t count=0;
             for(size_t i=0;i+3<output.size();i+=4){
@@ -603,15 +613,104 @@ int main(int argc, char **argv)
         if(filter&&moge_listed){
             obs_source_filter_add(source,filter);
             detected=wait_normal(0);
-            const auto original_map=output;
-            const auto motion_start=stat(filter,"completed");
-            alternate_requested=true;
-            for(int i=0;i<300&&detected;++i){
-                if(render(source,output)&&stat(filter,"completed")>motion_start+1&&
-                   normal_pixels()>W*H/8&&changed(original_map,output)>W*H/10){motion=true;break;}
-                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            if(!relight){
+                const auto original_map=output;
+                const auto motion_start=stat(filter,"completed");
+                alternate_requested=true;
+                for(int i=0;i<300&&detected;++i){
+                    if(render(source,output)&&stat(filter,"completed")>motion_start+1&&
+                       normal_pixels()>W*H/8&&changed(original_map,output)>W*H/10){motion=true;break;}
+                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                }
+                alternate_requested=false;
+            }else motion=true;
+            if(relight&&detected){
+                auto control=[&](bool enabled,double strength,double azimuth,double ambient,double intensity){
+                    auto* d=obs_data_create();
+                    obs_data_set_bool(d,"moge_relight",enabled);
+                    obs_data_set_double(d,"moge_light_strength",strength);
+                    obs_data_set_double(d,"moge_light_azimuth",azimuth);
+                    obs_data_set_double(d,"moge_light_elevation",0.);
+                    obs_data_set_double(d,"moge_light_ambient",ambient);
+                    obs_data_set_double(d,"moge_light_intensity",intensity);
+                    obs_source_update(filter,d);obs_data_release(d);
+                };
+                const auto map=output;
+                auto wait_image=[&](std::vector<uint8_t>& pixels,auto check){
+                    for(int i=0;i<80;++i){
+                        if(render(source,pixels)&&check(pixels))return true;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                    }
+                    return false;
+                };
+                control(true,0.,0.,.15,1.25);
+                neutral=wait_image(output,[&](const auto& pixels){return changed(baseline,pixels)==0;});
+                auto luma=[](const std::vector<uint8_t>& image){
+                    uint64_t sum=0;
+                    for(size_t i=0;i<image.size();i+=4)sum+=image[i]+image[i+1]+image[i+2];
+                    return sum;
+                };
+                std::vector<uint8_t> bright,dark;
+                auto bright_pixel_check=[&](const auto& pixels){
+                    return pixels!=map&&changed(baseline,pixels)>W*H/4&&luma(pixels)>luma(baseline);
+                };
+                auto dark_pixel_check=[&](const auto& pixels){
+                    return pixels!=map&&changed(baseline,pixels)>W*H/4&&luma(pixels)<luma(baseline)/2;
+                };
+                auto uploads=[&](){
+                    calldata_t args{};
+                    const bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_preprocessor_buffer_stats_v1",&args);
+                    const auto count=ok?calldata_int(&args,"uploads"):-1;
+                    calldata_free(&args);
+                    return count;
+                };
+                bool b=false,d=false;
+                for(int retry=0;retry<5&&!reuse_ok;++retry){
+                    control(true,1.,0.,.15,1.25);
+                    b=wait_image(bright,bright_pixel_check);
+                    const auto before=uploads();
+                    control(true,1.,180.,.15,1.25);
+                    d=wait_image(dark,dark_pixel_check);
+                    reuse_ok=b&&d&&before>0&&uploads()==before;
+                }
+                std::cout<<"SIGHT_MOGE_LIGHT_LEVELS original="<<luma(baseline)<<" front="<<luma(bright)
+                         <<" rear="<<luma(dark)<<" front_valid="<<b<<" rear_valid="<<d<<std::endl;
+                directional=b&&d&&changed(baseline,bright)>W*H/4&&
+                    changed(baseline,dark)>W*H/4&&luma(bright)>luma(dark)+uint64_t(W)*H*15;
+                alpha_ok=b&&d;
+                if(std::getenv("SIGHT_PREPROCESSORS_RELIGHT_ALPHA")){
+                    bool translucent=false;
+                    for(size_t j=3;j<baseline.size();j+=4)translucent=translucent||(baseline[j]>0&&baseline[j]<255);
+                    alpha_ok=alpha_ok&&translucent;
+                }
+                if(alpha_ok)for(size_t j=3;j<baseline.size();j+=4)
+                    alpha_ok=alpha_ok&&bright[j]==baseline[j]&&dark[j]==baseline[j];
+                // A certified static input can reuse its exact normal indefinitely.
+                // Drop certification and wait for a new LIVE result before testing age.
+                provider_valid=false;
+                std::vector<uint8_t> live;
+                const auto live_before=uploads();
+                const bool live_ready=wait_image(live,[&](const auto& pixels){
+                    return uploads()>live_before&&dark_pixel_check(pixels);
+                });
+                // No render during the pause, so every available normal
+                // was captured before the freshness deadline.
+                std::this_thread::sleep_for(std::chrono::milliseconds(350));
+                stale_ok=live_ready&&render(source,output)&&output==baseline;
+                control(false,1.,0.,.15,1.25);
+                return_map=wait_image(output,[&](const auto& pixels){return pixels==map;});
+                if(!return_map){
+                    size_t alpha_diff=0,opaque_diff=0;
+                    for(size_t j=0;j<map.size();j+=4){
+                        if(!std::equal(map.begin()+j,map.begin()+j+4,output.begin()+j)){
+                            if(baseline[j+3]==255)++opaque_diff;else ++alpha_diff;
+                        }
+                    }
+                    std::cout<<"SIGHT_MOGE_MAP_DIFF opaque="<<opaque_diff<<" translucent="<<alpha_diff<<std::endl;
+                }
+                std::cout<<"SIGHT_MOGE_RELIGHT neutral="<<neutral<<" direction="<<directional
+                         <<" alpha="<<alpha_ok<<" stale="<<stale_ok<<" map_return="<<return_map<<" same_map="<<reuse_ok<<std::endl;
             }
-            alternate_requested=false;
             const auto failed=stat(filter,"failed");
             select("moge_model_path","/sight-qualification/absent.tflite");
             for(int i=0;i<150;++i){
@@ -632,7 +731,7 @@ int main(int argc, char **argv)
                  <<" changed_input="<<motion<<" missing="<<missing<<" restored="<<restored<<" switched="<<switched<<std::endl;
         if(filter)obs_source_release(filter);
         obs_source_release(source);drain_ui();obs_wait_for_destroy_queue();obs_shutdown();
-        return !(moge_listed&&detected&&motion&&missing&&restored&&switched);
+        return !(moge_listed&&detected&&motion&&missing&&restored&&switched&&neutral&&directional&&alpha_ok&&stale_ok&&return_map&&reuse_ok);
     }
     const char* pose_model=std::getenv("SIGHT_PREPROCESSORS_RTMW_MODEL");
     if(const char* model=pose_model?pose_model:std::getenv("SIGHT_PREPROCESSORS_FACE_MODEL")){

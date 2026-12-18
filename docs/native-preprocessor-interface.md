@@ -68,9 +68,8 @@ This mode outputs camera-space normals as RGB `(x, y, -z)`; surfaces
 facing the camera appear blue, invalid pixels are black, and source
 alpha is preserved. It resizes the input to the model's square frame
 and maps the result back to the source. That can affect geometric
-accuracy for non-square sources. It does not relight the source,
-provide a tangent-space map, or supply camera calibration or metric
-geometry. Missing or rejected models pass through the source. The
+accuracy for non-square sources. This is not a tangent-space map,
+camera calibration, or metric geometry. Missing or rejected models pass through the source. The
 model is never bundled or downloaded, and there is no CPU fallback
 or background service to start.
 
@@ -78,6 +77,25 @@ Regression coverage includes the model-free map contract and
 `sight_preprocessors_moge_real_obs`, which uses the pinned local model
 and checks rendered normals, a changed input, missing-model
 passthrough, restoration, and Off/back switching.
+
+### Optional directional relighting
+
+In MoGe-2 mode, enable **Relight original video** instead of displaying
+the normal map. Adjust strength, azimuth, elevation, ambient fill, and
+directional intensity. Light edits reuse the existing normal texture;
+they do not reload the model. The shader changes the gain of the
+original premultiplied SDR colors and preserves alpha. It does not
+estimate original lighting, recover albedo, cast shadows, or relight HDR.
+
+Zero strength, invalid normals, and unavailable models preserve the
+original picture. For revision-certified input, the map must match
+the current source binding and revision. For other live inputs, a map
+older than 250 ms from capture is not applied. This limits where the
+effect can be used on slower hardware; it does not eliminate all lag.
+
+The native relighting regression checks opposite light directions using
+the same uploaded map, zero strength, translucent alpha, stale-map
+passthrough, and return to the normal map.
 
 ## OBS source-specific procedures
 

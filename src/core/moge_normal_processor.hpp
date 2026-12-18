@@ -66,7 +66,7 @@ public:
         if(!ready_||!w||!h||w>8192||h>8192||rgba.size()!=size_t(w)*h*4)return false;
         std::error_code ec;
         if(std::filesystem::last_write_time(path_,ec)!=stamp_||ec||
-           std::filesystem::file_size(path_,ec)!=70700032||ec)return fail("MoGe model changed; reselect to verify");
+           std::filesystem::file_size(path_,ec)!=70700032||ec)return fail("MoGe model changed; switch Off/back or change model path to verify");
         try {
             cv::Mat resized;
             cv::resize(cv::Mat(int(h),int(w),CV_8UC4,const_cast<uint8_t*>(rgba.data())),

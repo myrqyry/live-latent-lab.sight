@@ -1,0 +1,40 @@
+// Camera-space learned normals. Apply a directional gain to existing
+// appearance, not a reconstruction of albedo or original illumination.
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d normal_image;
+uniform float3 light_direction;
+uniform float strength;
+uniform float ambient;
+uniform float intensity;
+sampler_state source_sample { Filter=Linear; AddressU=Clamp; AddressV=Clamp; };
+sampler_state normal_sample { Filter=Point; AddressU=Clamp; AddressV=Clamp; };
+struct VSInput { float4 pos:POSITION; float2 uv:TEXCOORD0; };
+struct VSOutput { float4 pos:POSITION; float2 uv:TEXCOORD0; };
+VSOutput VSMain(VSInput v_in)
+{
+    VSOutput v;
+    v.pos=mul(float4(v_in.pos.xyz,1.0),ViewProj);
+    v.uv=v_in.uv;
+    return v;
+}
+float4 PSMain(VSOutput v_in):TARGET
+{
+    float4 source=image.Sample(source_sample,v_in.uv);
+    float3 encoded=normal_image.Sample(normal_sample,v_in.uv).rgb;
+    // Black marks invalid MoGe normals. No invented direction.
+    if(max(encoded.r,max(encoded.g,encoded.b))<0.001 || source.a<=0.0001)
+        return source;
+    float3 n=encoded*2.0-1.0;
+    float length2=dot(n,n);
+    if(length2<0.8 || length2>1.2)
+        return source;
+    n=n*rsqrt(length2);
+    float gain=lerp(1.0,ambient+intensity*max(dot(n,light_direction),0.0),strength);
+    // Display-space gain on premultiplied SDR video. Alpha stays unchanged.
+    return float4(min(source.rgb*gain,source.a),source.a);
+}
+technique Draw
+{
+    pass { vertex_shader=VSMain(v_in); pixel_shader=PSMain(v_in); }
+}

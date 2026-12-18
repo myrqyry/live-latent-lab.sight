@@ -15,6 +15,7 @@
 #include "common/interop/revision_client.hpp"
 #include "common/interop/gpu_frame_client.hpp"
 #include "core/onnx_depth_processor.hpp"
+#include <graphics/vec4.h>
 #include "core/onnx_teed_processor.hpp"
 #include "core/onnx_pidinet_processor.hpp"
 #include "core/onnx_hed_processor.hpp"
@@ -23,6 +24,7 @@
 #include "core/rtmw_tracker.hpp"
 #include "core/wholebody_control_map.hpp"
 #include "core/moge_normal_processor.hpp"
+#include <graphics/vec3.h>
 #endif
 #include "core/holistic_runtime_discovery.hpp"
 #include "core/pidinet_scribble.hpp"
@@ -53,11 +55,22 @@ struct RevisionTag {
         return binding&&binding==other.binding&&content.valid()&&content==other.content;
     }
 };
+#ifdef SIGHT_HAVE_RTMW
+struct RelightControls {
+    bool enabled=false;
+    float strength=.75f,azimuth=0.f,elevation=25.f,ambient=.65f,intensity=.7f;
+};
+#endif
 struct Filter {
     obs_source_t *source = nullptr;
     gs_texrender_t *capture = nullptr;
     gs_stagesurf_t *stage = nullptr;
     gs_texture_t *output_texture = nullptr;
+#ifdef SIGHT_HAVE_RTMW
+    gs_effect_t *relight_effect=nullptr;
+    RelightControls relight;
+    std::atomic<bool> relight_enabled{false};
+#endif
     uint32_t stage_w = 0, stage_h = 0;
 
     std::mutex input_mutex;
@@ -68,7 +81,7 @@ struct Filter {
     bool capture_in_flight = false;
     std::atomic<uint64_t> generation{1};
     uint64_t cancelled_capture=0,texture_generation=0;
-    std::chrono::steady_clock::time_point texture_when{};
+    std::chrono::steady_clock::time_point texture_when{},texture_captured{},upload_captured{};
     sight::interop::RevisionClient revision_client;
     sight::interop::GpuFrameClient gpu_frame_client;
     uint64_t revision_binding=1;
@@ -112,7 +125,7 @@ struct Filter {
     std::mutex output_mutex;
     uint32_t output_w = 0, output_h = 0;
     uint64_t output_generation = 0;
-    std::chrono::steady_clock::time_point output_when{};
+    std::chrono::steady_clock::time_point output_when{},output_captured{};
     bool upload_due = false;
     std::vector<uint8_t> output_pixels;
 #ifdef SIGHT_HAVE_CAMERA_GEOMETRY
@@ -140,7 +153,8 @@ void resize_pixels(Filter*f,std::vector<uint8_t>&v,size_t n){
     if(v.capacity()<n)++f->growths;
     v.resize(n);
 }
-bool try_submit(Filter*f,uint64_t generation,uint32_t w,uint32_t h,const RevisionTag& revision){
+bool try_submit(Filter*f,uint64_t generation,uint32_t w,uint32_t h,
+                const RevisionTag& revision,std::chrono::steady_clock::time_point captured){
     std::unique_lock lock(f->input_mutex,std::try_to_lock);
     if(!lock||generation!=f->generation||f->stopping||!f->capture_in_flight||f->frame_queued||
         f->capture_scratch.size()!=size_t(w)*h*4)return false;
@@ -148,7 +162,7 @@ bool try_submit(Filter*f,uint64_t generation,uint32_t w,uint32_t h,const Revisio
 #ifdef SIGHT_HAVE_CAMERA_GEOMETRY
     f->incoming_target=f->capture_target;f->incoming_parent=f->capture_parent;
 #endif
-    f->incoming_w=w;f->incoming_h=h;f->incoming_revision=revision;f->incoming_when=std::chrono::steady_clock::now();f->frame_queued=true;++f->captures;
+    f->incoming_w=w;f->incoming_h=h;f->incoming_revision=revision;f->incoming_when=captured;f->frame_queued=true;++f->captures;
     lock.unlock();f->input_ready.notify_one();return true;
 }
 bool try_take_output(Filter*f,uint32_t&w,uint32_t&h,uint64_t&generation,std::chrono::steady_clock::time_point&when){
@@ -158,6 +172,7 @@ bool try_take_output(Filter*f,uint32_t&w,uint32_t&h,uint64_t&generation,std::chr
         f->output_pixels.empty()||f->output_pixels.size()!=size_t(f->output_w)*f->output_h*4)return false;
     f->upload_scratch.swap(f->output_pixels);
     w=f->output_w;h=f->output_h;generation=f->output_generation;when=f->output_when;
+    f->upload_captured=f->output_captured;
     f->upload_revision=f->output_revision;f->upload_due=false;return true;
 }
 
@@ -734,6 +749,7 @@ void worker_main(Filter *filter)
                 filter->output_h = height;
                 filter->output_generation = request_generation;
                 filter->output_revision=request_revision;
+                filter->output_captured=request_when;
                 filter->output_when = (mode=="temporal_denoise"||mode=="stereo_depth")?request_when:std::chrono::steady_clock::now();
                 filter->upload_due = true;
                 ++filter->completed;
@@ -895,6 +911,18 @@ void update(void *data, obs_data_t *settings)
         obs_data_get_int(settings, "palette_size")), 4, 128);
     {
         std::lock_guard lock(f->input_mutex);
+#ifdef SIGHT_HAVE_RTMW
+        f->relight={normalized=="normal_moge2"&&obs_data_get_bool(settings,"moge_relight"),
+            float(finite_setting("moge_light_strength",.75,0.,1.)),
+            float(finite_setting("moge_light_azimuth",0.,-180.,180.)),
+            float(finite_setting("moge_light_elevation",25.,-89.,89.)),
+            float(finite_setting("moge_light_ambient",.65,0.,1.)),
+            float(finite_setting("moge_light_intensity",.7,0.,2.))};
+        f->relight_enabled=f->relight.enabled;
+        // Geometry depends on the model and mode, not on the light.
+        if(normalized=="normal_moge2"&&f->mode_id==normalized&&
+           f->moge_model_path==obs_data_get_string(settings,"moge_model_path"))return;
+#endif
         f->mode_id = normalized;
         f->temporal_mode=normalized=="temporal_denoise";
         f->stereo_mode=normalized=="stereo_depth";
@@ -969,6 +997,16 @@ void *create(obs_data_t *settings, obs_source_t *source)
 #ifdef SIGHT_HAVE_CAMERA_GEOMETRY
     proc_handler_add(obs_source_get_proc_handler(source),SIGHT_STEREO_METRIC_DECL_V1,read_stereo_metric,f.get());
 #endif
+#ifdef SIGHT_HAVE_RTMW
+    obs_enter_graphics();
+    if(char* path=obs_module_file("sight-moge-relight.effect")){
+        char* errors=nullptr;
+        f->relight_effect=gs_effect_create_from_file(path,&errors);
+        if(errors){blog(LOG_WARNING,"[Sight/Preprocessors] Relight shader: %s",errors);bfree(errors);}
+        bfree(path);
+    }
+    obs_leave_graphics();
+#endif
     f->worker = std::thread(worker_main, f.get());
     return f.release();
 }
@@ -988,6 +1026,9 @@ void destroy(void *data)
     if (f->capture) gs_texrender_destroy(f->capture);
     if (f->stage) gs_stagesurface_destroy(f->stage);
     if (f->output_texture) gs_texture_destroy(f->output_texture);
+#ifdef SIGHT_HAVE_RTMW
+    if(f->relight_effect)gs_effect_destroy(f->relight_effect);
+#endif
     obs_leave_graphics();
     delete f;
 }
@@ -1039,6 +1080,12 @@ void defaults(obs_data_t *settings)
     obs_data_set_default_string(settings,"rtmw_model_path",models.empty()?"":(models+"/rtmw_wholebody.tflite").c_str());
     obs_data_set_default_string(settings,"rtmw_detector_path",models.empty()?"":(models+"/yolox_nano.tflite").c_str());
     obs_data_set_default_string(settings,"moge_model_path",models.empty()?"":(models+"/moge_fp16.tflite").c_str());
+    obs_data_set_default_bool(settings,"moge_relight",false);
+    obs_data_set_default_double(settings,"moge_light_strength",.75);
+    obs_data_set_default_double(settings,"moge_light_azimuth",0);
+    obs_data_set_default_double(settings,"moge_light_elevation",25);
+    obs_data_set_default_double(settings,"moge_light_ambient",.65);
+    obs_data_set_default_double(settings,"moge_light_intensity",.7);
 #endif
     obs_data_set_default_string(settings, "backend_status",
          "Native OpenCV, Depth Anything V2, TEED, PiDiNet, HED ONNX and MediaPipe face landmarks. "
@@ -1056,7 +1103,9 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
 #ifdef SIGHT_HAVE_RTMW
     visible("rtmw_model_path",mode=="rtmw_pose");
     visible("rtmw_detector_path",mode=="rtmw_pose");
-    visible("moge_model_path",mode=="normal_moge2");
+    for(const char* key:{"moge_model_path","moge_relight","moge_light_strength",
+                         "moge_light_azimuth","moge_light_elevation","moge_light_ambient","moge_light_intensity"})
+        visible(key,mode=="normal_moge2");
 #endif
     visible("face_model_path",mode=="mediapipe_face");
     visible("face_runtime_path",mode=="mediapipe_face"&&sight_preferences::tracking_runtime_override().empty());
@@ -1201,6 +1250,13 @@ obs_properties_t *properties(void *data)
                             OBS_PATH_FILE,"TFLite models (*.tflite)",sight_preferences::directory().c_str());
     obs_properties_add_path(p,"moge_model_path","MoGe-2 Small FP16 model",
                             OBS_PATH_FILE,"TFLite models (*.tflite)",sight_preferences::directory().c_str());
+    auto* relight=obs_properties_add_bool(p,"moge_relight","Relight original video");
+    obs_property_set_long_description(relight,"Apply light using the estimated normals. Off displays the normal map. Invalid or stale normals pass through.");
+    obs_properties_add_float_slider(p,"moge_light_strength","Relight strength",0,1,.01);
+    obs_properties_add_float_slider(p,"moge_light_azimuth","Light azimuth (degrees)",-180,180,1);
+    obs_properties_add_float_slider(p,"moge_light_elevation","Light elevation (degrees)",-89,89,1);
+    obs_properties_add_float_slider(p,"moge_light_ambient","Ambient fill",0,1,.01);
+    obs_properties_add_float_slider(p,"moge_light_intensity","Directional intensity",0,2,.01);
 #endif
     obs_properties_add_text(p, "backend_status", "Available backends", OBS_TEXT_INFO);
     std::string selected = "standard_lineart";
@@ -1306,6 +1362,7 @@ void render(void *data, gs_effect_t *)
     }
     if(off){obs_source_skip_video_filter(f->source);return;}
     if (capture_due) {
+        const auto captured=std::chrono::steady_clock::now();
         bool submitted=false;
         if (!f->stage || f->stage_w != w || f->stage_h != h) {
             if (f->stage) gs_stagesurface_destroy(f->stage);
@@ -1320,6 +1377,8 @@ void render(void *data, gs_effect_t *)
         if(!borrowed&&f->stage&&(f->capture||(f->capture=gs_texrender_create(GS_RGBA,GS_ZS_NONE)))) {
             gs_texrender_reset(f->capture);
             if(gs_texrender_begin(f->capture,w,h)){
+                vec4 transparent{};
+                gs_clear(GS_CLEAR_COLOR,&transparent,0.f,0);
                 gs_projection_push();
                 gs_matrix_push();
                 gs_matrix_identity();
@@ -1357,7 +1416,7 @@ void render(void *data, gs_effect_t *)
                     if(obs_filter_get_target(f->source)==target&&obs_filter_get_parent(f->source)==parent&&
                         (!borrowed||parent==target)){
                         if(content.valid()&&!tag.content.valid())tag.binding=0;
-                        submitted=try_submit(f,request_generation,w,h,tag);
+                        submitted=try_submit(f,request_generation,w,h,tag,captured);
                     }
                 }
                 gs_stagesurface_unmap(f->stage);
@@ -1376,6 +1435,7 @@ void render(void *data, gs_effect_t *)
         }
         if(f->output_texture){
             gs_texture_set_image(f->output_texture,f->upload_scratch.data(),ow*4,false);
+            f->texture_captured=f->upload_captured;
             f->texture_when=when;f->texture_generation=generation;f->texture_revision=f->upload_revision;++f->uploads;
         }
     }
@@ -1391,6 +1451,40 @@ void render(void *data, gs_effect_t *)
         obs_source_skip_video_filter(f->source);
         return;
     }
+#ifdef SIGHT_HAVE_RTMW
+    if(f->relight_enabled.load()){
+        RelightControls controls;
+        {
+            std::unique_lock lock(f->input_mutex,std::try_to_lock);
+            if(!lock||f->mode_id!="normal_moge2"||f->texture_generation!=f->generation.load()){
+                obs_source_skip_video_filter(f->source);return;
+            }
+            controls=f->relight;
+        }
+        constexpr uint64_t max_live_normal_age_ms=250;
+        if(!controls.enabled||!f->relight_effect||controls.strength<=0.f||
+           gs_get_color_space()!=GS_CS_SRGB||obs_source_get_color_space(target,3,spaces)!=GS_CS_SRGB||
+           obs_filter_get_target(f->source)!=target||obs_filter_get_parent(f->source)!=parent||
+           f->texture_revision.binding!=current.binding||
+           (content.valid()?!exact_current:millis_since(f->texture_captured)>max_live_normal_age_ms)){
+            obs_source_skip_video_filter(f->source);return;
+        }
+        constexpr float radians=3.14159265358979323846f/180.f;
+        const float az=controls.azimuth*radians,el=controls.elevation*radians;
+        vec3 direction{};
+        vec3_set(&direction,std::sin(az)*std::cos(el),-std::sin(el),std::cos(az)*std::cos(el));
+        if(obs_source_process_filter_begin(f->source,GS_RGBA,OBS_NO_DIRECT_RENDERING)){
+            auto* e=f->relight_effect;
+            gs_effect_set_texture(gs_effect_get_param_by_name(e,"normal_image"),f->output_texture);
+            gs_effect_set_vec3(gs_effect_get_param_by_name(e,"light_direction"),&direction);
+            gs_effect_set_float(gs_effect_get_param_by_name(e,"strength"),controls.strength);
+            gs_effect_set_float(gs_effect_get_param_by_name(e,"ambient"),controls.ambient);
+            gs_effect_set_float(gs_effect_get_param_by_name(e,"intensity"),controls.intensity);
+            obs_source_process_filter_end(f->source,e,w,h);
+        }
+        return;
+    }
+#endif
     auto *effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
     if (effect) {
         auto *image = gs_effect_get_param_by_name(effect, "image");

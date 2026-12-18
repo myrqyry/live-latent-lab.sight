@@ -24,6 +24,7 @@ if(SIGHT_ENABLE_RTMW AND TARGET sight_litert_runtime)
     # Verify the exact optional MoGe export before opening it with LiteRT.
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(live-latent-lab-sight PRIVATE OpenSSL::Crypto)
+    install(FILES data/sight-moge-relight.effect DESTINATION data)
 endif()
 add_executable(sight_preprocessors_unit_test
     tests/sight_preprocessors_unit_test.cpp
