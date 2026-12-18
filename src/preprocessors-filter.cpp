@@ -14,7 +14,7 @@
 #endif
 #include "common/interop/revision_client.hpp"
 #include "common/interop/gpu_frame_client.hpp"
-#include "core/onnx_depth_processor.hpp"
+#include "core/depth_backend.hpp"
 #include <graphics/vec4.h>
 #include "core/onnx_teed_processor.hpp"
 #include "core/onnx_pidinet_processor.hpp"
@@ -79,7 +79,7 @@ struct Filter {
     std::mutex input_mutex;
     std::condition_variable input_ready;
     std::thread worker;
-    bool stopping = false;
+    std::atomic<bool> stopping{false};
     bool frame_queued = false;
     bool capture_in_flight = false;
     std::atomic<uint64_t> generation{1};
@@ -185,9 +185,10 @@ bool try_take_output(Filter*f,uint32_t&w,uint32_t&h,uint64_t&generation,std::chr
 // Reuse Sight's validated ONNX Depth Anything V2 backend. Only RGBA->RGB
 // conversion, divisible-by-14 sizing and full-resolution grayscale output
 // belong here; there is no synthetic image fallback or external service.
-bool depth_from_rgba(lll::OnnxDepthProcessor &processor,
+bool depth_from_rgba(lll::DepthBackend &processor,
                      const std::vector<uint8_t> &input,
-                     uint32_t w, uint32_t h, std::vector<uint8_t> &output, Workspace& work)
+                     uint32_t w, uint32_t h, std::vector<uint8_t> &output, Workspace& work,
+                     const lll::DepthBackend::Cancel& cancel)
 {
     if (!processor.ready() || w < 14 || h < 14 ||
         input.size() != static_cast<size_t>(w) * h * 4)
@@ -207,7 +208,7 @@ bool depth_from_rgba(lll::OnnxDepthProcessor &processor,
                scale < 1.f ? cv::INTER_AREA : cv::INTER_LINEAR);
     cv::cvtColor(resized, rgb, cv::COLOR_RGBA2RGB);
     auto& depth=work.gray;
-    if (!processor.estimate(rgb.data, input_w, input_h, depth) ||
+    if (!processor.estimate(rgb.data,input_w,input_h,depth,cancel) ||
         depth.size() != size_t(input_w)*input_h)
         return false;
     cv::Mat depth_map(input_h, input_w, CV_8UC1, depth.data());
@@ -368,7 +369,7 @@ bool face_from_rgba(sight::TasksTracker& tracker,const std::vector<uint8_t>& inp
 
 void worker_main(Filter *filter)
 {
-    lll::OnnxDepthProcessor depth_processor;
+    lll::DepthBackend depth_processor;
     std::string loaded_path;
     uint64_t last_attempt_generation = 0;
     lll::OnnxTeedProcessor teed_processor;
@@ -441,8 +442,12 @@ void worker_main(Filter *filter)
 #ifdef SIGHT_HAVE_MOGE
             auto retire_normals=[&]{return normals && (filter->mode_id!="normal_moge2" || normals_generation!=filter->generation);};
 #endif
+            auto retire_depth=[&]{
+                return depth_processor.native_ready()&&(filter->mode_id!="depth_anything_v2"||
+                       filter->depth_model_path!=loaded_path);
+            };
             filter->input_ready.wait(lock, [&] {
-                return filter->stopping || filter->frame_queued
+                return filter->stopping || filter->frame_queued || retire_depth()
 #ifdef SIGHT_HAVE_RTMW
                     || retire_pose()
 #endif
@@ -459,8 +464,10 @@ void worker_main(Filter *filter)
 #ifdef SIGHT_HAVE_MOGE
             release_normals=retire_normals();
 #endif
-            if(release_pose||release_normals){
+            const bool release_depth=retire_depth();
+            if(release_pose||release_normals||release_depth){
                 lock.unlock();
+                if(release_depth){depth_processor.release_native();loaded_path.clear();}
 #ifdef SIGHT_HAVE_RTMW
                 if(release_pose)pose_tracker.reset();
 #endif
@@ -640,13 +647,13 @@ void worker_main(Filter *filter)
             // render, UI, or network. Retry a failed path only after an
             // explicit setting change (new generation).
             if (!depth_model_path.empty() &&
-                loaded_path != depth_model_path &&
+                (loaded_path != depth_model_path || !depth_processor.ready()) &&
                 request_generation != last_attempt_generation) {
                 last_attempt_generation = request_generation;
-                if (depth_processor.load(depth_model_path)) {
+                if (depth_processor.load(depth_model_path,[&]{return filter->stopping.load()||filter->generation!=request_generation;})) {
                     loaded_path = depth_model_path;
-                    blog(LOG_INFO, "[Sight/Preprocessors] Native Depth Anything V2 "
-                         "model loaded: %s", depth_model_path.c_str());
+                    blog(LOG_INFO,"[Sight/Preprocessors] Native depth model loaded (%s): %s",
+                         depth_processor.configured_provider(),depth_model_path.c_str());
                 } else {
                     loaded_path.clear();
                     blog(LOG_ERROR, "[Sight/Preprocessors] Depth model load failed: %s",
@@ -656,14 +663,13 @@ void worker_main(Filter *filter)
             if (depth_model_path.empty() &&
                 request_generation != last_attempt_generation) {
                 last_attempt_generation = request_generation;
-                blog(LOG_WARNING, "[Sight/Preprocessors] Depth Anything V2 "
-                     "requires a local ONNX model path; no inference performed");
+                blog(LOG_WARNING,"[Sight/Preprocessors] Depth requires a compatible local model.");
             }
             if (loaded_path == depth_model_path && depth_processor.ready()) {
-                valid = depth_from_rgba(depth_processor, input, width, height, result,work);
-                if (!valid) {
-                    blog(LOG_ERROR, "[Sight/Preprocessors] Native Depth Anything V2 "
-                         "inference failed: %s",
+                valid = depth_from_rgba(depth_processor,input,width,height,result,work,
+                    [&]{return filter->stopping.load()||filter->generation!=request_generation;});
+                if (!valid&&!filter->stopping&&filter->generation==request_generation) {
+                    blog(LOG_ERROR, "[Sight/Preprocessors] Native depth inference failed: %s",
                          depth_processor.last_error().c_str());
                 }
             }
@@ -800,13 +806,12 @@ void worker_main(Filter *filter)
                 if (mode == "hed" || mode == "scribble_hed")
                     ++filter->hed_completed;
             } else {
-#if defined(SIGHT_HAVE_RTMW) || defined(SIGHT_HAVE_MOGE)
-                if(mode=="rtmw_pose"||mode=="normal_moge2"){
+                if(mode=="rtmw_pose"||mode=="normal_moge2"||
+                   (mode=="depth_anything_v2"&&depth_processor.uses_da3())){
                     std::lock_guard out_lock(filter->output_mutex);
                     filter->output_pixels.clear();filter->upload_due=false;
                     filter->clear_gpu_output=true;
                 }
-#endif
                 ++filter->failed;
             }
             input.swap(filter->incoming);
@@ -1010,10 +1015,8 @@ void update(void *data, obs_data_t *settings)
         f->upload_due = false;
     }
     f->clear_gpu_output = true;
-#if defined(SIGHT_HAVE_RTMW) || defined(SIGHT_HAVE_MOGE)
     // Settings may select Off, which never submits a new frame.
     f->input_ready.notify_one();
-#endif
 }
 
 void *create(obs_data_t *settings, obs_source_t *source)
@@ -1279,8 +1282,14 @@ obs_properties_t *properties(void *data)
     obs_properties_add_float(p,"stereo_near","Near white (meters)",.01,100.,.01);
     obs_properties_add_float(p,"stereo_far","Far black (meters)",.02,1000.,.01);
 #endif
+#ifdef SIGHT_HAVE_DA3_WORKER
+    auto* depth_path=obs_properties_add_path(p,"depth_model_path","Depth model (V2 ONNX / DA3 Small GGUF)",
+        OBS_PATH_FILE,"Depth models (*.onnx *.gguf)",sight_preferences::directory().c_str());
+    obs_property_set_long_description(depth_path,"The original video passes through if the selected model cannot run. DA3 uses its local CUDA worker; it does not fall back to V2.");
+#else
     obs_properties_add_path(p, "depth_model_path", "Depth Anything V2 ONNX",
                             OBS_PATH_FILE, "ONNX models (*.onnx)", sight_preferences::directory().c_str());
+#endif
     obs_properties_add_path(p, "teed_model_path", "TEED ONNX model",
                             OBS_PATH_FILE, "ONNX models (*.onnx)", sight_preferences::directory().c_str());
     obs_properties_add_int_slider(p, "teed_resolution",

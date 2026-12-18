@@ -21,6 +21,7 @@ if(NOT SIGHT_ENABLE_UNVERIFIED_EFFECTS)
     include(cmake/native_p2lrt.cmake)
     include(cmake/edge_dream.cmake)
     include(cmake/migan.cmake)
+    include(cmake/da3-worker.cmake)
     return()
 endif()
 

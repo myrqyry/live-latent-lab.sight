@@ -9,7 +9,7 @@
 #include <string_view>
 
 namespace sight_diagnostics {
-enum class Format { Onnx, Task, Tflite, ObjectModel, MediaPipe, MediaPipe123, OptionalMediaPipe };
+enum class Format { Depth, Onnx, Task, Tflite, ObjectModel, MediaPipe, MediaPipe123, OptionalMediaPipe };
 struct Result { std::string text; obs_text_info_type type; };
 inline Result check(std::string_view value, Format format)
 {
@@ -59,6 +59,12 @@ inline Result check(std::string_view value, Format format)
             abi != sight::TasksRuntimeAbi::V123)
             return {"This detector requires MediaPipe 1.2.3; the selected runtime matches the legacy size.", error};
         return {"Runtime size and header match the expected family. ABI and loading are not yet verified.", normal};
+    }
+    if (format == Format::Depth) {
+        if(ends(".gguf")) {
+            if(stream.gcount()<4||std::string_view(header,4)!="GGUF")
+                return {"Missing GGUF identifier.",error};
+        } else if(!ends(".onnx"))return {"Expected .onnx or DA3 Small .gguf.",warning};
     }
     if (format == Format::Onnx && !ends(".onnx"))
         return {"Expected an .onnx model. Verify the selected format.", warning};

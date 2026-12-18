@@ -203,6 +203,12 @@ mode switching, Rust/C++ parity and native OBS rendering. The full
 changed-tree suite, physical GPU performance and other platforms are
 not established by those focused tests.
 
+## Optional DA3 Small depth
+
+[DA3 Small](docs/native-da3-depth.md) is an optional CUDA depth worker
+that Sight starts automatically. Depth Anything V2 ONNX remains the
+default; the selected DA3 path never falls back to V2.
+
 ## Optional native diffusion (experimental)
 
 The native generator and live image-to-image filter are available as

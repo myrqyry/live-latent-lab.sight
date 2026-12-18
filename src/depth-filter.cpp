@@ -21,7 +21,7 @@
 #include <thread>
 #include <vector>
 
-#include "core/onnx_depth_processor.hpp"
+#include "core/depth_backend.hpp"
 #include "core/depth_temporal_policy.hpp"
 #include "core/stage_ticket.hpp"
 #include "core/analysis_capture.hpp"
@@ -106,7 +106,7 @@ struct DepthFilter : lll::SharedGpuMap {
     std::mutex input_mutex;
     std::condition_variable frame_cv;
     std::thread worker;
-    bool stopping = false;
+    std::atomic<bool> stopping{false};
     bool load_requested = false;
     bool frame_pending = false;
     std::string requested_path;
@@ -232,7 +232,7 @@ bool observe_geometry(DepthFilter*f,obs_source_t* target,uint32_t w,uint32_t h){
 }
 void worker_main(DepthFilter *f)
 {
-    lll::OnnxDepthProcessor processor;
+    lll::DepthBackend processor;
     std::vector<uint8_t> previous_depth;
     std::vector<uint8_t> previous_rgb;
     uint64_t previous_generation = 0;
@@ -275,7 +275,7 @@ void worker_main(DepthFilter *f)
         }
 
         if (do_load) {
-            const bool loaded = !model_path.empty() && processor.load(model_path);
+            const bool loaded = processor.load(model_path,[&]{return f->stopping.load();});
             if(loaded)++f->loads;
             previous_depth.clear();
             previous_rgb.clear();
@@ -286,6 +286,7 @@ void worker_main(DepthFilter *f)
             announced_change_aware = false;
             {
                 std::lock_guard lock(f->input_mutex);
+                if(f->stopping)return;
                 if (generation != f->model_generation)
                     continue;
                 f->active_path = loaded ? model_path : std::string();
@@ -295,7 +296,7 @@ void worker_main(DepthFilter *f)
                 f->wants_frame = loaded;
             }
             if (loaded)
-                blog(LOG_INFO, "[Sight/Depth] Loaded real ONNX model: %s", model_path.c_str());
+                blog(LOG_INFO, "[Sight/Depth] Loaded real depth model (%s): %s", processor.configured_provider(),model_path.c_str());
             else if (!model_path.empty())
                 blog(LOG_ERROR, "[Sight/Depth] Failed to load %s: %s",
                      model_path.c_str(), processor.last_error().c_str());
@@ -322,18 +323,26 @@ void worker_main(DepthFilter *f)
             if(generation!=f->model_generation||!f->model_ready)continue;
             f->backend_status.health.begin(inference_start);
         }
-        const bool succeeded = processor.estimate(rgb.data(), w, h, mask);
+        const bool succeeded = processor.estimate(rgb.data(),w,h,mask,[&]{return f->stopping.load();});
         const double inference_ms = std::chrono::duration<double, std::milli>(
             Clock::now() - inference_start).count();
         if (!succeeded || mask.size() != static_cast<size_t>(w) * h) {
-            blog(LOG_ERROR, "[Sight/Depth] Actual model inference failed: %ux%u %s",
-                 w, h, processor.last_error().c_str());
             std::lock_guard lock(f->input_mutex);
+            if(f->stopping)return;
             if (f->model_ready && generation == f->model_generation) {
+                blog(LOG_ERROR, "[Sight/Depth] Actual model inference failed: %ux%u %s",
+                     w,h,processor.last_error().c_str());
                 f->backend_status.health.record(false,inference_ms,Clock::now());
+                if(processor.uses_da3()&&!processor.ready()){
+                    f->active_path.clear();
+                    f->model_ready=false;
+                    f->backend_status.complete(f->requested_path,false,nullptr,processor.last_error());
+                    f->backend_status.detail=applied_capture_limit(f->cadence.load());
+                    f->reset_output_texture=true;
+                }
                 std::lock_guard out_lock(f->output_mutex);
                 f->output_sequence=0;f->shared_candidate=0;f->shared_prepared=0;
-                lll::recycle_depth_input(frame,f->input_rgba,f->frame_pending);f->wants_frame=true;
+                lll::recycle_depth_input(frame,f->input_rgba,f->frame_pending);f->wants_frame=f->model_ready.load();
             }
             continue;
         }
@@ -823,13 +832,26 @@ obs_properties_t *properties(void *data)
     obs_properties_t *p = obs_properties_create();
     const auto folder = model_browser_directory(static_cast<DepthFilter *>(data));
     auto *path = obs_properties_add_path(
+#ifdef SIGHT_HAVE_DA3_WORKER
+        p, MODEL_PATH, "Depth model (V2 ONNX / DA3 Small GGUF)",
+        OBS_PATH_FILE, "Depth models (*.onnx *.gguf)",
+#else
         p, MODEL_PATH, "Depth Anything V2 ONNX model",
         OBS_PATH_FILE, "ONNX model (*.onnx)",
+#endif
         folder.empty() ? nullptr : folder.c_str());
+#ifdef SIGHT_HAVE_DA3_WORKER
+    sight_diagnostics::add<sight_diagnostics::Format::Depth>(p,path);
+#else
     sight_diagnostics::add<sight_diagnostics::Format::Onnx>(p,path);
+#endif
     sight_backend::add(p,static_cast<DepthFilter *>(data));
     auto *formats = obs_properties_add_text(p, "sight_depth_model_formats",
         "V2: use a Depth Anything V2 Small FP32 ONNX model (NCHW). "
+#ifdef SIGHT_HAVE_DA3_WORKER
+        "DA3: select the compatible DA3 Small GGUF explicitly. "
+        "The worker needs CUDA0 and 2500 MiB free at startup; no automatic CPU or V2 fallback. "
+#endif
         "Output is relative depth, not measured distance. Without a valid model "
         "the source passes through unchanged.", OBS_TEXT_INFO);
     obs_property_text_set_info_word_wrap(formats, true);

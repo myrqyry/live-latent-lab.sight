@@ -1603,11 +1603,45 @@ int main(int argc, char **argv)
             std::cout<<"SIGHT_DEPTH_COMPOSED all="<<all<<" values="<<values<<" reordered="<<reordered
                      <<" missing="<<missing<<" back="<<back<<" barrier="<<barrier<<" restored="<<restored<<std::endl;
         }
+        bool switch_ok=true;
+        if(const char* v2=std::getenv("SIGHT_SMOKE_DA3_SWITCH_V2")){
+            auto select=[&](const char* path){
+                auto* cfg=obs_data_create();
+                obs_data_set_string(cfg,"model_path",path);
+                obs_source_update(filter,cfg);obs_data_release(cfg);
+            };
+            auto status=[&](const char* phase,const char* backend){
+                calldata_t args;calldata_init(&args);
+                bool ok=proc_handler_call(obs_source_get_proc_handler(filter),"sight_inference_status_v1",&args);
+                const char* p=calldata_string(&args,"phase");
+                const char* b=calldata_string(&args,"backend");
+                ok=ok&&p&&std::string(p)==phase&&(!backend||(b&&std::string(b)==backend));
+                calldata_free(&args);return ok;
+            };
+            const bool original_da3=status("loaded","DA3 CUDA / ggml");
+            select("/sight-test-absent/model.gguf");
+            // OBS schedules updates; don't confuse a pre-application read
+            // with the applied generation. Require the actual failed load.
+            const bool invalidated=wait([&](){return status("failed",nullptr)&&!read(1500);});
+            bool passed_through=invalidated;
+            for(int i=0;i<6&&passed_through;++i){
+                passed_through=render_image(source,current)&&same()&&!read(1500);
+                std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            }
+            select(v2);
+            const bool v2_ready=wait([&](){return status("loaded","ONNX Runtime CPU")&&read(1500)&&same();});
+            const auto v2_seq=snap.sequence;
+            select(argv[2]);
+            const bool back=wait([&](){return status("loaded","DA3 CUDA / ggml")&&read(1500)&&snap.sequence!=v2_seq&&same();});
+            switch_ok=original_da3&&invalidated&&passed_through&&v2_ready&&back;
+            std::cout<<"SIGHT_DA3_SWITCH invalidated="<<invalidated<<" passthrough="<<passed_through
+                     <<" original_da3="<<original_da3<<" v2="<<v2_ready<<" da3="<<back<<std::endl;
+        }
         std::cout<<"SIGHT_DEPTH_SNAPSHOT ready="<<ready<<" range="<<range<<" metadata="<<metadata
                  <<" known="<<known<<" abi="<<abi<<" disabled="<<disabled<<" expired="<<expired<<" recovered="<<recovered<<std::endl;
         obs_source_filter_remove(source,filter);obs_source_release(filter);obs_source_release(source);
         smoke_drain_ui();obs_shutdown();
-        return !(ready&&range&&metadata&&known&&abi&&disabled&&expired&&recovered&&triple_ok);
+        return !(ready&&range&&metadata&&known&&abi&&disabled&&expired&&recovered&&triple_ok&&switch_ok);
     }
     if(std::strcmp(selected_filter,"lll.sight.u2net_filter")==0&&std::getenv("SIGHT_SMOKE_GPU_MAP")){
         auto* cfg=obs_data_create();obs_data_set_int(cfg,"matte_view",4);obs_source_update(filter,cfg);obs_data_release(cfg);

@@ -22,6 +22,15 @@ require_file() {
   fi
 }
 require_file "bin/64bit/live-latent-lab-sight.so"
+if grep -Eq '^SIGHT_DA3_ROOT:PATH=.+' "$build/CMakeCache.txt"; then
+  require_file "bin/64bit/sight-da3-worker"
+  require_file "data/licenses/depth-anything.cpp/LICENSE"
+  require_file "data/licenses/da3-ggml/LICENSE"
+  test -x "$prefix/bin/64bit/sight-da3-worker"
+  readelf -d "$prefix/bin/64bit/sight-da3-worker" |
+    grep -E 'RPATH|RUNPATH' | grep -Fq '$ORIGIN'
+  echo "SIGHT_STAGE_DA3_WORKER_INCLUDED=YES (model and CUDA runtime not bundled by this component)"
+fi
 module="$prefix/bin/64bit/live-latent-lab-sight.so"
 dynamic="$(readelf -d "$module")"
 # Match the actual linked SONAME, not the version of a former local build.
