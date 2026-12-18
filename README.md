@@ -216,6 +216,9 @@ model assets are included. The optional [neural-rendering integration](docs/neur
 is also available as source; its external graph and compatible checkpoint
 remain user-provisioned, not bundled.
 
+[Micro Person Presence](docs/micro-person-presence.md) provides a native CPU
+presence signal in a custom Linux build without a separate service.
+
 ## Plugin preferences
 
 With Qt6 Widgets available, open **Settings → Live Latent Lab → lll.sight**

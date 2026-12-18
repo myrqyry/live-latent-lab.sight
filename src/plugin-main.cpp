@@ -34,6 +34,9 @@ extern struct obs_source_info mediapipe_filter_info; // Interactive Segment Filt
 extern struct obs_source_info neural_enhance_filter_info; // Portrait Sketch
 #ifdef SIGHT_ANIMEGAN_ONLY
 extern struct obs_source_info sight_gpu_detail_filter_info;
+#ifdef SIGHT_HAVE_MICRO_PRESENCE
+extern struct obs_source_info sight_micro_presence_filter_info;
+#endif
 extern struct obs_source_info sight_u2net_filter_info; // U2Net subject cutout
 extern struct obs_source_info sight_depth_filter_info; // Depth Anything depth camera
 extern struct obs_source_info sight_unified_tracking_filter_info;
@@ -110,6 +113,10 @@ bool obs_module_load(void)
     blog(LOG_INFO, "[lll.sight] ACTIVE_SKETCH_CUTOUT_DEPTH_TASKS_SIGNALS_HAND_TOUCH_EVENTS_20261010");
     obs_register_source(&neural_enhance_filter_info);
     obs_register_source(&sight_u2net_filter_info);
+#ifdef SIGHT_HAVE_MICRO_PRESENCE
+    obs_register_source(&sight_micro_presence_filter_info);
+    blog(LOG_INFO, "SIGHT_MICRO_PRESENCE_20261206");
+#endif
     obs_register_source(&sight_gpu_detail_filter_info);
 #ifdef SIGHT_INTEGRATED_IVME
     obs_register_source(&sight_ivme_denoise_filter_info);
