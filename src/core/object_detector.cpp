@@ -77,9 +77,10 @@ void ObjectDetector::unload(){
     last_timestamp_=-1;
 }
 bool ObjectDetector::load(const std::string& library_path,
-                          const std::string& model_path,float score_threshold,int max_results){
+                          const std::string& model_path,float score_threshold,int max_results,const ObjectCategories& categories){
     unload();last_error_.clear();
     if(!tasks_runtime_host_supported){last_error_="No ABI-qualified native MediaPipe runtime for this host";return false;}
+    if(!categories.valid){last_error_="Enter nonempty comma-separated object category labels";return false;}
     std::error_code ec;
     if(library_path.empty() ||
        !std::filesystem::is_regular_file(library_path,ec)||ec ||
@@ -108,6 +109,15 @@ bool ObjectDetector::load(const std::string& library_path,
     Options123 options{};
     options.score_threshold=std::clamp(score_threshold,.25f,.95f);
     options.max_results=std::clamp(max_results,1,16);
+    // MediaPipe copies the classifier category strings during synchronous create.
+    std::vector<const char*> names;
+    if(categories.mode!=ObjectCategoryMode::All)
+        for(const auto& name:categories.names)names.push_back(name.c_str());
+    if(categories.mode==ObjectCategoryMode::Only){
+        options.category_allowlist=names.data();options.category_allowlist_count=uint32_t(names.size());
+    }else if(categories.mode==ObjectCategoryMode::Exclude){
+        options.category_denylist=names.data();options.category_denylist_count=uint32_t(names.size());
+    }
     options.base_options.model_asset_path=model_path.c_str();
     options.base_options.file_descriptor=-1;
     options.base_options.delegate=mp123::kCpuDelegate;
@@ -119,6 +129,7 @@ bool ObjectDetector::load(const std::string& library_path,
         unload();return false;
     }
     if(error)api_->free_error(error);
+    categories_=categories;
     return true;
 }
 bool ObjectDetector::detect(const uint8_t* rgba,uint32_t width,uint32_t height,
@@ -162,7 +173,7 @@ bool ObjectDetector::detect(const uint8_t* rgba,uint32_t width,uint32_t height,
             const float right=std::clamp(float(d.bounding_box.right)/width,0.f,1.f);
             const float bottom=std::clamp(float(d.bounding_box.bottom)/height,0.f,1.f);
             ObjectDetection item{x,y,right-x,bottom-y,c.score,std::string(label,size),c.index};
-            if(valid_object(item))output.push_back(std::move(item));
+            if(valid_object(item)&&categories_.accepts(item.label))output.push_back(std::move(item));
         }
     }
     api_->close_result(&result); // closes all MediaPipe-owned labels/boxes

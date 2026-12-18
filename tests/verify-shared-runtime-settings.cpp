@@ -103,6 +103,19 @@ int main(int argc,char**argv){
  CHECK(!obs_property_visible(obs_properties_get(p,"holistic_mediapipe_runtime")));
  CHECK(!obs_property_visible(obs_properties_get(p,"holistic_mediapipe_runtime_diagnostic")));
  CHECK(obs_property_visible(obs_properties_get(p,"holistic_model_path")));
+ obs_data_set_string(d,"tracking_mode","object");obs_property_modified(mode,d);
+ auto* categories=obs_properties_get(p,"object_category_mode");
+ CHECK(categories&&obs_property_list_item_count(categories)==3);
+ CHECK(obs_properties_get(p,"object_category_labels"));
+ CHECK(obs_data_get_int(d,"object_category_mode")==0);
+ obs_data_set_string(d,"tracking_mode","hand");obs_property_modified(mode,d);
+ CHECK(obs_properties_get(p,"hand_gesture_min_score")&&obs_properties_get(p,"hand_gesture_labels"));
+ CHECK(obs_data_get_int(d,"hand_gesture_min_score")==0);
+ obs_data_set_string(d,"tracking_mode","rtmw");obs_property_modified(mode,d);
+ if(auto* policy=obs_properties_get(p,"rtmw_rtmw_subject_selection")){
+   CHECK(obs_property_list_item_count(policy)==3);
+   CHECK(obs_data_get_int(d,"rtmw_rtmw_subject_selection")==0);
+ }
  obs_properties_destroy(p);obs_data_release(d);
  clear->click();apply->click();CHECK(!apply->isEnabled()&&legacyVisible());
  // Latent sources are excluded in lean builds; test their controls when present.

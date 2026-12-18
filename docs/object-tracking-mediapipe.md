@@ -14,6 +14,11 @@ standalone object detector, not the Holistic pose graph.
 - The existing Sight GPU capture/render pipeline sends reduced-size RGBA
   frames to an owning model worker; graphics operations stay on OBS's
   graphics thread and native model calls stay off that thread.
+- **Object categories** accepts all labels, only listed labels, or all
+  except listed labels. Enter exact comma-separated detector labels, such
+  as `dog, bicycle`. MediaPipe and RF-DETR filter candidates before
+  applying the detection limit and assigning IDs. For filtered modes, an
+  empty or malformed list is a setup error. Selecting **All** clears it.
 - ObjectTracks confirms each new ID across two detections, matches by
   category and predicted box position, and retains missing detections
   for at most four model frames. IDs are filter-local and temporary.

@@ -44,7 +44,15 @@ int main(int argc,char** argv) {
     if(tracks.step(objects).size()<2)return 10;
     if(!detector.detect(frame.data(),w,h,1.f,objects)||!objects.empty())return 11;
     if(!detector.detect(frame.data(),w,h,.5f,objects,1)||objects.size()!=1)return 12;
+    const auto winner=objects.front().label;
+    const std::string wanted=winner=="dog"?"bicycle":"dog";
     if(detector.detect(frame.data(),w,h,.5f,objects,0)||!objects.empty())return 13;
+    if(!detector.detect(frame.data(),w,h,.5f,objects,1,sight::parse_object_categories(1,wanted))||
+       objects.size()!=1||objects.front().label!=wanted)return 14;
+    if(!detector.detect(frame.data(),w,h,.5f,objects,1,sight::parse_object_categories(2,winner))||
+       objects.size()!=1||objects.front().label==winner)return 15;
+    if(detector.detect(frame.data(),w,h,.5f,objects,1,sight::parse_object_categories(1,""))||!objects.empty())return 16;
+    std::cout<<"SIGHT_RFDETR_CATEGORY_BEFORE_CAP winner="<<winner<<" alternate="<<wanted<<" PASS=1\n";
     std::sort(samples.begin(),samples.end());
     std::cout<<"native full detector median "<<samples[10]<<" ms, p95 "<<samples[18]<<" ms\n";
     return 0;

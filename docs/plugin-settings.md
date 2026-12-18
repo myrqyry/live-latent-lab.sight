@@ -31,6 +31,20 @@ on native Linux). Existing model files and source selections stay in place.
 Model paths are user-owned. See [model downloads](model-downloads.md)
 for compatible formats, provenance and publisher links.
 
+## Tracking controls
+
+In the Tracking filter's **Hands** mode, **Allowed gesture labels** and
+**Minimum gesture score** control the name published for each detected
+gesture. A suppressed name does not alter the raw score, landmarks, or
+pinch value. Blank allows all labels.
+
+In the Tracking filter's **WholeBody** mode, choose highest confidence
+(the default), closest to frame center, or **Lock subject until lost**.
+A lock starts near the center and follows the detected box. A short
+loss publishes no pose; after 750 ms the filter can pick a new subject
+near the center. This is geometric matching, not identity recognition.
+The separate WholeBody preprocessor continues to select by score.
+
 ## Shared Tracking runtime
 
 The **MediaPipe 1.2.3 runtime (all trackers)** field is an optional

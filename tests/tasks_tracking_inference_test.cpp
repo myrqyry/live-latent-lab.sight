@@ -1,4 +1,5 @@
 #include "core/tasks_tracker.hpp"
+#include "core/gesture_gate.hpp"
 #include <fstream>
 #include <iostream>
 #include <vector>
@@ -25,6 +26,28 @@ int main(int argc,char **argv){
       out.landmarks.size()!=21||out.hands[0].gesture.empty()||
       out.hands[0].pinch<0||out.hands[0].pinch>1) return 6;
    if(selected=="hand" && out.hands[0].gesture!="Thumb_Up")return 7;
+   if(selected=="hand"){
+     const auto& raw=out.hands[0];
+     auto filtered=raw;
+     sight::make_gesture_gate(0,"").apply(filtered);
+     if(filtered.gesture!=raw.gesture)return 13;
+     sight::make_gesture_gate(0,"Victory").apply(filtered);
+     if(!filtered.gesture.empty() || filtered.gesture_score!=raw.gesture_score ||
+        filtered.landmarks.size()!=raw.landmarks.size() || filtered.pinch!=raw.pinch ||
+        filtered.landmarks[0].x!=raw.landmarks[0].x)return 14;
+     filtered=raw;
+     sight::make_gesture_gate(0," Thumb_Up ").apply(filtered);
+     if(filtered.gesture!=raw.gesture)return 15;
+     filtered=raw;
+     auto floor=sight::make_gesture_gate(100,"");
+     if(raw.gesture_score>=floor.floor)floor.floor=std::nextafter(raw.gesture_score,2.f);
+     floor.apply(filtered);
+     if(!filtered.gesture.empty()||filtered.gesture_score!=raw.gesture_score)return 16;
+     filtered=raw;
+     sight::make_gesture_gate(0,"Thumb_Up,").apply(filtered);
+     if(!filtered.gesture.empty())return 17;
+     std::cout<<"SIGHT_HAND_GESTURE_GATE_REAL PASS=1 score="<<raw.gesture_score<<"\n";
+   }
    if(selected=="hand_world") {
      if(out.hands[0].world_landmarks.size()!=21)return 9;
      for(const auto& p:out.hands[0].world_landmarks)

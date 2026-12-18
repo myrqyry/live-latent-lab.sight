@@ -1,5 +1,6 @@
 #pragma once
 #include "object_tracks.hpp"
+#include "object_categories.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -14,7 +15,8 @@ public:
     ObjectDetector(const ObjectDetector&)=delete;
     ObjectDetector& operator=(const ObjectDetector&)=delete;
     bool load(const std::string& library_path,const std::string& model_path,
-              float score_threshold=.35f,int max_results=16);
+              float score_threshold=.35f,int max_results=16,
+              const ObjectCategories& categories={});
     bool detect(const uint8_t* rgba,uint32_t width,uint32_t height,
                 int64_t timestamp_ms,std::vector<ObjectDetection>& output);
     void unload();
@@ -27,5 +29,6 @@ private:
     void* handle_=nullptr;
     int64_t last_timestamp_=-1;
     std::string last_error_;
+    ObjectCategories categories_;
 };
 }

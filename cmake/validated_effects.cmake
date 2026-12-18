@@ -607,6 +607,10 @@ target_include_directories(sight_object_tracks_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(sight_object_tracks_test PRIVATE -UNDEBUG)
 add_test(NAME sight_object_tracks_unit COMMAND sight_object_tracks_test)
+add_executable(sight_rtmw_person_selection_test tests/rtmw-person-selection-test.cpp)
+target_include_directories(sight_rtmw_person_selection_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME sight_rtmw_person_selection_unit COMMAND sight_rtmw_person_selection_test)
+
 
 add_executable(sight_object_overlay_test
     tests/object_overlay_test.cpp src/core/object_overlay.cpp)
@@ -833,6 +837,22 @@ if(SIGHT_GESTURE_MODEL)
     endif()
 endif()
 
+# Use the same fixture harness for explicit legacy or qualified current runtimes.
+set(SIGHT_MEDIAPIPE_123_LIB "" CACHE FILEPATH
+    "Official MediaPipe 1.2.3 Linux x86_64 wheel libmediapipe.so for extra CTests")
+if((SIGHT_MEDIAPIPE_LIB AND SIGHT_MEDIAPIPE_FACE_MODEL AND SIGHT_MEDIAPIPE_POSE_MODEL AND SIGHT_MEDIAPIPE_TEST_RGBA)
+   OR (SIGHT_MEDIAPIPE_123_LIB AND ((SIGHT_GESTURE_MODEL AND SIGHT_GESTURE_TEST_RGBA) OR
+        (SIGHT_MEDIAPIPE_TEST_RGBA AND (SIGHT_MEDIAPIPE_FACE_MODEL OR SIGHT_MEDIAPIPE_POSE_MODEL)))))
+    add_executable(sight_tasks_real_inference
+        tests/tasks_tracking_inference_test.cpp src/core/tasks_tracker.cpp
+        src/core/hand_signals.cpp)
+    target_include_directories(sight_tasks_real_inference PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/external/mediapipe-tasks-legacy/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/external/mediapipe-tasks-123/include")
+    target_link_libraries(sight_tasks_real_inference PRIVATE dl)
+endif()
+
 if(SIGHT_MEDIAPIPE_LIB AND SIGHT_MEDIAPIPE_FACE_MODEL AND SIGHT_MEDIAPIPE_POSE_MODEL AND SIGHT_MEDIAPIPE_TEST_RGBA)
     add_executable(sight_face_quality_real_test
         tests/face_quality_real_test.cpp src/core/tasks_tracker.cpp src/core/hand_signals.cpp)
@@ -845,13 +865,6 @@ if(SIGHT_MEDIAPIPE_LIB AND SIGHT_MEDIAPIPE_FACE_MODEL AND SIGHT_MEDIAPIPE_POSE_M
                 "${SIGHT_MEDIAPIPE_FACE_MODEL}" "${SIGHT_MEDIAPIPE_TEST_RGBA}")
         set_tests_properties(sight_face_quality_real PROPERTIES TIMEOUT 35)
     endif()
-    add_executable(sight_tasks_real_inference
-        tests/tasks_tracking_inference_test.cpp src/core/tasks_tracker.cpp
-        src/core/hand_signals.cpp)
-    target_include_directories(sight_tasks_real_inference PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/external/mediapipe-tasks-legacy/include")
-    target_link_libraries(sight_tasks_real_inference PRIVATE dl)
     if(SIGHT_GESTURE_MODEL AND SIGHT_GESTURE_TEST_RGBA)
         add_test(NAME sight_tasks_hand_real_inference
             COMMAND sight_tasks_real_inference "${SIGHT_MEDIAPIPE_LIB}"
@@ -873,8 +886,6 @@ endif()
 
 # Optional 1.2.3 compatibility tests. Explicit and isolated: no model or
 # wheel download, no auto-upgrade, no changes to OBS user configuration.
-set(SIGHT_MEDIAPIPE_123_LIB "" CACHE FILEPATH
-    "Official MediaPipe 1.2.3 Linux x86_64 wheel libmediapipe.so for extra CTests")
 if(SIGHT_MEDIAPIPE_123_LIB)
     if(NOT EXISTS "${SIGHT_MEDIAPIPE_123_LIB}")
         message(FATAL_ERROR "MediaPipe 1.2.3 test runtime missing: ${SIGHT_MEDIAPIPE_123_LIB}")
@@ -891,11 +902,13 @@ if(SIGHT_MEDIAPIPE_123_LIB)
             else()
                 set(taskmodel "${SIGHT_MEDIAPIPE_POSE_MODEL}")
             endif()
-            add_test(NAME sight_tasks_123_${kind}_real_inference
-                COMMAND sight_tasks_real_inference "${SIGHT_MEDIAPIPE_123_LIB}" "${taskmodel}"
-                    "${SIGHT_MEDIAPIPE_TEST_RGBA}" "${kind}")
-            set_tests_properties(sight_tasks_123_${kind}_real_inference
-                PROPERTIES TIMEOUT 45)
+            if(taskmodel AND SIGHT_MEDIAPIPE_TEST_RGBA)
+                add_test(NAME sight_tasks_123_${kind}_real_inference
+                    COMMAND sight_tasks_real_inference "${SIGHT_MEDIAPIPE_123_LIB}" "${taskmodel}"
+                        "${SIGHT_MEDIAPIPE_TEST_RGBA}" "${kind}")
+                set_tests_properties(sight_tasks_123_${kind}_real_inference
+                    PROPERTIES TIMEOUT 45)
+            endif()
         endforeach()
         if(SIGHT_GESTURE_MODEL AND SIGHT_GESTURE_TEST_RGBA)
             add_test(NAME sight_tasks_123_hand_real_inference
@@ -905,6 +918,21 @@ if(SIGHT_MEDIAPIPE_123_LIB)
                 PROPERTIES TIMEOUT 45)
         endif()
     endif()
+endif()
+
+if(SIGHT_MEDIAPIPE_123_LIB AND EXISTS "${SIGHT_GESTURE_TEST_IMAGE}" AND SIGHT_GESTURE_MODEL AND
+   SIGHT_XVFB_RUN AND SIGHT_IMAGE_SOURCE_MODULE)
+    add_executable(sight_hand_gesture_gate_obs_test tests/verify-hand-gesture-gate-obs.cpp)
+    target_include_directories(sight_hand_gesture_gate_obs_test PRIVATE src "${SIGHT_OBS_INCLUDE}")
+    target_link_libraries(sight_hand_gesture_gate_obs_test PRIVATE "${SIGHT_OBS_LIBRARY}" Threads::Threads)
+    set(_hand_gate_config "${CMAKE_CURRENT_BINARY_DIR}/hand-gate-test-config")
+    file(MAKE_DIRECTORY "${_hand_gate_config}")
+    add_test(NAME sight_hand_gesture_gate_obs COMMAND "${SIGHT_XVFB_RUN}" -a
+        "$<TARGET_FILE:sight_hand_gesture_gate_obs_test>" "$<TARGET_FILE:live-latent-lab-sight>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data" "${SIGHT_IMAGE_SOURCE_MODULE}" "${SIGHT_GESTURE_TEST_IMAGE}"
+        "${SIGHT_GESTURE_MODEL}" "${SIGHT_MEDIAPIPE_123_LIB}" "${_hand_gate_config}")
+    set_tests_properties(sight_hand_gesture_gate_obs PROPERTIES TIMEOUT 35 RUN_SERIAL TRUE
+        ENVIRONMENT "XDG_CONFIG_HOME=${_hand_gate_config}")
 endif()
 
 # Real object detection is opt-in; weights/fixture are never installed

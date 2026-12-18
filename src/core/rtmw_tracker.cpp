@@ -16,7 +16,7 @@ bool valid_output(const std::vector<std::vector<float>>& out) {
 bool RtmwTracker::load(const std::string& model,const std::string& detector,
                        const std::string& mediapipe_runtime,RtmwPersonBackend backend,float person_confidence,
                        const std::filesystem::path& guard_dir,const std::string& retry_marker) {
-    ready_=false;error_.clear();interrupted_marker_.clear();runtime_.shutdown();detector_.unload();
+    subject_.reset();ready_=false;error_.clear();interrupted_marker_.clear();runtime_.shutdown();detector_.unload();
     // The pinned LiteRT 2.3.0 GPU backend has no explicit adapter selector.
     // Include the actual model/detector identity and selected detector mode;
     // a new file or pinned runtime version can be qualified independently.
@@ -56,7 +56,7 @@ bool RtmwTracker::load(const std::string& model,const std::string& detector,
 // The converted Nano graph accepts NHWC BGR 0..255 at 416 square and
 // returns raw anchor-major COCO heads, strides 8/16/32. The letterbox
 // is top-left aligned with gray bottom/right padding. Decode only person
-// candidates: the highest valid person wins, just like EfficientDet.
+// candidates; the same selection policy then runs for both backends.
 bool RtmwTracker::detect_people_gpu(const uint8_t* rgba,uint32_t w,uint32_t h,
                                     std::vector<ObjectDetection>& detections){
     detections.clear();
@@ -117,7 +117,7 @@ bool RtmwTracker::detect_people_gpu(const uint8_t* rgba,uint32_t w,uint32_t h,
     return true;
 }
 bool RtmwTracker::detect(const uint8_t* rgba,uint32_t w,uint32_t h,
-                          int64_t timestamp,TrackingData& result) {
+                          int64_t timestamp,TrackingData& result,RtmwPersonSelection selection) {
     result={};error_.clear();
     if(!ready_||!rgba||w<8||h<8||w>4096||h>4096){
         error_="Invalid RTMW input or unloaded tracker";return false;
@@ -128,13 +128,10 @@ bool RtmwTracker::detect(const uint8_t* rgba,uint32_t w,uint32_t h,
     } else if(!detector_.detect(rgba,w,h,timestamp,detections)){
         error_=detector_.last_error();return false;
     }
-    // Single-person selection; choose highest scored person, never a
-    // nonperson box or a full-frame fallback on detection loss.
-    const ObjectDetection* person=nullptr;
-    for(const auto& detection:detections)
-        if(detection.label=="person"&&(!person||detection.score>person->score))
-            person=&detection;
-    if(!person)return true;
+    const auto chosen=subject_.select(detections,timestamp,selection);
+    // Never reuse a stale crop or publish pose data on a missed match.
+    if(!chosen)return true;
+    const auto* person=&detections[*chosen];
     const float cx=(person->x+person->w*.5f)*w;
     const float cy=(person->y+person->h*.5f)*h;
     const float height=1.25f*std::max(person->h*h,person->w*w*float(H)/W);

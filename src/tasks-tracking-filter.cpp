@@ -1,3 +1,4 @@
+#include "core/gesture_gate.hpp"
 #include "common/backend-status.hpp"
 #include "common/model-diagnostics.hpp"
 #include "common/preferences.hpp"
@@ -49,6 +50,7 @@ namespace {
 constexpr const char *MODEL_PATH="model_path";
 constexpr const char *RTMW_DETECTOR="rtmw_person_detector";
 constexpr const char *RTMW_BACKEND="rtmw_detector_backend";
+constexpr const char *RTMW_SUBJECT="rtmw_subject_selection";
 constexpr const char *RUNTIME_PATH="mediapipe_runtime";
 constexpr const char *CADENCE="inference_cadence";
 constexpr const char *SMOOTH="temporal_blend";
@@ -129,6 +131,8 @@ constexpr const char* DETECTION_CONF="detection_confidence";
 constexpr const char* PRESENCE_CONF="presence_confidence";
 constexpr const char* TRACKING_CONF="tracking_confidence";
 constexpr const char* MAX_HANDS="max_hands";
+constexpr const char* GESTURE_FLOOR="gesture_min_score";
+constexpr const char* GESTURE_ALLOW="gesture_labels";
 constexpr const char* BLENDSHAPES="publish_blendshapes";
 constexpr const char* HEAD_TRANSFORM="publish_head_transform";
 constexpr const char* H_FACE_DETECT="face_detection_confidence";
@@ -140,11 +144,15 @@ constexpr const char* H_POSE_SUPPRESS="pose_suppression_threshold";
 constexpr const char* H_POSE_PRESENCE="pose_presence_confidence";
 constexpr const char* PERSON_CONF="person_confidence";
 constexpr const char* MAX_OBJECTS="max_objects";
+constexpr const char* OBJECT_CATEGORY_MODE="category_mode";
+constexpr const char* OBJECT_CATEGORIES="category_labels";
 struct NativeOptions {
     sight::TasksOptions tasks{};
     sight::HolisticOptions holistic{};
     float person_confidence=.35f;
     int max_objects=16;
+    sight::ObjectCategories object_categories;
+    sight::GestureGate gesture_gate;
     bool operator==(const NativeOptions&) const = default;
 };
 NativeOptions native_options(obs_data_t* d,Mode mode){
@@ -158,7 +166,10 @@ NativeOptions native_options(obs_data_t* d,Mode mode){
             out.tasks.blendshapes=obs_data_get_bool(d,BLENDSHAPES);
             out.tasks.head_transform=obs_data_get_bool(d,HEAD_TRANSFORM);
         }
-        if(mode==Mode::Hand)out.tasks.max_hands=int(std::clamp<int64_t>(obs_data_get_int(d,MAX_HANDS),1,2));
+        if(mode==Mode::Hand){
+            out.tasks.max_hands=int(std::clamp<int64_t>(obs_data_get_int(d,MAX_HANDS),1,2));
+            out.gesture_gate=sight::make_gesture_gate(obs_data_get_int(d,GESTURE_FLOOR),obs_data_get_string(d,GESTURE_ALLOW));
+        }
     }else if(mode==Mode::Holistic){
         out.holistic.face_detection=fraction(H_FACE_DETECT);
         out.holistic.face_suppression=fraction(H_FACE_SUPPRESS);
@@ -172,13 +183,19 @@ NativeOptions native_options(obs_data_t* d,Mode mode){
         out.person_confidence=float(std::clamp<int64_t>(obs_data_get_int(d,PERSON_CONF),25,95))/100.f;
     }else if(mode==Mode::Object){
         out.max_objects=int(std::clamp<int64_t>(obs_data_get_int(d,MAX_OBJECTS),1,16));
+        out.object_categories=sight::parse_object_categories(
+            obs_data_get_int(d,OBJECT_CATEGORY_MODE),obs_data_get_string(d,OBJECT_CATEGORIES));
     }
     return out;
 }
 void native_defaults(obs_data_t* d,Mode mode){
     if(mode==Mode::Face||mode==Mode::Body||mode==Mode::Hand){
         for(auto key:{DETECTION_CONF,PRESENCE_CONF,TRACKING_CONF})obs_data_set_default_int(d,key,50);
-        if(mode==Mode::Hand)obs_data_set_default_int(d,MAX_HANDS,2);
+        if(mode==Mode::Hand){
+            obs_data_set_default_int(d,MAX_HANDS,2);
+            obs_data_set_default_int(d,GESTURE_FLOOR,0);
+            obs_data_set_default_string(d,GESTURE_ALLOW,"");
+        }
         if(mode==Mode::Face){
             obs_data_set_default_bool(d,BLENDSHAPES,true);
             obs_data_set_default_bool(d,HEAD_TRANSFORM,true);
@@ -187,7 +204,11 @@ void native_defaults(obs_data_t* d,Mode mode){
         for(auto key:{H_FACE_DETECT,H_FACE_PRESENCE,H_HAND_LANDMARKS,H_POSE_DETECT,H_POSE_PRESENCE})obs_data_set_default_int(d,key,50);
         for(auto key:{H_FACE_SUPPRESS,H_POSE_SUPPRESS})obs_data_set_default_int(d,key,30);
         obs_data_set_default_bool(d,BLENDSHAPES,true);
-    }else if(mode==Mode::Object)obs_data_set_default_int(d,MAX_OBJECTS,16);
+    }else if(mode==Mode::Object){
+        obs_data_set_default_int(d,MAX_OBJECTS,16);
+        obs_data_set_default_int(d,OBJECT_CATEGORY_MODE,0);
+        obs_data_set_default_string(d,OBJECT_CATEGORIES,"");
+    }
     else if(mode==Mode::Rtmw)obs_data_set_default_int(d,PERSON_CONF,35);
 }
 void add_native_properties(obs_properties_t* p,Mode mode,const std::string& prefix){
@@ -203,7 +224,13 @@ void add_native_properties(obs_properties_t* p,Mode mode,const std::string& pref
         percent(DETECTION_CONF,"Detection confidence (%)");
         percent(PRESENCE_CONF,"Landmark presence confidence (%)");
         percent(TRACKING_CONF,"Tracking confidence (%)");
-        if(mode==Mode::Hand)obs_properties_add_int(p,(prefix+MAX_HANDS).c_str(),"Maximum hands",1,2,1);
+        if(mode==Mode::Hand){
+            obs_properties_add_int(p,(prefix+MAX_HANDS).c_str(),"Maximum hands",1,2,1);
+            auto* floor=obs_properties_add_int_slider(p,(prefix+GESTURE_FLOOR).c_str(),"Minimum gesture score (%)",0,100,1);
+            obs_property_set_long_description(floor,"Suppresses the gesture name below this score. Hand landmarks and raw scores are unchanged.");
+            auto* allowed=obs_properties_add_text(p,(prefix+GESTURE_ALLOW).c_str(),"Allowed gesture labels",OBS_TEXT_DEFAULT);
+            obs_property_set_long_description(allowed,"Exact comma-separated classifier names (e.g. Thumb_Up, Victory). Blank allows all; a malformed list suppresses names.");
+        }
         if(mode==Mode::Face){
             flags(BLENDSHAPES,"Publish expression scores");
             flags(HEAD_TRANSFORM,"Publish head transform");
@@ -217,7 +244,16 @@ void add_native_properties(obs_properties_t* p,Mode mode,const std::string& pref
         percent(H_POSE_SUPPRESS,"Pose suppression threshold (%)");
         percent(H_POSE_PRESENCE,"Pose presence confidence (%)");
         flags(BLENDSHAPES,"Publish expression scores");
-    }else if(mode==Mode::Object)obs_properties_add_int(p,(prefix+MAX_OBJECTS).c_str(),"Maximum detected objects",1,16,1);
+    }else if(mode==Mode::Object){
+        obs_properties_add_int(p,(prefix+MAX_OBJECTS).c_str(),"Maximum detected objects",1,16,1);
+        auto* mode_prop=obs_properties_add_list(p,(prefix+OBJECT_CATEGORY_MODE).c_str(),
+            "Object categories",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(mode_prop,"All",0);
+        obs_property_list_add_int(mode_prop,"Only listed labels",1);
+        obs_property_list_add_int(mode_prop,"Exclude listed labels",2);
+        auto* labels=obs_properties_add_text(p,(prefix+OBJECT_CATEGORIES).c_str(),"Category labels",OBS_TEXT_DEFAULT);
+        obs_property_set_long_description(labels,"Comma-separated, exact detector labels (e.g. person, bicycle). Filtering happens before the detection limit and tracking. An empty filtered list is invalid; choose All to clear it.");
+    }
     else if(mode==Mode::Rtmw)percent(PERSON_CONF,"Person detector confidence (%)",25,95);
 }
 struct TrackingFilter {
@@ -251,6 +287,7 @@ struct TrackingFilter {
     std::string interrupted_marker,retry_marker;
     uint64_t retry_generation=0;
     int requested_detector_backend=0;
+    std::atomic<int> rtmw_subject{0};
     NativeOptions requested_options{};
     uint64_t generation=0;
     std::atomic<uint64_t> dedup_epoch{0};
@@ -352,6 +389,7 @@ void worker_main(TrackingFilter *f) {
     sight::ObjectDetector object_detector;
     std::unique_ptr<sight::RfdetrDetector> rfdetr_detector;
     int rfdetr_max_results=16;
+    sight::ObjectCategories rfdetr_categories;
     sight::ObjectTracks object_tracks;
     sight::HolisticOverlayStabilizer holistic_stabilizer;
     uint64_t applied_stability_epoch=0;
@@ -455,6 +493,11 @@ void worker_main(TrackingFilter *f) {
                 try{
                     rfdetr_detector=std::make_unique<sight::RfdetrDetector>();
                     rfdetr_max_results=native.max_objects;
+                    rfdetr_categories=native.object_categories;
+                    if(!rfdetr_categories.valid){
+                        load_error="Enter nonempty comma-separated object category labels";
+                        rfdetr_detector.reset();return false;
+                    }
                     if(rfdetr_detector->load(model,model+".labels.txt",true))return true;
                     load_error=rfdetr_detector->error();
                 }catch(const std::exception& e){load_error=e.what();}
@@ -466,7 +509,7 @@ void worker_main(TrackingFilter *f) {
                 ? load_rtmw() :
 #endif
                 objects
-                ? (use_rfdetr?load_rfdetr():object_detector.load(lib,model,float(f->object_score.load())/100.f,native.max_objects))
+                ? (use_rfdetr?load_rfdetr():object_detector.load(lib,model,float(f->object_score.load())/100.f,native.max_objects,native.object_categories))
                 : holistic
                     ? holistic_tracker.load(lib,model,f->holistic_person_mask.load(),native.holistic)
                     : tracker.load(lib,model,kind,native.tasks));
@@ -568,6 +611,9 @@ void worker_main(TrackingFilter *f) {
         if(dedup_epoch!=policy_epoch || dedup_generation!=generation ||
            dedup_native_w!=native_w || dedup_native_h!=native_h || dedup_source!=frame_source) {
             frame_dedup.reset();
+#ifdef SIGHT_HAVE_RTMW
+            if(rtmw_tracker)rtmw_tracker->reset_subject();
+#endif
             dedup_epoch=policy_epoch;
             dedup_generation=generation;
             dedup_native_w=native_w;
@@ -602,11 +648,14 @@ void worker_main(TrackingFilter *f) {
 #ifdef SIGHT_HAVE_RTMW
         if(kind==sight::TrackingKind::WholeBody) {
             sight::TrackingData result;
-            const bool success=rtmw_tracker->detect(frame.data(),w,h,next_timestamp,result);
+            const int subject=f->rtmw_subject.load();
+            const bool success=rtmw_tracker->detect(frame.data(),w,h,next_timestamp,result,
+                static_cast<sight::RtmwPersonSelection>(subject));
             const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-before).count();
             std::lock_guard lock(f->input_mutex);
             if(generation!=f->generation||!f->model_ready)continue;
             f->backend_status.health.record(success,elapsed,Clock::now());
+            if(policy_epoch!=f->dedup_epoch.load()){f->wants_frame=true;continue;}
             if(!success) {
                 withdraw_channels(f);
                 frame_dedup.reset();
@@ -640,7 +689,7 @@ void worker_main(TrackingFilter *f) {
         if(objects) {
             std::vector<sight::ObjectDetection> detected;
             const bool success=rfdetr_detector
-                ?rfdetr_detector->detect(frame.data(),w,h,float(f->object_score.load())/100.f,detected,rfdetr_max_results)
+                ?rfdetr_detector->detect(frame.data(),w,h,float(f->object_score.load())/100.f,detected,rfdetr_max_results,rfdetr_categories)
                 :object_detector.detect(frame.data(),w,h,next_timestamp,detected);
             const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-before).count();
             std::lock_guard input_lock(f->input_mutex);
@@ -832,6 +881,7 @@ void worker_main(TrackingFilter *f) {
                 // with coordinates from the opposite side.
                 sight::smooth_hands_by_handedness(
                     landmarks.hands,previous_hands,f->smoothing/100.f);
+                for(auto& hand:landmarks.hands)f->requested_options.gesture_gate.apply(hand);
                 landmarks.landmarks=landmarks.hands.empty() ?
                     std::vector<sight::TrackedPoint>{}:landmarks.hands[0].landmarks;
             }
@@ -934,6 +984,8 @@ void* create_common(obs_data_t *settings, obs_source_t *source,Mode selected) {
     f->requested_library=library?library:"";
     f->requested_detector=obs_data_get_string(settings,RTMW_DETECTOR);
     f->requested_detector_backend=int(std::clamp<int64_t>(obs_data_get_int(settings,RTMW_BACKEND),0,2));
+    const auto subject=obs_data_get_int(settings,RTMW_SUBJECT);
+    f->rtmw_subject=subject>=0&&subject<=2?int(subject):0;
     f->capture_edge=input_edge(obs_data_get_int(settings,EDGE));
     f->capture_cadence=cadence(obs_data_get_int(settings,CADENCE));
     f->perceptual_dedup=!objects && obs_data_get_bool(settings,PERCEPTUAL_DEDUP);
@@ -1060,6 +1112,15 @@ void update_mode(TrackingFilter* f,obs_data_t *settings,Mode selected) {
         // Native graph output layout is fixed at graph creation, so
         // toggling the mask requires reloading the same .task model.
         const bool mode_changed=selected!=f->mode;
+        const auto subject=obs_data_get_int(settings,RTMW_SUBJECT);
+        const int policy=selected==Mode::Rtmw&&subject>=0&&subject<=2?int(subject):0;
+        const bool subject_changed=f->rtmw_subject.exchange(policy)!=policy;
+        if(subject_changed){
+            withdraw_channels(f);++f->dedup_epoch;f->reset_overlay=true;
+            if(f->model_ready)f->wants_frame=true;
+            std::lock_guard output_lock(f->output_mutex);
+            f->overlay.clear();f->new_overlay=false;
+        }
         if(mode_changed){
             f->model_ready=false;f->wants_frame=false;
             withdraw_channels(f);
@@ -1207,6 +1268,7 @@ void defaults_rtmw(obs_data_t* settings) {
     const bool gpu_model=!dir.empty()&&std::filesystem::is_regular_file(yolo,ec)&&!ec;
     obs_data_set_default_string(settings,RTMW_DETECTOR,dir.empty()?"":gpu_model?yolo.c_str():(dir+"/efficientdet_lite0.tflite").c_str());
     obs_data_set_default_int(settings,RTMW_BACKEND,0);
+    obs_data_set_default_int(settings,RTMW_SUBJECT,0);
     obs_data_set_default_string(settings,CHANNEL,"wholebody");
     obs_data_set_default_int(settings,CADENCE,1);
     native_defaults(settings,Mode::Rtmw);
@@ -1225,6 +1287,11 @@ void add_rtmw_properties(obs_properties_t* p,const std::string& prefix) {
     auto* detector=obs_properties_add_path(p,key(RTMW_DETECTOR).c_str(),"Person detector model",OBS_PATH_FILE,"TFLite model (*.tflite)",dir.c_str());
     sight_diagnostics::add<sight_diagnostics::Format::Tflite>(p,detector);
     obs_property_set_long_description(detector,"Use the qualified YOLOX-Nano 416x416 raw-head LiteRT model or a compatible MediaPipe detector. Changing backend/model reloads the tracker.");
+    auto* subject=obs_properties_add_list(p,key(RTMW_SUBJECT).c_str(),"Subject selection",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(subject,"Highest detection confidence",0);
+    obs_property_list_add_int(subject,"Nearest frame center",1);
+    obs_property_list_add_int(subject,"Lock subject until lost",2);
+    obs_property_set_long_description(subject,"Lock starts with the nearest person and follows the motion of their box. During brief detection loss it publishes no pose; after 750 ms it reacquires from the center. Similar or fully overlapping boxes cannot guarantee identity.");
     auto* runtime=obs_properties_add_path(p,key(RUNTIME_PATH).c_str(),"MediaPipe 1.2.3 runtime (CPU detector only)",OBS_PATH_FILE,"Shared library (*.so)",sight_preferences::browse(std::filesystem::path(own_library_path()).parent_path().string(),true).c_str());
     sight_diagnostics::add<sight_diagnostics::Format::OptionalMediaPipe>(p,runtime);
     auto* edge=obs_properties_add_list(p,key(EDGE).c_str(),"Tracking input resolution",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
@@ -1376,8 +1443,8 @@ void add_properties(obs_properties_t* p,obs_data_t* settings,Mode mode,const std
 
     add_native_properties(p,mode,prefix);
 }
-constexpr const char* string_keys[]={MODEL_PATH,RUNTIME_PATH,RTMW_DETECTOR,CHANNEL,FACE_CHANNEL,BODY_CHANNEL,HAND_CHANNEL};
-constexpr const char* int_keys[]={CADENCE,SMOOTH,EDGE,FACE_QUALITY,HOLISTIC_OVERLAY_MODE,STABILITY_MODE,MIN_CONFIDENCE,OBJECT_SCORE,RTMW_BACKEND,DETECTION_CONF,PRESENCE_CONF,TRACKING_CONF,MAX_HANDS,H_FACE_DETECT,H_FACE_SUPPRESS,H_FACE_PRESENCE,H_HAND_LANDMARKS,H_POSE_DETECT,H_POSE_SUPPRESS,H_POSE_PRESENCE,PERSON_CONF,MAX_OBJECTS};
+constexpr const char* string_keys[]={MODEL_PATH,RUNTIME_PATH,RTMW_DETECTOR,CHANNEL,FACE_CHANNEL,BODY_CHANNEL,HAND_CHANNEL,OBJECT_CATEGORIES,GESTURE_ALLOW};
+constexpr const char* int_keys[]={CADENCE,SMOOTH,EDGE,FACE_QUALITY,HOLISTIC_OVERLAY_MODE,STABILITY_MODE,MIN_CONFIDENCE,OBJECT_SCORE,RTMW_BACKEND,DETECTION_CONF,PRESENCE_CONF,TRACKING_CONF,MAX_HANDS,H_FACE_DETECT,H_FACE_SUPPRESS,H_FACE_PRESENCE,H_HAND_LANDMARKS,H_POSE_DETECT,H_POSE_SUPPRESS,H_POSE_PRESENCE,PERSON_CONF,MAX_OBJECTS,OBJECT_CATEGORY_MODE,GESTURE_FLOOR};
 constexpr const char* bool_keys[]={DRAW_OVERLAY,FADE_LOST,PERSON_MASK,BLENDSHAPES,HEAD_TRANSFORM,PERCEPTUAL_DEDUP};
 void mode_defaults(obs_data_t* d,Mode mode){
     switch(mode){
@@ -1397,6 +1464,9 @@ void unified_defaults(obs_data_t* d){
     const auto managed=sight_preferences::tracking_runtime_override();
     for(auto mode:sight::tracking_modes){
         auto* tmp=obs_data_create();mode_defaults(tmp,mode);
+        if(mode==Mode::Rtmw)
+            obs_data_set_default_int(d,sight::tracking_mode_key(mode,RTMW_SUBJECT).c_str(),
+                obs_data_get_int(tmp,RTMW_SUBJECT));
         for(auto k:string_keys)if(obs_data_has_default_value(tmp,k))
             obs_data_set_default_string(d,sight::tracking_mode_key(mode,k).c_str(),
                 std::strcmp(k,RUNTIME_PATH)==0&&!managed.empty()?managed.c_str():obs_data_get_string(tmp,k));
@@ -1410,6 +1480,8 @@ void unified_defaults(obs_data_t* d){
 obs_data_t* unified_selection(obs_data_t* d,Mode mode){
     auto* tmp=obs_data_create();
     if(mode==Mode::None)return tmp;
+    if(mode==Mode::Rtmw)
+        obs_data_set_int(tmp,RTMW_SUBJECT,obs_data_get_int(d,sight::tracking_mode_key(mode,RTMW_SUBJECT).c_str()));
     for(auto k:string_keys)
         obs_data_set_string(tmp,k,obs_data_get_string(d,sight::tracking_mode_key(mode,k).c_str()));
     const auto managed=sight_preferences::tracking_runtime_override();

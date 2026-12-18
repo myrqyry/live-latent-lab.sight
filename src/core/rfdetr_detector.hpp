@@ -1,3 +1,4 @@
+#include "object_categories.hpp"
 #pragma once
 // Native adapter for the onnx-community RF-DETR Nano export:
 // RGB [0,1], 384x384 stretch, normalized cxcywh and raw COCO logits.
@@ -69,8 +70,9 @@ public:
     }
     // A single worker owns the session and scratch tensor.
     bool detect(const uint8_t* rgba,unsigned w,unsigned h,float threshold,
-                std::vector<ObjectDetection>& out,int max_results=16){
+                std::vector<ObjectDetection>& out,int max_results=16,const ObjectCategories& categories={}){
         out.clear();error_.clear();
+        if(!categories.valid){error_="Enter nonempty comma-separated object category labels";return false;}
         if(!session_||!rgba||w<8||h<8||w>4096||h>4096||
            !std::isfinite(threshold)||threshold<.25f||threshold>1.f||
            max_results<1||max_results>16){
@@ -111,7 +113,7 @@ public:
             for(int q=0;q<queries;++q)
                 for(int c=1;c<classes;++c){
                     const float z=logits[q*classes+c];
-                    if(!labels_[c].empty()&&std::isfinite(z)&&z>=cutoff)
+                    if(!labels_[c].empty()&&categories.accepts(labels_[c])&&std::isfinite(z)&&z>=cutoff)
                         candidates.push_back({z,q,c});
                 }
             std::stable_sort(candidates.begin(),candidates.end(),

@@ -80,11 +80,34 @@ int main(int argc,char** argv){
     const char* desc=status?obs_property_description(status):nullptr;
     const bool cuda=desc&&std::string(desc).find("ONNX Runtime CUDA")!=std::string::npos;
     obs_properties_destroy(props);
+    bool category_ok=true;
+    {
+        d=obs_source_get_settings(f);
+        obs_data_set_int(d,"object_max_objects",1);
+        obs_data_set_int(d,"object_category_mode",1);
+        obs_data_set_string(d,"object_category_labels","dog");
+        obs_source_update(f,d);obs_data_release(d);
+        category_ok=false;
+        const auto deadline=std::chrono::steady_clock::now()+10s;
+        do{
+            render(source);
+            calldata_t snapshot{};
+            const bool ok=proc_handler_call(obs_source_get_proc_handler(f),"sight_object_read_v1",&snapshot);
+            const char* json=calldata_string(&snapshot,"objects_json");
+            category_ok=ok&&calldata_bool(&snapshot,"available")&&calldata_int(&snapshot,"count")==1&&
+                json&&std::string(json).find("dog")!=std::string::npos&&
+                std::string(json).find("bicycle")==std::string::npos;
+            calldata_free(&snapshot);
+            if(category_ok)break;
+            std::this_thread::sleep_for(33ms);
+        }while(std::chrono::steady_clock::now()<deadline);
+        std::cout<<"SIGHT_OBS_CATEGORY_FILTER_BEFORE_CAP pass="<<category_ok<<"\n";
+    }
     d=obs_data_create();obs_data_set_string(d,"object_model_path","/missing/model.onnx");
     obs_source_update(f,d);obs_data_release(d);
     const bool stale_cleared=wait(source,f,false);
     obs_source_dec_showing(source);obs_source_filter_remove(source,f);
     obs_source_release(f);obs_source_release(source);obs_shutdown();
     std::cout<<"detected="<<detected<<" cuda="<<cuda<<" stale_cleared="<<stale_cleared<<"\n";
-    return detected&&cuda&&stale_cleared?0:1;
+    return category_ok&&detected&&cuda&&stale_cleared?0:1;
 }

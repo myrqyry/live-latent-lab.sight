@@ -1,6 +1,7 @@
 #pragma once
 #include "litert_runtime.hpp"
 #include "object_detector.hpp"
+#include "rtmw-person-selection.hpp"
 #include "tasks_tracker.hpp"
 #include <string>
 #include <vector>
@@ -16,7 +17,8 @@ public:
               RtmwPersonBackend backend=RtmwPersonBackend::EfficientDet,float person_confidence=.35f,
               const std::filesystem::path& guard_dir={},const std::string& retry_marker={});
     bool detect(const uint8_t* rgba,uint32_t w,uint32_t h,int64_t timestamp,
-                TrackingData& result);
+                TrackingData& result, RtmwPersonSelection selection=RtmwPersonSelection::HighestConfidence);
+    void reset_subject(){subject_.reset();}
     bool ready() const {return ready_;}
     const std::string& last_error() const {return error_;}
     const std::string& interrupted_marker()const{return interrupted_marker_;}
@@ -24,6 +26,7 @@ public:
 private:
     lll::LiteRtRuntime runtime_;
     ObjectDetector detector_;
+    RtmwPersonSelector subject_;
     std::vector<float> input_, detector_input_, detector_output_;
     std::string detector_model_;
     RtmwPersonBackend backend_=RtmwPersonBackend::EfficientDet;

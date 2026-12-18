@@ -41,6 +41,24 @@ int main(int argc,char** argv){
     // than a mock detector that fabricates a generic "object" box.
     assert(labels.count("cat") || labels.count("dog"));
     assert(!detector.detect(rgba.data(),w,h,149,predictions));
+    // Choose a real lower-ranked distinct class; applying a one-result cap
+    // before the category policy would hide it behind the original winner.
+    assert(detector.load(argv[1],argv[2],.35f,1));
+    assert(detector.detect(rgba.data(),w,h,1,predictions)&&predictions.size()==1);
+    const auto winner=predictions.front().label;
+    assert(detector.load(argv[1],argv[2]));
+    assert(detector.detect(rgba.data(),w,h,1,predictions));
+    std::string alternate;
+    for(const auto& p:predictions)if(p.label!=winner){alternate=p.label;break;}
+    assert(!alternate.empty());
+    assert(detector.load(argv[1],argv[2],.35f,1,sight::parse_object_categories(1," "+alternate+" ")));
+    assert(detector.detect(rgba.data(),w,h,1,predictions)&&predictions.size()==1&&predictions.front().label==alternate);
+    assert(detector.load(argv[1],argv[2],.35f,1,sight::parse_object_categories(2,winner)));
+    assert(detector.detect(rgba.data(),w,h,1,predictions)&&predictions.size()==1&&predictions.front().label!=winner);
+    assert(detector.load(argv[1],argv[2],.35f,1,sight::parse_object_categories(1,"sight_unknown_label")));
+    assert(detector.detect(rgba.data(),w,h,1,predictions)&&predictions.empty());
+    assert(!detector.load(argv[1],argv[2],.35f,1,sight::parse_object_categories(1,"dog,")));
+    std::cout<<"SIGHT_OBJECT_NATIVE_CATEGORY_BEFORE_CAP winner="<<winner<<" alternate="<<alternate<<" PASS=1\n";
     detector.unload();
     assert(!detector.ready());
     std::cout<<"SIGHT_NATIVE_OBJECT_DETECTOR_REAL_PASS=YES\n";

@@ -120,6 +120,18 @@ int main(int argc,char** argv){
         std::cerr<<"wide letterbox error "<<(compared?error/compared:1)<<" count "<<compared<<"\n";return 14;
     }
     if(tracker.compilation_count()!=expected_compiles)return 15;
+    // Both alternate selections exercise the same trained detector and pose
+    // sessions. A black interstitial must not emit old pose data.
+    using Selection=sight::RtmwPersonSelection;
+    const auto lock=Selection::LockSubject;
+    if(!tracker.detect(pixels.data(),w,h,700,result,Selection::NearestCenter)||result.landmarks.size()!=133)return 32;
+    if(!tracker.detect(pixels.data(),w,h,733,result,lock)||result.landmarks.size()!=133)return 33;
+    if(!tracker.detect(shifted.data(),w,h,766,result,lock)||result.landmarks.size()!=133)return 34;
+    if(!tracker.detect(empty.data(),w,h,799,result,lock)||!result.landmarks.empty())return 35;
+    if(!tracker.detect(shifted.data(),w,h,832,result,lock)||result.landmarks.size()!=133)return 36;
+    if(tracker.compilation_count()!=expected_compiles)return 37;
+    std::cout<<"RTMW_SUBJECT_POLICY_GPU_PASS center=1 lock=1 loss=1 recovery=1 compile_count="<<tracker.compilation_count()<<"\n";
+
     std::sort(times.begin(),times.end());
     std::cout<<"SIGHT_RTMW_PERSON_GPU_NATIVE_20261118_R62 points=133 confident="<<confident
              <<" shift="<<sum/count<<" loss=1 recovery=1 compile_count="<<tracker.compilation_count()
