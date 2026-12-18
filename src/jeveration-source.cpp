@@ -1,12 +1,22 @@
 #include "common/preferences.hpp"
 #include <obs-module.h>
 #include "engines/jeveration_worker.hpp"
+#include "engines/jeveration_image_io.hpp"
 #include "core/sight_still_map_v1.h"
 #include "core/generative_presets.hpp"
 #include <random>
 #include <mutex>
 #include <limits>
 #include <charconv>
+#ifdef SIGHT_JEVERATION_QT_PREVIEW
+#include <QApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QLabel>
+#include <QPixmap>
+#include <QThread>
+#include <QVBoxLayout>
+#endif
 
 namespace {
 using namespace lll::engines::jeveration;
@@ -111,6 +121,97 @@ bool refresh(obs_properties_t* props,obs_property_t*,void* opaque){
 
     return true;
 }
+constexpr const char* setup_unchecked="Selected files not yet checked. This is separate from worker status.";
+bool clear_setup_check(obs_properties_t* props,obs_property_t*,obs_data_t*){
+    auto*label=obs_properties_get(props,"setup_status");
+    if(!label)return false;
+    obs_property_set_description(label,setup_unchecked);
+    obs_property_text_set_info_type(label,OBS_TEXT_INFO_NORMAL);
+    return true;
+}
+bool check_setup(obs_properties_t* props,obs_property_t*,void* opaque){
+    auto*label=obs_properties_get(props,"setup_status");
+    if(!opaque||!label)return false;
+    auto&d=*static_cast<Source*>(opaque);
+    std::string mode,base,conditional,dense,image;
+    bool bundle=false;
+    {
+        std::lock_guard lock(d.settings_mutex);
+        mode=d.mode;base=d.directory;conditional=d.conditional_directory;
+        dense=d.dense_directory;image=d.source_image;bundle=d.bundle;
+    }
+    std::string issue;
+    try {
+        const auto use=dense_task_for_mode(mode)?SetupMode::dense:task_for_mode(mode)?SetupMode::conditional:SetupMode::text;
+        if(base.empty())issue="Choose the base model folder";
+        else if(use==SetupMode::conditional&&!bundle&&conditional.empty())issue="Choose the conditional model folder";
+        else if(use==SetupMode::dense&&!bundle&&dense.empty())issue="Choose the dense analysis folder";
+        else if(use==SetupMode::text&&mode!="text")issue="Unsupported mode";
+        else issue=model_files_issue(base,resolve_model_roots(base,conditional,dense,bundle),use);
+        if(issue.empty()&&use!=SetupMode::text){
+            std::error_code ec;
+            if(image.empty()||!std::filesystem::is_regular_file(std::filesystem::u8path(image),ec))
+                issue="Choose a local source image";
+        }
+    }catch(const std::exception&){issue="Could not inspect the selected local files";}
+    const auto text=issue.empty()?
+        "Required files match the pinned sizes. The worker still checks digests, input image and CUDA compatibility when started.":
+        "Setup check: "+issue+".";
+    obs_property_set_description(label,text.c_str());
+    obs_property_text_set_info_type(label,issue.empty()?OBS_TEXT_INFO_NORMAL:OBS_TEXT_INFO_WARNING);
+    return true;
+}
+#ifdef SIGHT_JEVERATION_QT_PREVIEW
+bool has_preview_ui(){
+    return qobject_cast<QApplication*>(QCoreApplication::instance())!=nullptr;
+}
+bool preview_input(obs_properties_t* props,obs_property_t*,void* opaque){
+    auto* app=qobject_cast<QApplication*>(QCoreApplication::instance());
+    if(!opaque||!app||QThread::currentThread()!=app->thread())return false;
+    auto&d=*static_cast<Source*>(opaque);
+    std::string mode,path;
+    {
+        std::lock_guard lock(d.settings_mutex);
+        mode=d.mode;path=d.source_image;
+    }
+    const auto task=task_for_mode(mode);
+    const bool dense=dense_task_for_mode(mode).has_value();
+    if(!task&&!dense)return false;
+    try{
+        if(path.empty())throw std::runtime_error("Choose a local source image first");
+        // The same size/encoding and colorization rules as actual inference.
+        // No job, model weights, GPU context or file write is involved.
+        SourceRgb rgb;
+        if(dense)rgb=read_dense_rgb(std::filesystem::u8path(path));
+        else rgb={condition_source_rgb(*task,read_source_rgb(std::filesystem::u8path(path))),512,512};
+        const QImage input(rgb.pixels.data(),rgb.width,rgb.height,rgb.width*3,QImage::Format_RGB888);
+        QDialog dialog(QApplication::activeWindow());
+        dialog.setObjectName("sight-jeveration-input-preview");
+        dialog.setWindowTitle("Jeveration input preview");
+        auto*layout=new QVBoxLayout(&dialog);
+        const char* guidance=dense?"Dense analysis keeps the source aspect and map dimensions.":*task==EditTask::edge?
+            "Use a light edge map on black. This mode does not detect edges.":*task==EditTask::depth?
+            "Use a prepared depth map, bright for near and dark for far. This mode does not estimate depth.":
+            *task==EditTask::colorize?"The model receives this grayscale input.":"The model receives these RGB pixels.";
+        auto* text=new QLabel(QStringLiteral("%1 × %2. %3").arg(rgb.width).arg(rgb.height).arg(QString::fromUtf8(guidance)),&dialog);
+        text->setTextFormat(Qt::PlainText);text->setWordWrap(true);text->setMaximumWidth(512);layout->addWidget(text);
+        auto* preview=new QLabel(&dialog);
+        preview->setObjectName("sight-jeveration-input-image");
+        preview->setPixmap(QPixmap::fromImage(input.scaled(512,440,Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+        preview->setAlignment(Qt::AlignCenter);layout->addWidget(preview);
+        auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);
+        QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);layout->addWidget(buttons);
+        dialog.exec();
+        return false;
+    }catch(const std::exception&e){
+        auto*label=obs_properties_get(props,"setup_status");
+        const auto message=std::string("Input preview: ")+e.what()+".";
+        obs_property_set_description(label,message.c_str());
+        obs_property_text_set_info_type(label,OBS_TEXT_INFO_WARNING);
+        return true;
+    }
+}
+#endif
 bool generate(obs_properties_t* props,obs_property_t* p,void* opaque){
     if(!opaque)return false;
     auto& d=*static_cast<Source*>(opaque);
@@ -181,6 +282,10 @@ void edit_visibility(obs_properties_t* p,std::string_view mode,bool bundle){
     auto* image=obs_properties_get(p,"source_image");
     auto* prompt=obs_properties_get(p,"prompt");
     obs_property_set_visible(image,dense||task.has_value());
+#ifdef SIGHT_JEVERATION_QT_PREVIEW
+    if(auto*preview=obs_properties_get(p,"preview_input"))
+        obs_property_set_visible(preview,dense||task.has_value());
+#endif
     obs_property_set_visible(prompt,!dense&&task!=EditTask::colorize);
     obs_property_set_visible(obs_properties_get(p,"seed"),!dense);
     obs_property_set_description(obs_properties_get(p,"generate"),obs_module_text(dense?"Jeveration.Analyze":"Jeveration.Generate"));
@@ -198,7 +303,7 @@ void edit_visibility(obs_properties_t* p,std::string_view mode,bool bundle){
 bool mode_changed(obs_properties_t* p,obs_property_t*,obs_data_t* settings){
     obs_data_set_string(settings,"prompt_preset","");
     edit_visibility(p,obs_data_get_string(settings,"mode"),obs_data_get_bool(settings,"complete_bundle"));
-    return true;
+    return clear_setup_check(p,nullptr,settings);
 }
 obs_properties_t* properties(void* opaque){
     auto* p=obs_properties_create();
@@ -218,11 +323,19 @@ obs_properties_t* properties(void* opaque){
     obs_properties_add_path(p,"conditional_directory",obs_module_text("Jeveration.ConditionalDirectory"),OBS_PATH_DIRECTORY,nullptr,sight_preferences::directory().c_str());
     obs_properties_add_path(p,"dense_directory",obs_module_text("Jeveration.DenseDirectory"),OBS_PATH_DIRECTORY,nullptr,sight_preferences::directory().c_str());
     obs_properties_add_path(p,"source_image",obs_module_text("Jeveration.SourceImage"),OBS_PATH_FILE,"Images (*.png *.jpg *.jpeg)",nullptr);
+#ifdef SIGHT_JEVERATION_QT_PREVIEW
+    if(has_preview_ui())obs_properties_add_button2(p,"preview_input","Preview source image…",preview_input,nullptr);
+#endif
     auto* preset=obs_properties_add_list(p,"prompt_preset","Apply prompt preset",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
     obs_property_set_modified_callback(preset,sight::generative::apply_prompt);
     obs_properties_add_text(p,"prompt",obs_module_text("Jeveration.Prompt"),OBS_TEXT_MULTILINE);
     obs_properties_add_text(p,"seed",obs_module_text("Jeveration.Seed"),OBS_TEXT_DEFAULT);
     obs_properties_add_text(p,"capability",obs_module_text("Jeveration.Capability"),OBS_TEXT_INFO);
+    auto* setup=obs_properties_add_text(p,"setup_status",setup_unchecked,OBS_TEXT_INFO);
+    obs_property_text_set_info_word_wrap(setup,true);
+    obs_properties_add_button2(p,"check_setup","Check selected files",check_setup,nullptr);
+    for(const char* key:{"model_directory","conditional_directory","dense_directory","source_image"})
+        obs_property_set_modified_callback(obs_properties_get(p,key),clear_setup_check);
     obs_properties_add_text(p,"status","Ready",OBS_TEXT_INFO);
     obs_properties_add_button2(p,"generate",obs_module_text("Jeveration.Generate"),generate,nullptr);
     obs_properties_add_button2(p,"cancel",obs_module_text("Jeveration.Cancel"),cancel,nullptr);
@@ -248,7 +361,8 @@ obs_properties_t* properties(void* opaque){
     tip(p,"cancel","Request cancellation at a graph boundary or during map export. Last successful output is kept.");
     tip(p,"export_path","Choose a new .npy destination. Existing files are never replaced; the filesystem must support hard links.");
     tip(p,"export_map","Save the original-size numerical map from the last completed analysis, without new inference or GPU readback.");
-    tip(p,"refresh","Refresh the worker status without starting another job.");
+    tip(p,"check_setup","Check the applied local paths and file sizes for this mode, without loading weights, downloading, or starting inference.");
+    tip(p,"refresh","Refresh the worker status and last generation seed without starting another job.");
     edit_visibility(p,selected,bundled);
     return p;
 }

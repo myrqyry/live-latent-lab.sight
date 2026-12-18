@@ -26,6 +26,12 @@ reads the last successful still/map pair from that same source for
 class isolation, fog, or directional relighting. This is still-image
 analysis, not live-video tracking.
 
+In a Qt build, **Preview source image…** shows what the local decoder
+prepares without loading weights or running inference. Colorization
+previews the grayscale input; edge and depth modes show the supplied
+maps, not maps derived from a photo. Dense analysis preserves aspect
+ratio. **Check setup** verifies the assets selected by the current mode.
+
 Sight does not download or bundle models, test images, or a CUDA
 runtime pack. The original [Jeveration project](https://github.com/Carol-lyh/Jeveration)
 and ONNX exporter document the models and underlying component terms.

@@ -130,6 +130,62 @@ void verify_map(obs_source_t* source,uint32_t task,uint64_t sequence,const std::
     sight_still_map_view_v1 wrong{99,sizeof(wrong)};
     require(!read_map(source,wrong),"unsupported ABI accepted");
 }
+void verify_setup_check(){
+    namespace fs=std::filesystem;
+    struct Asset { const char* path; uint64_t bytes; const char* digest; bool git_blob; };
+    constexpr Asset base_assets[]{
+#include "engines/jeveration_assets.inc"
+    };
+    const auto root=fs::path(std::getenv("SIGHT_SMOKE_MODULE_CONFIG_ROOT"))/
+        ("jeveration-setup-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}
+    } cleanup{root};
+    auto data=std::unique_ptr<obs_data_t,decltype(&obs_data_release)>(obs_data_create(),obs_data_release);
+    auto* d=data.get();
+    const auto source=std::unique_ptr<obs_source_t,decltype(&obs_source_release)>(
+        obs_source_create_private("lll.sight.jeveration","Jeveration setup fixture",d),obs_source_release);
+    require(bool(source),"setup source unavailable");
+    auto check=[&]{
+        Properties p(obs_source_properties(source.get()),obs_properties_destroy);
+        auto* b=obs_properties_get(p.get(),"check_setup");
+        auto* label=obs_properties_get(p.get(),"setup_status");
+        require(b&&label,"setup readout missing");
+        require(obs_property_button_clicked(b,source.get()),"setup callback refused");
+        return std::string(obs_property_description(label));
+    };
+    auto apply=[&]{
+        obs_source_update(source.get(),d);
+        std::this_thread::sleep_for(90ms);drain_ui();
+    };
+    require(check().find("Choose the base model folder")!=std::string::npos,"missing path not explained");
+    for(const auto& asset:base_assets){
+        const auto path=root/asset.path;
+        fs::create_directories(path.parent_path());
+        std::ofstream(path).close();
+        fs::resize_file(path,asset.bytes);
+    }
+    obs_data_set_string(d,"model_directory",root.c_str());apply();
+    require(check().find("digests")!=std::string::npos,"matching file sizes must not claim full validation");
+    fs::resize_file(root/"tokenizer/qwen/tokenizer.json",1);
+    require(check().find("tokenizer/qwen/tokenizer.json")!=std::string::npos,"wrong tokenizer size not reported");
+    for(const auto& asset:base_assets)if(std::string_view(asset.path)=="tokenizer/qwen/tokenizer.json")
+        fs::resize_file(root/asset.path,asset.bytes);
+    obs_data_set_string(d,"mode","hed");obs_data_set_bool(d,"complete_bundle",true);
+    const auto image=root/"fixture.jpg";std::ofstream(image).put('x');
+    obs_data_set_string(d,"source_image",image.c_str());apply();
+    require(check().find("conditional backbone")!=std::string::npos,"conditional download gap not reported");
+    obs_data_set_string(d,"mode","analyze_normal");apply();
+    require(check().find("dense backbone")!=std::string::npos,"analysis download gap not reported");
+    Properties p(obs_source_properties(source.get()),obs_properties_destroy);
+    auto* mode=obs_properties_get(p.get(),"mode");
+    require(obs_property_modified(mode,d),"mode callback refused");
+    require(std::string(obs_property_description(obs_properties_get(p.get(),"setup_status"))).find("not yet checked")!=std::string::npos,
+        "changing mode left previous preflight visible");
+    require(status(source.get()).find("Ready")!=std::string::npos,"preflight unexpectedly started the generation worker");
+    std::cout<<"JEV_SETUP_CHECK_PASS=1"<<std::endl;
+}
 void verify_presets(){
     auto props=[](const char* id){return Properties(obs_get_source_properties(id),obs_properties_destroy);};
     auto tip=[](obs_properties_t* p,const char* key){
@@ -208,6 +264,7 @@ int main(int argc,char** argv){
         obs_module_t* module=nullptr;
         require(obs_open_module(&module,argv[1],argv[2])==MODULE_SUCCESS&&obs_init_module(module),"module load failed");
         verify_presets();
+        if(argc==4)verify_setup_check();
         if(argc==4){obs_shutdown();return 0;}
         auto* settings=obs_data_create();
         const bool bundled=std::getenv("JEVERATION_COMPLETE_BUNDLE")!=nullptr;

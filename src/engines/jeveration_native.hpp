@@ -45,6 +45,10 @@ inline ModelRoots resolve_model_roots(const std::filesystem::path& base,const st
                       {base/"dense/backbone",base/"conditional/vision",base/"dense/heads"}};
     return {{edit/"backbone",edit/"vision",edit/"decoder"},{dense/"backbone",dense/"vision",dense/"heads"}};
 }
+enum class SetupMode { text, conditional, dense };
+// Metadata-only preflight using the same manifests as the engine.
+// Empty means files match the expected sizes, not digest/CUDA validation.
+std::string model_files_issue(const std::filesystem::path& base,const ModelRoots& roots,SetupMode mode);
 struct DenseRequest {
     DenseAssets assets;
     std::vector<uint8_t> rgb;

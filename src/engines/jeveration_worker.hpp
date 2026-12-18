@@ -121,7 +121,8 @@ private:
             try{
                 if(!cancelled_)result=generate_(job,[&]{return cancelled_.load();},[&](int n,int total){
                     std::lock_guard lock(mutex_);
-                    if(!cancelled_)status_="Generating: "+std::to_string(n)+" / "+std::to_string(total)+" graphs";
+                    if(!cancelled_)status_=std::string(job.dense?"Analyzing: ":"Generating: ")+
+                        std::to_string(n)+" / "+std::to_string(total)+" graphs";
                 });
             }catch(const std::exception& e){result.error=e.what();}
             catch(...){result.error="Unknown generation failure";}
@@ -134,7 +135,8 @@ private:
              if(stop_)return;
              if(cancelled_||result.status==Status::cancelled)status_="Cancelled";
              else if(!rgba.empty()){
-                 image_=std::move(rgba);dense_=std::move(result.dense);++sequence_;status_=dense_?"Analysis ready":"Image ready";
+                 image_=std::move(rgba);dense_=std::move(result.dense);++sequence_;
+                 status_=dense_?"Analysis ready":"Image ready (seed "+std::to_string(job.seed)+")";
              }else status_="Generation failed: "+(result.error.empty()?std::string("invalid result"):result.error);
              busy_=false;}
         }

@@ -34,6 +34,12 @@ set_property(SOURCE tests/obs_sight_render_smoke.cpp APPEND PROPERTY COMPILE_DEF
 target_link_libraries(live-latent-lab-sight PRIVATE sight_jeveration_tokenizer OpenSSL::Crypto)
 install(FILES data/sight-still-map.effect DESTINATION data)
 
+find_package(Qt6 QUIET COMPONENTS Widgets)
+if(TARGET Qt6::Widgets)
+    set_property(SOURCE src/jeveration-source.cpp APPEND PROPERTY COMPILE_DEFINITIONS SIGHT_JEVERATION_QT_PREVIEW)
+    target_link_libraries(live-latent-lab-sight PRIVATE Qt6::Widgets)
+endif()
+
 add_executable(sight_jeveration_obs_test tests/jeveration/test_obs.cpp)
 target_include_directories(sight_jeveration_obs_test PRIVATE "${SIGHT_OBS_INCLUDE}" "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(sight_jeveration_obs_test PRIVATE "${SIGHT_OBS_LIBRARY}" Threads::Threads)
@@ -45,6 +51,16 @@ if(SIGHT_ENABLE_NATIVE_SD_GENERATOR)
 endif()
 find_program(SIGHT_JEVERATION_XVFB xvfb-run)
 if(SIGHT_JEVERATION_XVFB)
+    if(TARGET Qt6::Widgets)
+        add_executable(sight_jeveration_preview_test tests/jeveration/test_preview_obs.cpp)
+        target_include_directories(sight_jeveration_preview_test PRIVATE "${SIGHT_OBS_INCLUDE}")
+        target_link_libraries(sight_jeveration_preview_test PRIVATE "${SIGHT_OBS_LIBRARY}" Qt6::Widgets)
+        add_test(NAME sight_jeveration_preview_obs COMMAND "${SIGHT_JEVERATION_XVFB}" -a
+            "$<TARGET_FILE:sight_jeveration_preview_test>" "$<TARGET_FILE:live-latent-lab-sight>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_jeveration_preview_obs PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE
+            ENVIRONMENT "LD_LIBRARY_PATH=${_jev_libpath}")
+    endif()
     set(_jev_props_config "${CMAKE_CURRENT_BINARY_DIR}/jeveration-properties-test-config")
     file(MAKE_DIRECTORY "${_jev_props_config}")
     add_test(NAME sight_generative_presets_obs COMMAND "${SIGHT_JEVERATION_XVFB}" -a

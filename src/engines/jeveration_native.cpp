@@ -59,6 +59,15 @@ template<size_t Count> void verify_assets(const fs::path& root,const Asset (&man
         if(hex.str()!=a.digest)throw std::runtime_error(std::string("Asset digest mismatch: ")+a.path);
     }
 }
+template<size_t Count> std::string first_size_issue(const fs::path& root,const Asset (&manifest)[Count],const char* label){
+    for(const auto& a:manifest){
+        std::error_code ec;
+        const auto path=root/a.path;
+        if(!fs::is_regular_file(path,ec))return std::string(label)+": missing file "+a.path;
+        if(fs::file_size(path,ec)!=a.bytes||ec)return std::string(label)+": wrong file size "+a.path;
+    }
+    return {};
+}
 void verify(const fs::path& root,const Cancelled& cancel={}) {verify_assets(root,assets,cancel);}
 template<class T> Ort::Value tensor(std::vector<T>& v,std::initializer_list<int64_t> dims){
     auto mem=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
@@ -90,6 +99,21 @@ std::vector<float> run(Ort::Env& env,const fs::path& model,const std::string& gr
     if(!finite(result))throw std::runtime_error("Nonfinite output: "+graph);
     return result; // session destroyed before next graph
 }
+}
+std::string model_files_issue(const std::filesystem::path& base,const ModelRoots& roots,SetupMode mode){
+    if(base.empty())return "Choose the base model folder";
+    if(auto issue=first_size_issue(base,assets,"base model");!issue.empty())return issue;
+    if(mode==SetupMode::conditional){
+        if(auto issue=first_size_issue(roots.edit.backbone,extended_assets,"conditional backbone");!issue.empty())return issue;
+        if(auto issue=first_size_issue(roots.edit.vision,vision_assets,"conditional vision");!issue.empty())return issue;
+        return first_size_issue(roots.edit.decoder,source_decoder_assets,"conditional decoder");
+    }
+    if(mode==SetupMode::dense){
+        if(auto issue=first_size_issue(roots.dense.backbone,dense_backbone_assets,"dense backbone");!issue.empty())return issue;
+        if(auto issue=first_size_issue(roots.dense.vision,vision_assets,"dense vision");!issue.empty())return issue;
+        return first_size_issue(roots.dense.heads,dense_head_assets,"dense heads");
+    }
+    return {};
 }
 bool validate(const Inputs& x){
     auto ids=[](const auto& v,int64_t limit){return std::all_of(v.begin(),v.end(),[limit](auto id){return id>=0&&id<limit;});};
