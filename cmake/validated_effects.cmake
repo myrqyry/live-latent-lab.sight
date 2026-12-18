@@ -940,6 +940,7 @@ target_link_libraries(sight_sketch_handoff_test PRIVATE "${SIGHT_OBS_LIBRARY}" "
 set_target_properties(sight_sketch_handoff_test PROPERTIES BUILD_RPATH "${SIGHT_ORT_LIB_DIR}")
 add_test(NAME sight_sketch_handoff_unit COMMAND sight_sketch_handoff_test)
 add_executable(sight_cutout_handoff_test tests/cutout_handoff_test.cpp
+    src/core/tracking_signal_bus.cpp
     src/core/segmentation_processor.cpp src/common/sight-log.cpp)
 target_include_directories(sight_cutout_handoff_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SIGHT_ORT_INCLUDE}" "${SIGHT_OBS_INCLUDE}")

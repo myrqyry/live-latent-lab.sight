@@ -20,6 +20,9 @@ int main(){
 
     U2NetFilter f;f.model_ready=true;f.model_generation=1;
     const auto now=std::chrono::steady_clock::now();
+    MatteRevision tag;tag.binding=19;
+    sight::SourceIdentity source{};source[0]='f';
+    constexpr uint64_t framing_revision=7;
     f.capture_scratch.assign(16,17);
     auto nonblocking=[&](std::mutex&m,auto task){
         std::unique_lock guard(m);
@@ -27,11 +30,12 @@ int main(){
         bool ready=result.wait_for(500ms)==std::future_status::ready;
         guard.unlock();return ready&&result.get();
     };
-    CHECK(nonblocking(f.input_mutex,[&]{return !try_submit(&f,1,320,2,2,2,2,now);}));
+    CHECK(nonblocking(f.input_mutex,[&]{return !try_submit(&f,1,320,2,2,2,2,now,tag,source,framing_revision);}));
     CHECK(!f.frame_pending&&f.capture_scratch.size()==16);
-    CHECK(!try_submit(&f,0,320,2,2,2,2,now));
-    CHECK(try_submit(&f,1,320,2,2,2,2,now)&&f.frame_pending&&f.input_rgba[0]==17);
-    CHECK(!try_submit(&f,1,320,2,2,2,2,now));
+    CHECK(!try_submit(&f,0,320,2,2,2,2,now,tag,source,framing_revision));
+    CHECK(try_submit(&f,1,320,2,2,2,2,now,tag,source,framing_revision)&&f.frame_pending&&f.input_rgba[0]==17);
+    CHECK(!try_submit(&f,1,320,2,2,2,2,now,tag,source,framing_revision));
+    CHECK(f.frame_revision.binding==tag.binding&&f.frame_source==source&&f.frame_framing_revision==framing_revision);
     f.output_mask.assign(4,90);f.raw_mask.assign(4,20);f.output_width=f.output_height=2;
     f.output_generation=1;f.new_output=true;
     uint32_t w=0,h=0;uint64_t generation=0;
