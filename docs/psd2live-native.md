@@ -15,6 +15,13 @@ and falls back to software for unsupported blend or geometry features.
 Authored clips and expressions come from the loaded rig. No other
 application or service has to be running.
 
+Select the rig and face tracking channel, look at the camera in your
+resting position, then choose **Capture resting head pose**. The source
+keeps the offset for that rig and channel. A changed rig file does not
+inherit that calibration. **Reset resting head pose** clears the current
+offset. A fresh face result is required. Calibration adjusts head angles,
+not facial expressions, audio articulation, or authored rig ranges.
+
 ## Local build
 
 Build the independent native runtime from

@@ -155,8 +155,22 @@ struct Runtime {
         return gesture_active;
     }
 };
+// File identity is sampled only on load/capture, never on the tracking loop.
+std::string rig_revision(const std::string& path){
+    std::error_code error;
+    if(!std::filesystem::is_regular_file(path,error))return {};
+    const auto size=std::filesystem::file_size(path,error);
+    if(error)return {};
+    const auto time=std::filesystem::last_write_time(path,error);
+    if(error)return {};
+    return std::to_string(size)+":"+std::to_string(time.time_since_epoch().count());
+}
+constexpr char rest_key[]="head_rest_presets";
+constexpr size_t rest_limit=16;
 struct Config {
     std::string path,channel="face",body_channel,audio_uuid,motion_clip,expression;
+    std::optional<sight::live2d::HeadPose> head_rest;
+    std::string head_rest_revision;
     float lip_gain=4.f;
     uint32_t width=512,height=768;
     bool idle=true,gpu_meshes=false,articulation=false,repeat_motion=false;
@@ -228,6 +242,7 @@ void worker(Source* s){
     std::shared_ptr<const sight::p2l_gpu::Model> mesh_model;
     sight::live2d::AudioTap audio;
     auto last=Clock::now();
+    std::string active_revision;
     for(;;){
         Config c;uint64_t gen;std::optional<GestureRequest> gesture;
         {
@@ -247,13 +262,15 @@ void worker(Source* s){
         const auto started=Clock::now();
         try{
         if(gen!=loaded){
-            runtime.reset();mesh_model.reset();loaded=gen;last=started;
+            runtime.reset();mesh_model.reset();loaded=gen;last=started;active_revision.clear();
             std::string error;
             if(!c.path.empty()){
+                const auto revision=rig_revision(c.path);
                 auto candidate=std::make_unique<Runtime>();
                 if(candidate->load(c.path,error)){
                     if(c.gpu_meshes)mesh_model=sight::p2l_gpu::load(*candidate);
                     runtime=std::move(candidate);
+                    if(revision==rig_revision(c.path))active_revision=revision;
                 }
             }
             std::lock_guard lock(s->mutex);
@@ -275,6 +292,7 @@ void worker(Source* s){
         sight::TrackingSignal body;
         const bool fresh_body=!c.body_channel.empty()&&sight::TrackingSignalBus::read(c.body_channel,std::chrono::milliseconds(500),body);
         sight::live2d::FrameInputs inputs{fresh?&tracking:nullptr,fresh_body?&body:nullptr};
+        if(!active_revision.empty()&&active_revision==c.head_rest_revision)inputs.head_rest=c.head_rest;
         if(!c.audio_uuid.empty()){
             inputs.lip_sync=sight::live2d::LipSyncSource::AudioOnly;
             inputs.audio_opening=audio.level(c.lip_gain);
@@ -343,10 +361,31 @@ void defaults(obs_data_t* d){
     obs_data_set_default_double(d,"lip_gain",4);
     obs_data_set_default_bool(d,"audio_articulation",false);
 }
+bool same_rest_slot(obs_data_t* p,const std::string& path,const std::string& channel){
+    return path==obs_data_get_string(p,"path")&&channel==obs_data_get_string(p,"channel");
+}
 void update(void* data,obs_data_t* d){
     auto* s=static_cast<Source*>(data);
     Config c;
     c.path=obs_data_get_string(d,"model_path");c.channel=obs_data_get_string(d,"face_channel");c.body_channel=obs_data_get_string(d,"body_channel");
+    if(auto* entries=obs_data_get_array(d,rest_key)){
+        for(size_t i=0;i<std::min(rest_limit,obs_data_array_count(entries));++i){
+            auto* entry=obs_data_array_item(entries,i);
+            if(entry&&same_rest_slot(entry,c.path,c.channel)){
+                const double yaw=obs_data_get_double(entry,"yaw"),pitch=obs_data_get_double(entry,"pitch"),
+                    roll=obs_data_get_double(entry,"roll");
+                const auto valid=[](double v){return std::isfinite(v)&&std::abs(v)<=180.;};
+                if(valid(yaw)&&valid(pitch)&&valid(roll)&&
+                   obs_data_has_user_value(entry,"yaw")&&obs_data_has_user_value(entry,"pitch")&&
+                   obs_data_has_user_value(entry,"roll")){
+                    c.head_rest_revision=obs_data_get_string(entry,"revision");
+                    c.head_rest=sight::live2d::HeadPose{float(yaw),float(pitch),float(roll)};
+                }
+            }
+            if(entry)obs_data_release(entry);
+        }
+        obs_data_array_release(entries);
+    }
     c.width=std::clamp(obs_data_get_int(d,"width"),128LL,1024LL);
     c.height=std::clamp(obs_data_get_int(d,"height"),128LL,1024LL);
     c.idle=obs_data_get_bool(d,"idle");
@@ -413,12 +452,70 @@ void destroy(void* data){
 const char* name(void*){return "lll.sight PSD2Live Avatar (Native)";}
 uint32_t width(void* d){return static_cast<Source*>(d)->width;}
 uint32_t height(void* d){return static_cast<Source*>(d)->height;}
+template<bool Capture>
+bool change_head_rest(obs_properties_t* props,obs_property_t*,void* data){
+    auto* s=static_cast<Source*>(data);
+    if(!s)return false;
+    auto show=[&](const char* message){
+        obs_property_set_description(obs_properties_get(props,"head_rest_status"),message);
+        return true;
+    };
+    auto* settings=obs_source_get_settings(s->context);
+    const std::string path=obs_data_get_string(settings,"model_path"),channel=obs_data_get_string(settings,"face_channel");
+    if(path.empty()||channel.empty()){
+        obs_data_release(settings);
+        return show("Choose a portable rig and face channel first.");
+    }
+    std::optional<sight::live2d::HeadPose> pose;
+    std::string revision;
+    if constexpr(Capture){
+        revision=rig_revision(path);
+        if(revision.empty()){
+            obs_data_release(settings);
+            return show("Cannot read the selected portable rig.");
+        }
+        const auto face=sight::TrackingSignalBus::read_shared(channel,std::chrono::milliseconds(300));
+        pose=sight::live2d::face_head_pose(face.get());
+        if(!pose){
+            obs_data_release(settings);
+            return show("No fresh face pose. Look at the camera and try again.");
+        }
+    }
+    auto* entries=obs_data_get_array(settings,rest_key);
+    auto* revised=obs_data_array_create();
+    if(pose){
+        auto* entry=obs_data_create();
+        obs_data_set_string(entry,"path",path.c_str());obs_data_set_string(entry,"channel",channel.c_str());
+        obs_data_set_string(entry,"revision",revision.c_str());
+        obs_data_set_double(entry,"yaw",pose->yaw);obs_data_set_double(entry,"pitch",pose->pitch);
+        obs_data_set_double(entry,"roll",pose->roll);
+        obs_data_array_push_back(revised,entry);obs_data_release(entry);
+    }
+    if(entries){
+        for(size_t i=0;i<std::min(rest_limit,obs_data_array_count(entries))&&obs_data_array_count(revised)<rest_limit;++i){
+            auto* entry=obs_data_array_item(entries,i);
+            if(entry&&!same_rest_slot(entry,path,channel))obs_data_array_push_back(revised,entry);
+            if(entry)obs_data_release(entry);
+        }
+        obs_data_array_release(entries);
+    }
+    // The Properties dialog may keep its own settings object. Persist through OBS and
+    // mirror the change in the source settings handle that OBS returned.
+    obs_data_set_array(settings,rest_key,revised);
+    obs_source_update(s->context,settings);
+    obs_data_array_release(revised);obs_data_release(settings);
+    return show(Capture?"Rest head pose captured for this rig and face channel.":"Rest head pose reset for this rig and face channel.");
+}
 obs_properties_t* properties(void* data){
     auto* p=obs_properties_create();
     auto* s=static_cast<Source*>(data);
     obs_properties_add_path(p,"model_path","Local portable model",OBS_PATH_FILE,"PSD2Live (*.p2lrt)",sight_preferences::directory().c_str());
     sight::discovery::add_picker(p,s?s->context:nullptr,"face_channel","Sight Face Motion Channel","face",sight::TrackingKind::Face);
     sight::discovery::add_picker(p,s?s->context:nullptr,"body_channel","Optional Sight Body Motion Channel","",sight::TrackingKind::Body);
+    obs_properties_add_text(p,"head_rest_status",
+        "Look at the camera in your resting position, then capture to center head motion. This does not change facial expressions.",OBS_TEXT_INFO);
+    obs_properties_add_button2(p,"capture_head_rest","Capture resting head pose",change_head_rest<true>,s);
+    obs_properties_add_button2(p,"reset_head_rest","Reset resting head pose",change_head_rest<false>,s);
     obs_properties_add_int(p,"width","Output Width",128,1024,1);
     obs_properties_add_int(p,"height","Output Height",128,1024,1);
     obs_properties_add_bool(p,"idle","Procedural animation and physics");

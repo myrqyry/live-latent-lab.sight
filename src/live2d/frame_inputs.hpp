@@ -9,13 +9,14 @@ struct FrameInputs {
     std::optional<float> audio_opening;
     std::optional<Articulation> articulation;
     LipSyncSource lip_sync=LipSyncSource::FaceOnly;
+    std::optional<HeadPose> head_rest;
 };
 // Only mapped rig parameters enter the tracking layer. Face overrides body;
 // explicit audio modes resolve overlapping authored lip IDs deterministically.
 inline Values frame_parameters(const FrameInputs& inputs,const std::vector<Parameter>& rig,
                                const std::vector<std::string>& lips){
     auto values=body_parameters(inputs.body,rig);
-    for(const auto& [id,value]:face_parameters(inputs.face,rig,lips))values[id]=value;
+    for(const auto& [id,value]:face_parameters(inputs.face,rig,lips,inputs.head_rest))values[id]=value;
     if(inputs.lip_sync!=LipSyncSource::FaceOnly){
         if(inputs.audio_opening)for(const auto& [id,value]:audio_parameters(*inputs.audio_opening,rig,lips)){
             auto [it,inserted]=values.try_emplace(id,value);
@@ -37,7 +38,7 @@ inline void frame_parameters_into(const FrameInputs& inputs,const std::vector<Pa
         return;
     }
     body_parameters_into(inputs.body,rig,compiled,out);
-    face_parameters_into(inputs.face,rig,compiled,out);
+    face_parameters_into(inputs.face,rig,compiled,out,inputs.head_rest);
     if(inputs.lip_sync==LipSyncSource::FaceOnly)return;
     if(inputs.audio_opening)audio_parameters_into(*inputs.audio_opening,rig,compiled,out,inputs.lip_sync==LipSyncSource::MaxBlend);
     if(inputs.articulation)for(size_t i=0;i<rig.size();++i){

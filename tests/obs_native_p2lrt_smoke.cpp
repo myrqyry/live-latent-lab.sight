@@ -119,6 +119,72 @@ int main(int argc,char** argv){
     face.blendshapes={.95f,.95f,.8f,.8f,.8f};face.has_head_transform=true;
     face.head_transform={.8660254f,0,.5f,0,0,1,0,0,-.5f,0,.8660254f,0,0,0,0,1};
     auto owner=sight::TrackingSignalBus::new_publisher_id();
+    if(std::getenv("SIGHT_TEST_HEAD_REST")){
+        auto click=[&](obs_source_t* source,const char* button){
+            auto* props=obs_source_properties(source);
+            auto* property=obs_properties_get(props,button);
+            const bool ok=property&&obs_property_button_clicked(property,source);
+            auto* info=obs_properties_get(props,"head_rest_status");
+            std::string message=ok&&info?obs_property_description(info):"";
+            obs_properties_destroy(props);
+            return message;
+        };
+        auto move=face;move.blendshape_names.clear();move.blendshapes.clear();
+        auto publish=[&](const auto& sample){
+            sight::TrackingSignalBus::publish("live2d-a",owner,sight::TrackingKind::Face,sample,W,H);
+        };
+        auto render_match=[&](obs_source_t* source,Frame& frame,auto predicate,const auto& sample){
+            return wait(source,frame,[&](const Frame& f){
+                publish(sample);
+                return visible(f)>3000&&predicate(f);
+            });
+        };
+        auto matches=[&](const Frame& f){return changed(f,neutral)<20;};
+        auto different=[&](const Frame& f){return changed(f,neutral)>500;};
+        const bool missing_pose=click(a,"capture_head_rest").find("No fresh")!=std::string::npos;
+        const bool uncalibrated=render_match(a,pose,different,move);
+        publish(move);
+        const bool captured=click(a,"capture_head_rest").find("captured")!=std::string::npos;
+        const bool centered=render_match(a,pose,matches,move);
+        const bool facial=render_match(a,pose,different,face);
+        auto* settings=obs_source_get_settings(a);
+        auto* snapshot=obs_data_create_from_json(obs_data_get_json(settings));
+        obs_data_release(settings);
+        auto* reopened=obs_source_create("lll.sight.native_p2lrt_source","PSD2Live rest reopen",snapshot,nullptr);
+        obs_data_release(snapshot);
+        const bool saved=reopened&&render_match(reopened,pose,matches,move);
+        if(reopened)obs_source_release(reopened);
+        char temporary[]="/tmp/sight-head-rest.XXXXXX";
+        const auto* test_dir=mkdtemp(temporary);
+        const auto copy=test_dir?std::filesystem::path(test_dir)/"another-rig.p2lrt":std::filesystem::path{};
+        std::error_code file_error;
+        if(test_dir)std::filesystem::copy_file(argv[2],copy,file_error);
+        auto rig=[&](const char* path){
+            auto* patch=obs_data_create();obs_data_set_string(patch,"model_path",path);
+            obs_source_update(a,patch);obs_data_release(patch);
+        };
+        bool other_asset=false,return_to_asset=false,revision=false;
+        if(test_dir&&!file_error){
+            rig(copy.c_str());other_asset=render_match(a,pose,different,move);
+            publish(move);click(a,"capture_head_rest");
+            // Force a reload of the same path after touching only the disposable copy.
+            rig(argv[2]);return_to_asset=render_match(a,pose,matches,move);
+            std::filesystem::last_write_time(copy,std::filesystem::last_write_time(copy)+std::chrono::seconds(2));
+            rig(copy.c_str());revision=render_match(a,pose,different,move);
+            rig(argv[2]);render_match(a,pose,matches,move);
+        }
+        const bool reset=click(a,"reset_head_rest").find("reset")!=std::string::npos&&render_match(a,pose,different,move);
+        const bool independent=changed(draw(b),other)==0&&visible(other)>3000;
+        std::cout<<"head rest: missing="<<missing_pose<<" original="<<uncalibrated<<" captured="<<captured
+                 <<" center="<<centered<<" expressions="<<facial<<" serialized="<<saved
+                 <<" other_asset="<<other_asset<<" return_to_asset="<<return_to_asset<<" new_revision="<<revision
+                 <<" reset="<<reset<<" other_source="<<independent<<std::endl;
+        sight::TrackingSignalBus::withdraw("live2d-a",owner);
+        obs_source_release(a);obs_source_release(b);obs_source_release(tone);obs_shutdown();
+        if(test_dir){std::filesystem::remove(copy,file_error);rmdir(test_dir);}
+        return !(second&&missing_pose&&uncalibrated&&captured&&centered&&facial&&saved&&
+                 other_asset&&return_to_asset&&revision&&reset&&independent);
+    }
     bool tracking=false,independent=false,loss=false,invalid=false,malformed=false,reload=false,resize=false;
     size_t delta=0;
     if(second){

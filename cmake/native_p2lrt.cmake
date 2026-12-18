@@ -31,7 +31,10 @@ if(SIGHT_P2L_INCLUDE OR SIGHT_P2L_LIBRARY)
             add_test(NAME sight_native_p2lrt_obs_render COMMAND "${SIGHT_XVFB_RUN}" -a
                 "$<TARGET_FILE:sight_obs_native_p2lrt_smoke>" "$<TARGET_FILE:live-latent-lab-sight>"
                 "${SIGHT_P2L_TEST_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
-            set_tests_properties(sight_native_p2lrt_obs_render PROPERTIES TIMEOUT 60
+            add_test(NAME sight_native_p2lrt_obs_head_rest COMMAND "${CMAKE_COMMAND}" -E env SIGHT_TEST_HEAD_REST=1
+                "${SIGHT_XVFB_RUN}" -a "$<TARGET_FILE:sight_obs_native_p2lrt_smoke>"
+                "$<TARGET_FILE:live-latent-lab-sight>" "${SIGHT_P2L_TEST_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+            set_tests_properties(sight_native_p2lrt_obs_render sight_native_p2lrt_obs_head_rest PROPERTIES TIMEOUT 60
                 ENVIRONMENT_MODIFICATION
                     "LD_LIBRARY_PATH=path_list_prepend:${_semantic_ort_dir};LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:live-latent-lab-sight>")
         endif()

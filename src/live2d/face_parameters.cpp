@@ -88,10 +88,20 @@ CompiledParameters compile_parameters(const std::vector<Parameter>& rig,
     }
     return out;
 }
+std::optional<HeadPose> face_head_pose(const TrackingSignal* face){
+    if(!face||face->kind!=TrackingKind::Face||face->data.landmarks.size()<468)return {};
+    const auto& data=face->data;
+    const auto& m=data.head_transform;
+    if(!data.has_head_transform||!std::all_of(m.begin(),m.end(),[](float f){return std::isfinite(f);}))return {};
+    const float x=std::hypot(m[0],m[4]),yz=std::hypot(m[9],m[10]);
+    if(x<=1e-5f||yz<=1e-5f)return {};
+    constexpr float degrees=57.2957795131f;
+    return HeadPose{degrees*std::atan2(m[8],x),-degrees*std::atan2(m[9],m[10]),degrees*std::atan2(m[4],m[0])};
+}
 namespace {
 template<class Emit>
 void map_face(const TrackingSignal* face,const std::vector<Parameter>& rig,
-              const CompiledParameters& compiled,Emit emit){
+              const CompiledParameters& compiled,Emit emit,std::optional<HeadPose> rest){
     if(!face||face->kind!=TrackingKind::Face||face->data.landmarks.size()<468)return;
     const auto& data=face->data;
     const auto left=score(data,"eyeBlinkLeft"),right=score(data,"eyeBlinkRight");
@@ -115,19 +125,11 @@ void map_face(const TrackingSignal* face,const std::vector<Parameter>& rig,
     const auto brow_angle_l=brow_angle("browOuterUpLeft"),brow_angle_r=brow_angle("browOuterUpRight");
     const auto squint_l=score(data,"eyeSquintLeft"),squint_r=score(data,"eyeSquintRight");
     const auto cheek=score(data,"cheekPuff"),pucker=score(data,"mouthPucker"),funnel=score(data,"mouthFunnel");
-    Maybe yaw,pitch,roll;
-    if(data.has_head_transform&&std::all_of(data.head_transform.begin(),data.head_transform.end(),
-                                           [](float f){return std::isfinite(f);})){
-        const auto& m=data.head_transform;
-        const float x=std::hypot(m[0],m[4]),yz=std::hypot(m[9],m[10]);
-        if(x>1e-5f&&yz>1e-5f){
-            constexpr float degrees=57.2957795131f;
-            // Starting convention from the existing Sight head rotation.
-            // Live model visual calibration remains a separate gate.
-            yaw=degrees*std::atan2(m[8],x);
-            pitch=-degrees*std::atan2(m[9],m[10]);
-            roll=degrees*std::atan2(m[4],m[0]);
-        }
+    auto pose=face_head_pose(face);
+    if(pose&&rest){
+        pose->yaw=std::remainder(pose->yaw-rest->yaw,360.f);
+        pose->pitch=std::remainder(pose->pitch-rest->pitch,360.f);
+        pose->roll=std::remainder(pose->roll-rest->roll,360.f);
     }
     using R=ParameterRole;
     for(size_t i=0;i<rig.size();++i){
@@ -159,9 +161,9 @@ void map_face(const TrackingSignal* face,const std::vector<Parameter>& rig,
         else if(id==R::Funnel)value=positive_value(funnel);
         else if(id==R::GazeX)value=signed_value(gaze_x);
         else if(id==R::GazeY)value=signed_value(gaze_y);
-        else if(id==R::HeadX&&yaw)value=p.neutral+*yaw;
-        else if(id==R::HeadY&&pitch)value=p.neutral+*pitch;
-        else if(id==R::HeadZ&&roll)value=p.neutral+*roll;
+        else if(id==R::HeadX&&pose)value=p.neutral+pose->yaw;
+        else if(id==R::HeadY&&pose)value=p.neutral+pose->pitch;
+        else if(id==R::HeadZ&&pose)value=p.neutral+pose->roll;
         if(value&&std::isfinite(*value))emit(i,std::clamp(*value,p.minimum,p.maximum));
     }
 }
@@ -219,8 +221,11 @@ void map_body(const TrackingSignal* body,const std::vector<Parameter>& rig,
 }
 }
 Values face_parameters(const TrackingSignal* face,const std::vector<Parameter>& rig,const std::vector<std::string>& lips){
+    return face_parameters(face,rig,lips,std::nullopt);
+}
+Values face_parameters(const TrackingSignal* face,const std::vector<Parameter>& rig,const std::vector<std::string>& lips,std::optional<HeadPose> rest){
     Values out;auto compiled=compile_parameters(rig,lips);
-    map_face(face,rig,compiled,[&](size_t i,float v){out.emplace(rig[i].id,v);});return out;
+    map_face(face,rig,compiled,[&](size_t i,float v){out.emplace(rig[i].id,v);},rest);return out;
 }
 Values body_parameters(const TrackingSignal* body,const std::vector<Parameter>& rig){
     Values out;auto compiled=compile_parameters(rig);
@@ -231,7 +236,10 @@ Values audio_parameters(float opening,const std::vector<Parameter>& rig,const st
     map_audio(opening,rig,compiled,[&](size_t i,float v){out.emplace(rig[i].id,v);});return out;
 }
 void face_parameters_into(const TrackingSignal* face,const std::vector<Parameter>& rig,const CompiledParameters& compiled,IndexedValues& out){
-    map_face(face,rig,compiled,[&](size_t i,float v){out[i]=v;});
+    face_parameters_into(face,rig,compiled,out,std::nullopt);
+}
+void face_parameters_into(const TrackingSignal* face,const std::vector<Parameter>& rig,const CompiledParameters& compiled,IndexedValues& out,std::optional<HeadPose> rest){
+    map_face(face,rig,compiled,[&](size_t i,float v){out[i]=v;},rest);
 }
 void body_parameters_into(const TrackingSignal* body,const std::vector<Parameter>& rig,const CompiledParameters& compiled,IndexedValues& out){
     map_body(body,rig,compiled,[&](size_t i,float v){out[i]=v;});
