@@ -195,7 +195,8 @@ void worker(Filter* f) {
         if(!attempted||!ready||loaded_path!=cfg.directory||loaded_language!=cfg.language) {
             loaded_path=cfg.directory;loaded_language=cfg.language;attempted=true;
             ready=ocr.load(loaded_path,loaded_language);
-            blog(ready?LOG_INFO:LOG_WARNING,"[Sight/OCR] SIGHT_TEXT_OCR_20261117: local model %s",ready?"ready":"unavailable");
+            blog(ready?LOG_INFO:LOG_WARNING,"[Sight/OCR] SIGHT_TEXT_OCR_20261117: local model %s%s%s",
+                ready?"ready":"unavailable",ready?"":": ",ready?"":ocr.last_error().c_str());
         }
         if(state_revision!=frame.revision||last_sw!=frame.sw||last_sh!=frame.sh||last_w!=frame.w||last_h!=frame.h){
             for(auto& state:states)state.reset();

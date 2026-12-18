@@ -2,13 +2,52 @@
 #include "sight_text_v1.h"
 #include <tesseract/resultiterator.h>
 #include <cmath>
+#include <filesystem>
+#include <string_view>
 #include <algorithm>
 namespace sight {
 bool TextOcr::load(const std::string& path,const std::string& language) {
     api_.reset();
-    if(path.empty()||language.empty())return false;
+    last_error_.clear();
+    if(path.empty()){last_error_="Select the Tesseract model folder";return false;}
+    if(language.empty()||language.size()>512){
+        last_error_="Enter OCR languages separated by + (e.g. eng+spa)";return false;
+    }
+    std::vector<std::string> requested;
+    std::string_view rest=language;
+    for(;;){
+        const auto plus=rest.find('+');
+        const auto code=rest.substr(0,plus);
+        auto letters=code;
+        if(letters.starts_with("script/"))letters.remove_prefix(7);
+        if(letters.empty()||letters.size()>64||requested.size()>=16||
+           !std::all_of(letters.begin(),letters.end(),[](unsigned char c){
+               return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_';
+           })){
+            last_error_="Invalid OCR language list; use installed codes joined by +";return false;
+        }
+        requested.emplace_back(code);
+        if(plus==std::string_view::npos)break;
+        rest.remove_prefix(plus+1);
+    }
+    for(const auto& code:requested){
+        std::error_code error;
+        if(!std::filesystem::is_regular_file(std::filesystem::path(path)/(code+".traineddata"),error)||error){
+            last_error_="Missing OCR language pack: "+code+".traineddata";return false;
+        }
+    }
     auto next=std::make_unique<tesseract::TessBaseAPI>();
-    if(next->Init(path.c_str(),language.c_str(),tesseract::OEM_LSTM_ONLY)!=0)return false;
+    if(next->Init(path.c_str(),language.c_str(),tesseract::OEM_LSTM_ONLY)!=0){
+        last_error_="Unable to initialize selected OCR language packs";return false;
+    }
+    // Tesseract may return successful initialization of only part of a
+    // combination. Do not present partial recognition as the requested mode.
+    std::vector<std::string> loaded;
+    next->GetLoadedLanguagesAsVector(&loaded);
+    for(const auto& code:requested)
+        if(std::find(loaded.begin(),loaded.end(),code)==loaded.end()){
+            last_error_="Unable to load OCR language pack: "+code+".traineddata";return false;
+        }
     api_=std::move(next);
     return true;
 }

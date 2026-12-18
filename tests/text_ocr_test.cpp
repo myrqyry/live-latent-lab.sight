@@ -8,6 +8,11 @@ int main(int argc,char** argv) {
     std::ifstream file(argv[2],std::ios::binary);
     std::vector<uint8_t> pixels((std::istreambuf_iterator<char>(file)),{});
     sight::TextOcr ocr;
+    if(ocr.load(argv[1],"eng+sight_not_installed")||
+       ocr.last_error().find("sight_not_installed.traineddata")==std::string::npos||
+       ocr.recognize(pixels,800,400,6).valid)return 3;
+    for(const auto* malformed:{"eng+","../eng","eng++spa"})
+        if(ocr.load(argv[1],malformed)||ocr.last_error().find("Invalid")==std::string::npos)return 4;
     if(!ocr.load(argv[1],"eng")) {std::cerr<<"OCR engine load failed\n";return 1;}
     auto r=ocr.recognize(pixels,800,400,6);
     bool first=false,second=false;

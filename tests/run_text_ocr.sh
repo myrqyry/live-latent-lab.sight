@@ -41,7 +41,7 @@ elif [[ "$1" == obs || "$1" == bridge ]]; then
     grep -Fq "SIGHT_TEXT_OCR_20261117: local model unavailable" "$work/obs.log"
     if [[ "$1" == bridge ]]; then
         grep -Fq "SIGHT_TEXT_GEOMETRY_20261117" "$work/obs.log"
-        grep -Fq "/nonexistent/sight-bridge-tessdata/eng.traineddata" "$work/obs.log"
+        grep -Fq "Missing OCR language pack: eng.traineddata" "$work/obs.log"
     fi
 else
     exit 2
