@@ -1,5 +1,19 @@
 # Sight plugin settings
 
+## Model Health
+
+Model Health summarizes the current collection's Sight sources that report
+runtime state. Refresh is read-only. Loaded means a session initialized;
+recent output, waiting, failure, disabled, and idle are distinct. The
+backend column reports the applied adapter, not the desired setting or a
+guarantee that every operator ran on that device. The amount of detail varies
+by filter. Model file checks in Properties do not prove that inference works.
+
+Latent and MLVC sources also show a short worker and stream snapshot in
+Properties. Use the refresh buttons to update it. Selecting latent channels
+by name retains the same saved channel mask; properties that don't apply to
+the selected effect are hidden.
+
 Open **OBS Settings → Live Latent Lab → lll.sight** in a Qt6 Widgets
 settings-enabled build (`SIGHT_SETTINGS_PAGE=ON`). Sight and Sound
 contribute independent tabs to one native category. The integration

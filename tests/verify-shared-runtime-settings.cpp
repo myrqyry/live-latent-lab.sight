@@ -9,6 +9,7 @@
 #include <QTabWidget>
 #include <QLineEdit>
 #include <QTemporaryDir>
+#include <QTreeWidget>
 #include <QSettings>
 #include <QFile>
 #include <QVBoxLayout>
@@ -31,6 +32,50 @@ int main(int argc,char**argv){
  obs_post_load_modules();
  auto* tabs=dialog.findChild<QTabWidget*>("plugin-settings-tabs-v1");CHECK(tabs&&tabs->count()==1);
  auto* page=tabs->widget(0);
+ auto* health=page->findChild<QTreeWidget*>("sight-model-health");
+ auto* refresh=page->findChild<QPushButton*>("sight-model-health-refresh");
+ CHECK(health&&refresh&&!apply->isEnabled());
+ obs_source_info health_fixture{};
+ health_fixture.id="lll.sight.health_fixture";
+ health_fixture.type=OBS_SOURCE_TYPE_INPUT;
+ health_fixture.output_flags=OBS_SOURCE_CUSTOM_DRAW;
+ health_fixture.get_name=[](void*) -> const char* {return "Health fixture";};
+ health_fixture.create=[](obs_data_t*,obs_source_t*) -> void* {static int opaque;return &opaque;};
+ health_fixture.destroy=[](void*){};
+ obs_register_source(&health_fixture);
+ auto* fixture=obs_source_create("lll.sight.health_fixture","Health fixture",nullptr,nullptr);
+ CHECK(fixture);
+ bool recovered=false;
+ proc_handler_add(obs_source_get_proc_handler(fixture),
+    "void sight_model_health_v1(out string phase, out string backend, out string health, out string error, out string model, out int age_ms, out float rate)",
+    [](void* p,calldata_t* out){
+      const bool ready=*static_cast<bool*>(p);
+      calldata_set_string(out,"phase",ready?"loaded":"failed");
+      calldata_set_string(out,"backend",ready?"CUDA":"");
+      calldata_set_string(out,"health",ready?"recent":"unavailable");
+      calldata_set_string(out,"error",ready?"":"Wrong tensor shape");
+      calldata_set_string(out,"model","local-fixture.onnx");
+      calldata_set_int(out,"age_ms",ready?50:-1);
+      calldata_set_float(out,"rate",ready?12.:0);
+    },&recovered);
+ auto findHealth=[&](const QString&state){
+   for(int n=0;n<health->topLevelItemCount();++n){
+     auto*row=health->topLevelItem(n);
+     if(row->text(0).contains("Health fixture")&&row->text(1).contains(state))return row;
+   }
+   return static_cast<QTreeWidgetItem*>(nullptr);
+ };
+ refresh->click();
+ CHECK(findHealth("Failed")&&!apply->isEnabled());
+ CHECK(findHealth("Failed")->text(3).contains("Wrong tensor shape"));
+ recovered=true;refresh->click();
+ CHECK(findHealth("Recent result")&&findHealth("Recent result")->text(2).contains("CUDA"));
+ CHECK(findHealth("Recent result")->text(3).contains("local-fixture.onnx"));
+ obs_source_set_enabled(fixture,false);refresh->click();
+ CHECK(findHealth("Disabled")&&!apply->isEnabled());
+ obs_source_release(fixture);obs_wait_for_destroy_queue();refresh->click();
+ CHECK(!findHealth("Disabled")&&!apply->isEnabled());
+
  auto* edit=page->findChild<QLineEdit*>("shared-mediapipe-runtime");
  CHECK(edit);
  auto* clear=page->findChild<QPushButton*>("reset-shared-mediapipe-runtime");CHECK(clear);
@@ -60,5 +105,26 @@ int main(int argc,char**argv){
  CHECK(obs_property_visible(obs_properties_get(p,"holistic_model_path")));
  obs_properties_destroy(p);obs_data_release(d);
  clear->click();apply->click();CHECK(!apply->isEnabled()&&legacyVisible());
+ // Latent sources are excluded in lean builds; test their controls when present.
+ if(auto* latent=obs_get_source_properties("lll.sight.sd_latent_processor_source")){
+   auto* effect=obs_properties_get(latent,"latent_mode");
+   auto* channels=obs_properties_get(latent,"latent_channels");
+   auto* dx=obs_properties_get(latent,"latent_dx");
+   auto* step=obs_properties_get(latent,"latent_step");
+   auto* second=obs_properties_get(latent,"mix_stream");
+   CHECK(effect&&channels&&dx&&step&&second);
+   CHECK(obs_property_list_item_count(channels)==16&&!obs_property_visible(channels));
+   bool has_six=false;
+   for(size_t n=0;n<16;++n)if(obs_property_list_item_int(channels,n)==6)
+       has_six=std::string(obs_property_list_item_name(channels,n))=="2 + 3";
+   CHECK(has_six);
+   auto* cfg=obs_data_create();obs_data_set_int(cfg,"latent_channels",6);
+   obs_data_set_int(cfg,"latent_mode",2);CHECK(obs_property_modified(effect,cfg));
+   CHECK(obs_property_visible(dx)&&obs_property_visible(channels)&&!obs_property_visible(step)&&!obs_property_visible(second));
+   obs_data_set_int(cfg,"latent_mode",4);CHECK(obs_property_modified(effect,cfg));
+   CHECK(!obs_property_visible(dx)&&obs_property_visible(second)&&obs_data_get_int(cfg,"latent_channels")==6);
+   obs_data_release(cfg);obs_properties_destroy(latent);
+ }
+
  obs_shutdown();puts("SIGHT_SHARED_RUNTIME_SETTINGS_PASS=1");
 }

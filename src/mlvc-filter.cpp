@@ -1,3 +1,4 @@
+#include "common/stream-model-health.hpp"
 #include <obs-module.h>
 #include <callback/proc.h>
 #include <graphics/graphics.h>
@@ -79,7 +80,7 @@ struct Filter {
     bool encoder_only=false;
     std::string stream_name; // protected by input mutex
     std::atomic<bool> stop{false},busy{false},freeze{false};
-    std::atomic<uint64_t> generation{1},failed_generation{0};
+    std::atomic<uint64_t> generation{1},failed_generation{0},result_generation{0},last_output_ns{0};
     std::atomic<int> resolution{320},qp{22},interval{0},idle_seconds{30};
     std::atomic<int64_t> worker_pid{0};
     std::atomic<int> reference_slot{0},key_interval{0},feedback{0},cycle_interval{0};
@@ -228,6 +229,7 @@ void run(Filter*f){
                 temporal.observe(sequence,command,packet.info,r.cycle_interval);
                 if(!cancelled()){
                     if(!publisher->push(std::move(packet),r.timestamp))throw std::runtime_error("MLVC stream rejected packet");
+                    f->last_output_ns=now_ns();f->result_generation=r.key.generation;
                     ++f->completed;
                 }
                 last_work=Clock::now();f->busy=false;continue;
@@ -256,6 +258,7 @@ void run(Filter*f){
             r.rgba.assign(rgba.datastart,rgba.dataend);
             r.completed=Clock::now();
             if(!cancelled()){
+                f->last_output_ns=now_ns();f->result_generation=r.key.generation;
                 {std::lock_guard lock(f->out_mutex);f->output=std::move(r);}
                 for(unsigned i=0;i<4;++i)f->slot_frames[i]=temporal.slots[i];
                 if(result.info.frame_type==0){++f->keyframes;f->last_reference=-1;}
@@ -372,8 +375,10 @@ bool force_keyframe(obs_properties_t*,obs_property_t*,void*data){
     queue_command(static_cast<Filter*>(data),mlvc_live::IDR,0);
     return false;
 }
+sight_stream_health::Snapshot filter_health(Filter*);
 obs_properties_t*properties(void*data){
     auto*p=obs_properties_create();
+    sight_stream_health::add<Filter,filter_health>(p,static_cast<Filter*>(data));
     auto*r=obs_properties_add_list(p,"resolution","Codec resolution",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
     obs_property_list_add_int(r,"320 × 180 (Fast)",320);
     obs_property_list_add_int(r,"640 × 360",640);
@@ -429,6 +434,15 @@ obs_properties_t*properties(void*data){
     obs_properties_add_text(p,"backend","Experimental native MLVC: 16:9 SDR input, frame-locked output. Missing or failed local worker passes through.",OBS_TEXT_INFO);
     return p;
 }
+sight_stream_health::Snapshot filter_health(Filter*f){
+    const auto gen=f->generation.load();
+    const auto stamp=f->last_output_ns.load(),now=now_ns();
+    std::string stream;
+    {std::lock_guard guard(f->mutex);stream=f->stream_name;}
+    const bool failed=f->failed_generation==gen;
+    return {!failed&&f->result_generation==gen&&f->generation==gen&&stamp!=0&&now>=stamp,
+        f->worker_pid>0,failed,now>=stamp?(now-stamp)/1000000:0,"Local MLVC worker",std::move(stream)};
+}
 void stats(void*data,calldata_t*d){
     auto*f=static_cast<Filter*>(data);
     calldata_set_int(d,"drawn",f->drawn.load());calldata_set_int(d,"completed",f->completed.load());
@@ -479,6 +493,9 @@ void*create_common(obs_data_t*d,obs_source_t*s,bool encoder){
     obs_leave_graphics();
     proc_handler_add(obs_source_get_proc_handler(s),"void sight_mlvc_stats_v1(out int drawn, out int completed, out int staged, out int mapped, out int same_frame, out int ltr, out int failed, out int width)",stats,f);
     proc_handler_add(obs_source_get_proc_handler(s),"void sight_mlvc_worker_v1(out int pid)",worker_stats,f);
+    proc_handler_add(obs_source_get_proc_handler(s),sight_stream_health::signature,[](void*p,calldata_t*d){
+        sight_stream_health::write(filter_health(static_cast<Filter*>(p)),d);
+    },f);
     proc_handler_add(obs_source_get_proc_handler(s),"void sight_mlvc_reference_stats_v1(out int slot0, out int slot1, out int slot2, out int slot3, out int marks, out int keyframes, out int ignored, out int feedback_frames, out int last_reference)",reference_stats,f);
     proc_handler_add(obs_source_get_proc_handler(s),"void sight_mlvc_reference_command_v1(in int command, in int slot, out bool accepted)",reference_command,f);
     proc_handler_add(obs_source_get_proc_handler(s),"void sight_mlvc_latent_stats_v1(out int frames, out int mode, out int dirty)",latent_stats,f);
@@ -488,8 +505,10 @@ void*create_common(obs_data_t*d,obs_source_t*s,bool encoder){
 }
 void*create(obs_data_t*d,obs_source_t*s){return create_common(d,s,false);}
 void*create_encoder(obs_data_t*d,obs_source_t*s){return create_common(d,s,true);}
+sight_stream_health::Snapshot filter_health(Filter*);
 obs_properties_t*encoder_properties(void*data){
     auto*p=obs_properties_create();
+    sight_stream_health::add<Filter,filter_health>(p,static_cast<Filter*>(data));
     obs_properties_add_text(p,"stream_name","Stream name",OBS_TEXT_DEFAULT);
     auto*r=obs_properties_add_list(p,"resolution","Codec resolution",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
     for(int w:{320,640,960}){auto label=std::to_string(w)+" × "+std::to_string(w*9/16);obs_property_list_add_int(r,label.c_str(),w);}
@@ -666,7 +685,7 @@ struct DecoderImage {
 struct Decoder {
     Runtime runtime;
     std::atomic<bool> stop{false};
-    std::atomic<uint64_t> generation{1},demand{0},presentation{1};
+    std::atomic<uint64_t> generation{1},demand{0},presentation{1},last_output_ns{0};
     std::atomic<uint32_t> edit{mlvc_live::pack_latent({0,50,0,42})},w{320},h{180};
     std::atomic<int> idle{30};
     std::atomic<uint32_t> preview{0};
@@ -791,7 +810,7 @@ void decoder_run(Decoder*f){
                 }
                 {std::lock_guard lock(f->image_mutex);f->image=std::move(image);}
                 f->w=w;f->h=h;f->dirty=dirty;if(edited)++f->edited;
-                ++f->frames;f->failed=0;f->online=true;
+                f->last_output_ns=now_ns();++f->frames;f->failed=0;f->online=true;
             }
         }catch(const std::exception&e){
             blank();client.close();f->pid=0;dirty=false;f->dirty=0;epoch=seq=0;
@@ -824,8 +843,10 @@ void decoder_update(void*data,obs_data_t*d){
 bool decoder_reset(obs_properties_t*,obs_property_t*,void*data){
     auto*f=static_cast<Decoder*>(data);if(f){++f->generation;f->online=false;}return false;
 }
+sight_stream_health::Snapshot decoder_health(Decoder*);
 obs_properties_t*decoder_properties(void*data){
     auto*p=obs_properties_create();
+    sight_stream_health::add<Decoder,decoder_health>(p,static_cast<Decoder*>(data));
     auto*list=obs_properties_add_list(p,"stream_name","Stream name",OBS_COMBO_TYPE_EDITABLE,OBS_COMBO_FORMAT_STRING);
     for(const auto&name:streams().names())obs_property_list_add_string(list,name.c_str(),name.c_str());
     auto*m=obs_properties_add_list(p,"latent_mode","Neural latent effect",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
@@ -851,6 +872,13 @@ obs_properties_t*decoder_properties(void*data){
     obs_properties_add_button2(p,"reset","Reconnect / retry",decoder_reset,data);
     obs_properties_add_text(p,"info","Decodes a named local MLVC stream at codec resolution. Opaque output; transparent while disconnected. Each decoder has independent latent effects.",OBS_TEXT_INFO);
     return p;
+}
+sight_stream_health::Snapshot decoder_health(Decoder*f){
+    const auto stamp=f->last_output_ns.load(),now=now_ns();
+    std::string name;
+    {std::lock_guard guard(f->settings_mutex);name=f->name;}
+    return {f->online&&stamp!=0&&now>=stamp,f->pid>0,f->failed>0,
+        now>=stamp?(now-stamp)/1000000:0,"Local MLVC worker",std::move(name)};
 }
 void decoder_stats(void*data,calldata_t*d){
     auto*f=static_cast<Decoder*>(data);
@@ -887,6 +915,9 @@ void*decoder_create(obs_data_t*d,obs_source_t*s){
     auto*f=new Decoder;f->runtime.init();decoder_update(f,d);
     proc_handler_add(obs_source_get_proc_handler(s),"void sight_mlvc_stream_stats_v1(out int frames, out int drawn, out int edited, out int dirty, out int failed, out int view)",decoder_stats,f);
     proc_handler_add(obs_source_get_proc_handler(s),"void sight_mlvc_worker_v1(out int pid)",decoder_pid,f);
+    proc_handler_add(obs_source_get_proc_handler(s),sight_stream_health::signature,[](void*p,calldata_t*d){
+        sight_stream_health::write(decoder_health(static_cast<Decoder*>(p)),d);
+    },f);
     proc_handler_add(obs_source_get_proc_handler(s),"void sight_tensor_read_v1(in ptr snapshot, in ptr data, in int capacity, in int kind, in int max_age_ms, out bool available)",decoder_tensor_read,f);
     f->worker=std::thread(decoder_run,f);return f;
 }

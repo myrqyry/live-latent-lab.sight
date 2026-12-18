@@ -106,9 +106,8 @@ inline void show_health(obs_property_t*label,const Status&s){
 // a backend or allocate GPU resources from a diagnostics request.
 template<class Filter>
 void register_snapshot(obs_source_t*source,Filter*f){
-    if(auto*handler=obs_source_get_proc_handler(source))
-        proc_handler_add(handler,"void sight_inference_status_v1(out string phase, out string backend, out string health, out string error, out int successes, out int failures, out float last_ms)",
-            [](void*data,calldata_t*out){
+    if(auto*handler=obs_source_get_proc_handler(source)){
+        auto read=[](void*data,calldata_t*out){
                 auto*f=static_cast<Filter*>(data);Status s;
                 {std::lock_guard lock(f->input_mutex);s=f->backend_status;}
                 using P=Status::Phase;using H=InferenceHealth::State;
@@ -120,7 +119,14 @@ void register_snapshot(obs_source_t*source,Filter*f){
                 calldata_set_string(out,"health",health);calldata_set_string(out,"error",s.error.c_str());
                 calldata_set_int(out,"successes",s.health.successes);calldata_set_int(out,"failures",s.health.failures);
                 calldata_set_float(out,"last_ms",s.health.last_ms);
-            },f);
+                const auto model=std::filesystem::path(s.model).filename().string();
+                calldata_set_string(out,"model",model.c_str());
+                calldata_set_int(out,"age_ms",s.health.successes?s.health.age(now):-1);
+                calldata_set_float(out,"rate",s.health.rate(now));
+            };
+        proc_handler_add(handler,"void sight_inference_status_v1(out string phase, out string backend, out string health, out string error, out int successes, out int failures, out float last_ms)",read,f);
+        proc_handler_add(handler,"void sight_model_health_v1(out string phase, out string backend, out string health, out string error, out string model, out int age_ms, out float rate)",read,f);
+    }
 }
 template<class Filter>
 bool refresh(obs_properties_t*props,obs_property_t*,void*data){

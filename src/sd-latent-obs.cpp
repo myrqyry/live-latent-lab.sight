@@ -1,3 +1,4 @@
+#include "common/stream-model-health.hpp"
 #include <obs-module.h>
 #include <callback/proc.h>
 #include <graphics/graphics.h>
@@ -98,7 +99,7 @@ struct Settings {
 };
 struct Base {
     std::atomic<bool> stop{false},online{false},publish{false};
-    std::atomic<uint64_t> external_demand{0};
+    std::atomic<uint64_t> external_demand{0},last_output_ns{0};
     std::atomic<uint64_t> generation{1},demand{0},presentation{1};
     std::atomic<int64_t> pid{0},frames{0},drawn{0},edited{0},failed{0},stale_dropped{0};
     std::atomic<uint32_t> width{256},height{192},resolution{256};
@@ -106,7 +107,7 @@ struct Base {
     Settings settings;
     std::thread thread;
     Settings read(){std::lock_guard l(settings_mutex);return settings;}
-    void blank(){online=false;++presentation;}
+    void blank(){online=false;last_output_ns=0;++presentation;}
 };
 void defaults(obs_data_t*d){
     obs_data_set_default_string(d,"stream_name","diffusion");
@@ -157,13 +158,36 @@ void stats(void*data,calldata_t*d){
     calldata_set_int(d,"failed",b->failed);
     calldata_set_int(d,"stale_dropped",b->stale_dropped);
 }
-void register_stats(Base*b,obs_source_t*s){proc_handler_add(obs_source_get_proc_handler(s),"void sight_sd_latent_stats_v1(out int frames, out int drawn, out int edited, out int pid, out int failed, out int stale_dropped)",stats,b);}
+sight_stream_health::Snapshot latent_health(Base*b){
+    const auto stamp=b->last_output_ns.load(),now=now_ns();
+    return {b->online&&stamp!=0&&now>=stamp,b->pid>0,b->failed>0,
+        now>=stamp?(now-stamp)/1000000:0,"Local diffusion worker",b->read().name};
+}
+void register_stats(Base*b,obs_source_t*s){
+    auto*proc=obs_source_get_proc_handler(s);
+    proc_handler_add(proc,"void sight_sd_latent_stats_v1(out int frames, out int drawn, out int edited, out int pid, out int failed, out int stale_dropped)",stats,b);
+    proc_handler_add(proc,sight_stream_health::signature,[](void*p,calldata_t*d){
+        sight_stream_health::write(latent_health(static_cast<Base*>(p)),d);
+    },b);
+}
+
 void stream_picker(obs_properties_t*p,const char*key,const char*label){
     auto*list=obs_properties_add_list(p,key,label,OBS_COMBO_TYPE_EDITABLE,OBS_COMBO_FORMAT_STRING);
     for(const auto&name:registry().names())obs_property_list_add_string(list,name.c_str(),name.c_str());
 }
-obs_properties_t*props(bool encoder,bool stage=false){
+bool latent_controls(obs_properties_t*p,obs_property_t*,obs_data_t*d){
+    const auto mode=bounded(d,"latent_mode",0,5);
+    for(const char*key:{"latent_channels","latent_amount"})
+        obs_property_set_visible(obs_properties_get(p,key),mode!=0);
+    for(const char*key:{"latent_dx","latent_dy"})
+        obs_property_set_visible(obs_properties_get(p,key),mode==2);
+    obs_property_set_visible(obs_properties_get(p,"latent_step"),mode==3);
+    obs_property_set_visible(obs_properties_get(p,"mix_stream"),mode==4);
+    return true;
+}
+obs_properties_t*props(bool encoder,bool stage=false,Base* state=nullptr){
     auto*p=obs_properties_create();
+    sight_stream_health::add<Base,latent_health>(p,state);
     if(encoder)obs_properties_add_text(p,"stream_name","Latent stream name",OBS_TEXT_DEFAULT);
     else stream_picker(p,"stream_name","Input latent stream");
     if(encoder){
@@ -174,12 +198,27 @@ obs_properties_t*props(bool encoder,bool stage=false){
         auto*r=obs_properties_add_list(p,"latent_mode","Latent effect",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
         for(auto*label:{"Off","Channel suppression","Spatial displacement","Quantization","Cross-source mixing","Temporal feedback"})
             obs_property_list_add_int(r,label,obs_property_list_item_count(r));
-        obs_properties_add_int(p,"latent_channels","Channel mask (1, 2, 4, 8; add to combine)",0,15,1);
+        auto*channels=obs_properties_add_list(p,"latent_channels","Latent channels",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(channels,"None",0);
+        obs_property_list_add_int(channels,"All four channels",15);
+        for(int mask=1;mask<15;++mask){
+            std::string label;
+            for(int bit=0;bit<4;++bit)if(mask&(1<<bit)){
+                if(!label.empty())label+=" + ";
+                label+=std::to_string(bit+1);
+            }
+            obs_property_list_add_int(channels,label.c_str(),mask);
+        }
         obs_properties_add_int_slider(p,"latent_amount","Amount (%)",0,100,1);
         obs_properties_add_int(p,"latent_dx","Horizontal latent displacement",-128,128,1);
         obs_properties_add_int(p,"latent_dy","Vertical latent displacement",-128,128,1);
         obs_properties_add_float_slider(p,"latent_step","Quantization step",.001,64,.001);
         stream_picker(p,"mix_stream","Second latent stream");
+        obs_property_set_modified_callback(r,latent_controls);
+        auto*d=obs_data_create();
+        if(state)obs_data_set_int(d,"latent_mode",state->read().mode);
+        latent_controls(p,r,d);obs_data_release(d);
+
         if(!stage){
             auto*view=obs_properties_add_list(p,"output_view","Output view",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
             obs_property_list_add_int(view,"Reconstructed video",0);
@@ -251,7 +290,7 @@ void encoder_run(Encoder*f){
                         ++f->stale_dropped;
                     }else{
                         if(!pub->push(epoch,++seq,frame.w/8,frame.h/8,frame.time,std::move(z)))throw std::runtime_error("publish failed");
-                        f->online=true;++f->frames;
+                        f->last_output_ns=now_ns();f->online=true;++f->frames;
                     }
                 }
             }
@@ -437,7 +476,7 @@ void decoder_run(Decoder*f){
                 }else for(size_t i=0,j=0;i<rgb.size();i+=3,j+=4){memcpy(image.rgba.data()+j,rgb.data()+i,3);image.rgba[j+3]=255;}
                 f->width=image.w;f->height=image.h;
                 {std::lock_guard lock(f->image_mutex);f->image=std::move(image);}
-                f->online=true;++f->frames;
+                f->last_output_ns=now_ns();f->online=true;++f->frames;
             }
         }catch(...){close();++f->failed;std::this_thread::sleep_for(std::chrono::milliseconds(100));}
     }
@@ -645,7 +684,7 @@ void stage_run(Stage*f){
                     std::lock_guard l(f->snapshot_mutex);f->snapshot=std::move(snap);
                 }
             }
-            f->online=true;++f->frames;
+            f->last_output_ns=now_ns();f->online=true;++f->frames;
         }catch(...){
             reset();close_worker();++f->failed;sleep(100);
         }
@@ -658,8 +697,8 @@ void stage_defaults(obs_data_t*d,bool denoise){
     obs_data_set_default_string(d,"prompt","");obs_data_set_default_int(d,"seed",42);
     obs_data_set_default_int(d,"steps",1);obs_data_set_default_double(d,"strength",.35);
 }
-obs_properties_t*stage_props(bool denoise){
-    auto*p=props(false,true);
+obs_properties_t*stage_props(bool denoise,Base*state){
+    auto*p=props(false,true,state);
     obs_properties_remove_by_name(p,"info");
     obs_properties_add_text(p,"output_stream","Output latent stream",OBS_TEXT_DEFAULT);
     obs_properties_add_bool(p,"publish_tensor","Publish FP32 tensor to other plugins");
@@ -697,13 +736,13 @@ void stage_destroy(void*p){auto*f=static_cast<Stage*>(p);f->stop=true;if(f->thre
 struct obs_source_info sight_sd_latent_encoder_filter_info={
     .id="lll.sight.sd_latent_encoder_filter",.type=OBS_SOURCE_TYPE_FILTER,.output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW,
     .get_name=[](void*){return "lll.sight Diffusion Latent Encoder (Experimental)";},.create=encoder_create,.destroy=encoder_destroy,
-    .get_defaults=defaults,.get_properties=[](void*){return props(true);},.update=[](void*p,obs_data_t*d){update_base(*static_cast<Encoder*>(p),d,true);},.video_render=encoder_render,
+    .get_defaults=defaults,.get_properties=[](void*p){return props(true,false,static_cast<Encoder*>(p));},.update=[](void*p,obs_data_t*d){update_base(*static_cast<Encoder*>(p),d,true);},.video_render=encoder_render,
 };
 struct obs_source_info sight_sd_latent_decoder_source_info={
     .id="lll.sight.sd_latent_decoder_source",.type=OBS_SOURCE_TYPE_INPUT,.output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW,
     .get_name=[](void*){return "lll.sight Diffusion Latent Decoder (Experimental)";},.create=decoder_create,.destroy=decoder_destroy,
     .get_width=[](void*p){return static_cast<Decoder*>(p)->width.load();},.get_height=[](void*p){return static_cast<Decoder*>(p)->height.load();},
-    .get_defaults=defaults,.get_properties=[](void*){return props(false);},.update=[](void*p,obs_data_t*d){update_base(*static_cast<Decoder*>(p),d,false);},.video_render=decoder_render,
+    .get_defaults=defaults,.get_properties=[](void*p){return props(false,false,static_cast<Decoder*>(p));},.update=[](void*p,obs_data_t*d){update_base(*static_cast<Decoder*>(p),d,false);},.video_render=decoder_render,
 };
 
 struct obs_source_info sight_sd_latent_processor_source_info={
@@ -711,7 +750,7 @@ struct obs_source_info sight_sd_latent_processor_source_info={
     .get_name=[](void*){return "lll.sight Diffusion Latent Processor (Experimental)";},
     .create=[](obs_data_t*d,obs_source_t*s){return stage_create(d,s,false);},.destroy=stage_destroy,
     .get_width=[](void*){return 1u;},.get_height=[](void*){return 1u;},
-    .get_defaults=[](obs_data_t*d){stage_defaults(d,false);},.get_properties=[](void*){return stage_props(false);},
+    .get_defaults=[](obs_data_t*d){stage_defaults(d,false);},.get_properties=[](void*p){return stage_props(false,static_cast<Stage*>(p));},
     .update=[](void*p,obs_data_t*d){update_base(*static_cast<Stage*>(p),d,false,true);},.video_render=[](void*,gs_effect_t*){},
 };
 struct obs_source_info sight_sd_latent_denoiser_source_info={
@@ -719,6 +758,6 @@ struct obs_source_info sight_sd_latent_denoiser_source_info={
     .get_name=[](void*){return "lll.sight Diffusion Latent Denoiser (Experimental)";},
     .create=[](obs_data_t*d,obs_source_t*s){return stage_create(d,s,true);},.destroy=stage_destroy,
     .get_width=[](void*){return 1u;},.get_height=[](void*){return 1u;},
-    .get_defaults=[](obs_data_t*d){stage_defaults(d,true);},.get_properties=[](void*){return stage_props(true);},
+    .get_defaults=[](obs_data_t*d){stage_defaults(d,true);},.get_properties=[](void*p){return stage_props(true,static_cast<Stage*>(p));},
     .update=[](void*p,obs_data_t*d){update_base(*static_cast<Stage*>(p),d,false,true);},.video_render=[](void*,gs_effect_t*){},
 };

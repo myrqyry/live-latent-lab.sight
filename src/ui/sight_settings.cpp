@@ -1,4 +1,5 @@
 #include "plugin-settings-page.hpp"
+#include "sight-model-health.hpp"
 #include "../common/preferences.hpp"
 #include "../common/model-diagnostics.hpp"
 #include <obs-module.h>
@@ -9,6 +10,7 @@
 #include <QLineEdit>
 #include <QFileDialog>
 #include <QHBoxLayout>
+#include <QGroupBox>
 #include <QVBoxLayout>
 #include <QFormLayout>
 #include <QScrollArea>
@@ -41,6 +43,9 @@ QWidget* makePage(QWidget*parent){
     auto*scroll=new QScrollArea(page);scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);root->addWidget(scroll);
     auto*body=new QWidget(scroll);auto*layout=new QVBoxLayout(body);scroll->setWidget(body);
     auto*heading=new QLabel("lll.sight · Models and runtimes",body);auto font=heading->font();font.setBold(true);heading->setFont(font);layout->addWidget(heading);
+    auto*healthBox=new QGroupBox("Model Health",body);
+    layout->addWidget(healthBox);
+    sight_model_health::add(new QVBoxLayout(healthBox),healthBox);
     auto*hint=new QLabel("Choose starting folders for model and runtime file pickers. Existing sources keep their own settings. Downloads open in your browser.",body);
     hint->setWordWrap(true);layout->addWidget(hint);
     auto*form=new QFormLayout;layout->addLayout(form);
