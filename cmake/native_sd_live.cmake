@@ -66,6 +66,7 @@ if(SIGHT_ENABLE_NATIVE_SD_LIVE_FILTER)
                     "SIGHT_SD_FEEDBACK_TAE=${SIGHT_SD_TEST_TAE}"
                     "SIGHT_SD_FEEDBACK_DEVICE=CUDA0" "SIGHT_SD_FEEDBACK_FRAMES=8"
                     "SIGHT_SD_FEEDBACK_FINITE=1" "SIGHT_SD_FEEDBACK_EXPOSURE=1" "SIGHT_SD_FEEDBACK_PREVIEW_FLOW=1"
+                    "SIGHT_SD_FEEDBACK_TEST_INIT=1"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
                     "$<TARGET_FILE:sight_native_sd_source_obs_test>" "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
             set_tests_properties(sight_native_sd_recursive_cuda_real_obs PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)

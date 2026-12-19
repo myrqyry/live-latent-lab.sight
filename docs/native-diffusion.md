@@ -33,6 +33,13 @@ approval. The tested curated build reused that existing local engine.
 
 ## Use and test
 
+The native Generator accepts an optional **Init Image** for the first frame.
+Use a local PNG or JPEG up to 64 MiB, no more than 8,192 pixels on either
+axis and 16,777,216 pixels total. If the Generator status reports an
+unreadable or oversized image, choose a smaller image or clear **Init
+Image** and start generation again. These limits apply to the native
+checkpoint path; the GGUF worker has its own input limits.
+
 Select a compatible, legitimately acquired SD1.x LCM checkpoint and matching
 TAESD via the OBS model pickers. No model files are supplied. Start with
 CUDA, one requested LCM step, guidance 1.0, and a 256-pixel inference long

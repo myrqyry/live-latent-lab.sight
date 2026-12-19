@@ -341,6 +341,29 @@ int main(int argc, char** argv) {
             obs_data_set_string(settings,"lora_path_2",lora2);
             obs_data_set_double(settings,"lora_weight_2",.6);
         }
+        ExportDir native_init_files;
+        const bool test_init=std::getenv("SIGHT_SD_FEEDBACK_TEST_INIT")!=nullptr;
+        if(test_init){
+            if(!native_init_files.create()){obs_data_release(settings);obs_source_release(source);obs_shutdown();return 9;}
+            const auto oversized=native_init_files.path/"oversized.ppm";
+            {std::ofstream ppm(oversized,std::ios::binary);ppm<<"P6\n8193 1\n255\n";}
+            obs_data_set_string(settings,"init_image",oversized.c_str());obs_source_update(source,settings);
+            passed &= command(source,"sight_generator_start_v1");
+            for(int i=0;i<4500&&stats(source).running;++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            const auto rejected=stats(source);
+            const bool bounded=!rejected.running&&!rejected.frames&&
+                rejected.status.find("exceeds image limits")!=std::string::npos;
+            std::printf("native_init_oversize_refused=%d\n",int(bounded));
+            passed &= bounded;
+            const auto init=native_init_files.path/"reference.ppm";
+            {std::ofstream ppm(init,std::ios::binary);ppm<<"P6\n64 64\n255\n";
+             for(int y=0;y<64;++y)for(int x=0;x<64;++x){
+                 const unsigned char rgb[3]={uint8_t(y*4),uint8_t(x*4),uint8_t((x+y)*2)};
+                 ppm.write(reinterpret_cast<const char*>(rgb),3);
+             }}
+            obs_data_set_string(settings,"init_image",init.c_str());
+        }
         obs_source_update(source,settings);
         passed &= command(source,"sight_generator_start_v1");
         passed &= obs_source_get_width(source)==unsigned(size);
@@ -362,7 +385,9 @@ int main(int argc, char** argv) {
         };
         bool midpoint=false,settled=false;uint64_t mid_hash=0,settled_hash=0;
         int64_t mid_frame=0;int64_t distinct=0;uint64_t last_hash=0;
-        for(int i=0;i<4500;++i){
+        // Starting from a reference also exercises native VAE initialization.
+        const int polls=test_init?11000:4500;
+        for(int i=0;i<polls;++i){
             const auto current=stats(source);
             if(step_preview){std::vector<uint8_t> intermediate;draw(source,intermediate);}
             if(current.frames>0&&(smooth||current.frames>seen)){

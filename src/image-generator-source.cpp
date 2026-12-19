@@ -45,6 +45,7 @@
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #include "common/stb_image.h"
+#include "common/bounded-image-input.hpp"
 
 #define S_MODEL_PATH "model_path"
 #define S_DIFFUSION_PATH "diffusion_model_path"
@@ -520,15 +521,18 @@ static void worker_func(image_gen_data *d) {
                 init=feedback.init_rgb(p.width,p.height,animation.transform);
                 if(init.empty())throw std::runtime_error("Invalid feedback geometry or transform");
             }else if(frame==0&&!job.init_image_path.empty()){
-                int iw=0,ih=0,ic=0;
-                std::unique_ptr<uint8_t,decltype(&stbi_image_free)> img(stbi_load(job.init_image_path.c_str(),&iw,&ih,&ic,4),&stbi_image_free);
-                if(!img||iw<=0||ih<=0)throw std::runtime_error("Unable to read selected initial image");
+                auto reference=sight::loadReferenceImage(std::filesystem::path(std::u8string(job.init_image_path.begin(),job.init_image_path.end())));
+                if(stale(id))continue;
+                if(!reference.pixels)throw std::runtime_error("Initial image unreadable or exceeds image limits");
+                const int iw=reference.width,ih=reference.height;
+                const auto &img=reference.pixels;
                 std::vector<uint8_t> resized(size_t(p.width)*p.height*4);
                 if(!resize_bilinear(img.get(),size_t(iw)*ih*4,iw,ih,resized.data(),resized.size(),p.width,p.height))
                     throw std::runtime_error("Initial image resize failed");
                 init.resize(size_t(p.width)*p.height*3);
                 lll::convert_rgba_to_rgb(resized.data(),init.data(),size_t(p.width)*p.height);
             }
+            if(stale(id))continue;
             const bool recursive=job.endless_mode&&frame>0&&!refresh&&!init.empty();
             if(!init.empty())p.init_view=lll::framework::ImageView{init.data(),init.size(),p.width,p.height,0,lll::framework::PixelFormat::RGB8};
             if(guided&&!init.empty()){
