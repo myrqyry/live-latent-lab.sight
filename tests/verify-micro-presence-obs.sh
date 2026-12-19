@@ -7,8 +7,7 @@ mkdir -p "$work"
 cmake -S . -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DSIGHT_ENABLE_MICRO_PRESENCE=ON -DSIGHT_TFLM_ROOT="$tflm" \
     -DSIGHT_TFLM_PIC_ARCHIVE="$archive" -DSIGHT_SETTINGS_PAGE=OFF \
-    -DSIGHT_ENABLE_OCR=OFF -DSIGHT_ENABLE_DENSE_FLOW=OFF \
-    -DSIGHT_ENABLE_NATIVE_SD_GENERATOR=OFF -DCMAKE_INSTALL_PREFIX="$work/stage"
+    -DSIGHT_ENABLE_OCR=OFF -DCMAKE_INSTALL_PREFIX="$work/stage"
 cmake --build "$work/build" --target live-latent-lab-sight -j3
 rel=gen/linux_x86_64_default_gcc
 gen="$tflm/$rel"

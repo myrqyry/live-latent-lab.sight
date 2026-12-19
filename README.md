@@ -216,10 +216,11 @@ not established by those focused tests.
 that Sight starts automatically. Depth Anything V2 ONNX remains the
 default; the selected DA3 path never falls back to V2.
 
-## Optional native diffusion (experimental)
+## Native diffusion
 
-The native generator and live image-to-image filter are available as
-opt-in additions to the validated build. They support local checkpoints,
+The standard Linux build includes **lll.sight Generator** and **lll.sight
+Live Diffusion**. Both run locally and need a compatible checkpoint you
+select in OBS. They support
 recursive feedback, camera/object-motion preview, temporal stabilization,
 and an optional Q8_0 weight mode in Live Diffusion. One-shot appearance and recursive motion presets,
 and Live Diffusion performance presets, provide editable starting points
@@ -283,7 +284,8 @@ Optional Linux-only backends and private Qt integration are not enabled in
 that baseline. See [shared qualification](.github/scripts/SHARED-CI.md).
 
 Requirements: Linux, OBS 32 development headers and libobs, C++20,
-CMake, nlohmann JSON development headers (`nlohmann-json3-dev` on Ubuntu),
+CMake, OpenCV core/imgproc/video (`libopencv-dev` on Ubuntu), nlohmann
+JSON development headers (`nlohmann-json3-dev` on Ubuntu),
 the matching ONNX Runtime 1.17.1, and xvfb-run for graphics tests.
 The [pinned ONNX Runtime dependency](docs/onnx-runtime.md) is required for
 vision inference. Its headers, shared library and legal notices are retained;
@@ -293,6 +295,7 @@ For explicit local staging only, set `SIGHT_STAGE_LOCAL_MEDIAPIPE=ON` with
 the ABI-verified `SIGHT_MEDIAPIPE_LIB` path.
 
 ```sh
+git submodule update --init --recursive
 cmake -S . -B build-public -DCMAKE_BUILD_TYPE=Release
 cmake --build build-public --parallel 4
 ctest --test-dir build-public --output-on-failure

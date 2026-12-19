@@ -673,7 +673,7 @@ static void worker_func(image_gen_data *d) {
 // OBS CALLBACKS
 // -------------------------------------------------------------------------------------------------
 
-static const char *get_name(void *unused) { return "lll.sight Generator (Experimental)"; }
+static const char *get_name(void *unused) { return "lll.sight Generator"; }
 
 static void *create(obs_data_t *settings, obs_source_t *context) {
     image_gen_data *data = new image_gen_data();
@@ -923,8 +923,11 @@ static bool runtime_visibility(obs_properties_t* p,obs_property_t*,obs_data_t* s
     for(const char* key:{"gguf_width","gguf_height","gguf_steps","gguf_cfg","gguf_strength","gguf_budget","gguf_info"})
         if(auto* prop=obs_properties_get(p,key))obs_property_set_visible(prop,gguf);
     for(const char* key:{S_WIDTH,S_HEIGHT,S_STEPS,S_CFG_SCALE,S_DISTILLED_GUIDANCE,S_SAMPLER_NAME,S_SCHEDULER_NAME,
-                        S_CACHE_MODE,S_STRENGTH,"device","vram_limit_mb","split_model_group","endless_group","step_preview_interval"})
+                        S_CACHE_MODE,S_STRENGTH,"device","split_model_group","endless_group","step_preview_interval"})
         if(auto* prop=obs_properties_get(p,key))obs_property_set_visible(prop,!gguf);
+#ifdef SIGHT_SD_GENERATOR_CUDA_GUARD
+    if(auto* budget=obs_properties_get(p,"vram_limit_mb"))obs_property_set_visible(budget,!gguf);
+#endif
     if(auto* prop=obs_properties_get(p,"gguf_info")){
         const char* message=!*obs_data_get_string(s,S_MODEL_PATH)?"Choose a local SD1 LCM checkpoint first.":
             !*obs_data_get_string(s,S_TAESD_PATH)?"Choose the matching TAESD model before starting.":
@@ -982,7 +985,10 @@ static obs_properties_t *get_properties(void *data) {
     obs_property_list_add_string(runtime,"Local GGUF — resident (SD1 one-shot)","gguf-resident");
     obs_property_list_add_string(runtime,"Local GGUF — offload (SD1 one-shot)","gguf-offload");
     obs_property_list_add_string(runtime,"Local GGUF — stream (SD1 one-shot)","gguf-stream");
-    obs_property_set_long_description(runtime,"Experimental local worker, separately prepared. Requires SD1 LCM + TAESD, CUDA0, 128–512 aligned dimensions, 2–8 steps, CFG 1–3, plain prompts and no recursive feedback, split components, LoRA, guides, caching or step previews. Budget 0 selects 2048 MiB; otherwise 2048/3072/4096 MiB. Never silently falls back.");
+    if(!gguf_worker_available())
+        for(size_t index=1;index<obs_property_list_item_count(runtime);++index)
+            obs_property_list_item_disable(runtime,index,true);
+    obs_property_set_long_description(runtime,"Sight supplies native inference. GGUF choices are available only when the packaged worker is present. Requires SD1 LCM + TAESD, CUDA0, 128–512 aligned dimensions, 2–8 steps, CFG 1–3, plain prompts and no recursive feedback, split components, LoRA, guides, caching or step previews. Budget 0 selects 2048 MiB; otherwise 2048/3072/4096 MiB. Never silently falls back.");
     obs_property_set_modified_callback(runtime,runtime_visibility);
     obs_property_set_modified_callback(obs_properties_get(props,S_MODEL_PATH),runtime_visibility);
     obs_properties_add_int(props,"gguf_width","GGUF width",128,512,64);
@@ -997,9 +1003,14 @@ static obs_properties_t *get_properties(void *data) {
 
 #endif
     auto*device=obs_properties_add_list(props,"device","Inference device",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
-    obs_property_list_add_string(device,"CUDA0","CUDA0");
-    obs_property_list_add_string(device,"CPU (diagnostic)","cpu");
+#ifdef SIGHT_SD_GENERATOR_CUDA_GUARD
+    obs_property_list_add_string(device,"NVIDIA CUDA 0","CUDA0");
+#endif
+    obs_property_list_add_string(device,"CPU","cpu");
     auto*budget=obs_properties_add_int(props,"vram_limit_mb","GPU memory budget (MiB, 0 = automatic)",0,32768,256);
+#ifndef SIGHT_SD_GENERATOR_CUDA_GUARD
+    obs_property_set_visible(budget,false);
+#endif
     obs_property_set_long_description(budget,"Managed diffusion weights and graph buffers budget, not a hard limit on total process VRAM. GPU only; changing it reloads the model.");
     sight::generative::add_presets(props,"look_preset","Apply appearance preset",sight::generative::looks,sight::generative::apply_look,"Replace only the editable positive prompt with an appearance example. Your model, seed, negative prompt and tuning stay unchanged. Results depend on the selected model.");
     obs_properties_add_text(props, S_PROMPT, "Prompt", OBS_TEXT_MULTILINE);

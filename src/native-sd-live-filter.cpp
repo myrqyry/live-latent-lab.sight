@@ -243,10 +243,14 @@ void worker_loop(Filter*f){
     }
     release();
 }
-const char* name(void*){return "lll.sight Live Diffusion (Experimental)";}
+const char* name(void*){return "lll.sight Live Diffusion";}
 void defaults(obs_data_t*s){
     obs_data_set_default_bool(s,"enabled",true);
+#ifdef SIGHT_SD_LIVE_CUDA_GUARD
     obs_data_set_default_string(s,"backend","CUDA0");
+#else
+    obs_data_set_default_string(s,"backend","cpu");
+#endif
     obs_data_set_default_string(s,"weight_precision","default");
     obs_data_set_default_int(s,"vram_limit_mb",0);
     obs_data_set_default_string(s,"prompt","cinematic illustration, detailed lighting");
@@ -424,9 +428,14 @@ obs_properties_t* properties(void*opaque){
     obs_properties_add_path(p,"model_path","SD 1.x LCM checkpoint",OBS_PATH_FILE,"Models (*.safetensors *.gguf *.ckpt)",sight_preferences::directory().c_str());
     obs_properties_add_path(p,"taesd_path","Tiny autoencoder (optional)",OBS_PATH_FILE,"Safetensors (*.safetensors)",sight_preferences::directory().c_str());
     auto*device=obs_properties_add_list(p,"backend","Native device",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+#ifdef SIGHT_SD_LIVE_CUDA_GUARD
     obs_property_list_add_string(device,"NVIDIA CUDA 0","CUDA0");
-    obs_property_list_add_string(device,"CPU (diagnostic only)","cpu");
+#endif
+    obs_property_list_add_string(device,"CPU (slower)","cpu");
     auto*budget=obs_properties_add_int(p,"vram_limit_mb","GPU memory budget (MiB, 0 = automatic)",0,32768,256);
+#ifndef SIGHT_SD_LIVE_CUDA_GUARD
+    obs_property_set_visible(budget,false);
+#endif
     obs_property_set_long_description(budget,"Managed diffusion weights and graph buffers budget, not a hard limit on total process VRAM. GPU only. An explicit budget up to 3072 MiB with a selected tiny autoencoder and edge <=256 permits compact admission at 4096 MiB free. Otherwise 4500 MiB is required.");
     auto*precision=obs_properties_add_list(p,"weight_precision","Model weight precision",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(precision,"Checkpoint default","default");
@@ -461,7 +470,7 @@ obs_properties_t* properties(void*opaque){
     tip(p,"enabled","Enable continuous diffusion keyframes from the input. Disable to pass through live video; no audio delay is applied.");
     tip(p,"model_path","Select a compatible local SD1.x LCM checkpoint. A normal SD model may need different sampling settings.");
     tip(p,"taesd_path","Optional matching tiny autoencoder. Reduces decoding cost; needed for compact cold admission. Does not download a decoder.");
-    tip(p,"backend","Use local NVIDIA CUDA for normal operation. CPU is diagnostic only; no silent fallback.");
+    tip(p,"backend","CUDA is shown when this build provides it. CPU runs locally at lower speed. A selected backend never silently falls back.");
     tip(p,"prompt","Describe the desired visual appearance. Lower denoise better preserves the source.");
     tip(p,"negative_prompt","Describe unwanted appearance. Guidance 1 uses only the conditional pass, so the negative prompt does not affect its output.");
     tip(p,"long_edge","Internal inference resolution, not output canvas size. Lower values reduce GPU work and detail; dimensions are aligned for the model.");

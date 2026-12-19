@@ -1,6 +1,6 @@
 # Local GGUF still images
 
-A Linux Sight build with `SIGHT_ENABLE_NATIVE_SD_GENERATOR=ON` can run
+The standard Linux Sight Generator can run
 one-shot SD 1.x LCM images with the optional native GGUF worker. Sight
 starts it automatically for each request and the worker releases its
 GPU context before delivering the image. There is no server to start

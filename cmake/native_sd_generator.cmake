@@ -1,18 +1,15 @@
-# Opt-in native prompt/image generation inside the existing Sight module.
-# Build a single current stable-diffusion.cpp engine without enabling the
-# unrelated, unverified legacy effects or requiring the LiteRT SDK.
-option(SIGHT_ENABLE_NATIVE_SD_GENERATOR
-    "Expose an experimental local stable-diffusion.cpp image source" OFF)
-if(SIGHT_ENABLE_NATIVE_SD_GENERATOR)
+# Native diffusion is part of the regular Linux Sight module. The portable
+# Windows/macOS caller does not include the Linux runtime integration.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(NOT SIGHT_HAVE_DENSE_FLOW)
-        message(FATAL_ERROR "Native diffusion requires OpenCV core/imgproc/video (SIGHT_ENABLE_DENSE_FLOW=ON)")
+        message(FATAL_ERROR "The standard Linux Sight build requires OpenCV core/imgproc/video (install libopencv-dev and leave SIGHT_ENABLE_DENSE_FLOW enabled)")
     endif()
     set(SIGHT_NATIVE_SD_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libs/stable-diffusion.cpp" CACHE PATH
         "Local checkout of the pinned stable-diffusion.cpp source")
     if(NOT EXISTS "${SIGHT_NATIVE_SD_ROOT}/include/stable-diffusion.h" OR
        NOT EXISTS "${SIGHT_NATIVE_SD_ROOT}/CMakeLists.txt" OR
        NOT EXISTS "${SIGHT_NATIVE_SD_ROOT}/ggml/CMakeLists.txt")
-        message(FATAL_ERROR "Current stable-diffusion.cpp submodules are required for native Sight image generation")
+        message(FATAL_ERROR "The standard Linux Sight build requires the pinned engine. Run: git submodule update --init --recursive")
     endif()
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     set(SD_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -110,7 +107,7 @@ if(SIGHT_ENABLE_NATIVE_SD_GENERATOR)
         add_test(NAME sight_native_sd_preview_flow_unit COMMAND sight_native_sd_preview_flow_test)
     endif()
 
-    # The opt-in static image engine has independent upstream licenses. Keep
+    # The native static image engine has independent upstream licenses. Keep
     # notices with a staged package, not merely in source control.
     install(FILES "${SIGHT_NATIVE_SD_ROOT}/LICENSE"
         DESTINATION data/licenses/stable-diffusion.cpp)

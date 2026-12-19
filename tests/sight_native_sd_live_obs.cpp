@@ -238,6 +238,25 @@ int main(int argc,char**argv){
     }
     auto*props=obs_get_source_properties("lll.sight.native_sd_live_filter");
     if(!props){std::cerr<<"FAIL: native live diffusion filter not registered\n";obs_shutdown();return 5;}
+    const char* display=obs_source_get_display_name("lll.sight.native_sd_live_filter");
+    if(!display||std::string(display)!="lll.sight Live Diffusion"){
+        std::cerr<<"FAIL: native diffusion display name\n";obs_properties_destroy(props);obs_shutdown();return 6;
+    }
+    if(std::getenv("SIGHT_TEST_EXPECT_CPU_ONLY")){
+        auto* device=obs_properties_get(props,"backend");
+        auto* defaults=obs_get_source_defaults("lll.sight.native_sd_live_filter");
+        const char* selected=device&&obs_property_list_item_count(device)==1?
+            obs_property_list_item_string(device,0):nullptr;
+        auto* budget=obs_properties_get(props,"vram_limit_mb");
+        bool cpu=selected&&std::string(selected)=="cpu"&&defaults&&budget&&!obs_property_visible(budget)&&
+            std::string(obs_data_get_string(defaults,"backend"))=="cpu";
+
+        obs_data_release(defaults);
+        if(!cpu){
+            std::cerr<<"FAIL: CPU-only diffusion must default to CPU and not offer CUDA\n";
+            obs_properties_destroy(props);obs_shutdown();return 6;
+        }
+    }
     for(auto* key:{"model_path","taesd_path","backend","prompt","steps","denoise","continuous_denoise","sync_mode","temporal_stability","long_edge","seed","enabled","max_generation_fps","weight_precision","vram_limit_mb","runtime_readout","runtime_refresh"}){
         if(!obs_properties_get(props,key)){std::cerr<<"FAIL: missing "<<key<<"\n";obs_properties_destroy(props);obs_shutdown();return 6;}
     }

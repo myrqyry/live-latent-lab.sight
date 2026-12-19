@@ -1,27 +1,19 @@
-# Optional native diffusion
+# Native diffusion
 
-The validated Linux build can additionally expose **lll.sight Generator
-(Experimental)** and **lll.sight Live Diffusion (Experimental)**. The
-optional generator and filter are independent of the legacy all-effects
-build. Both are disabled by default. They run locally; no cloud fallback.
+The standard Linux build includes **lll.sight Generator** and **lll.sight
+Live Diffusion** in the same OBS plugin as the rest of Sight. No helper
+service or separate plugin is needed. They run locally with checkpoints you
+select in OBS; no model files or cloud fallback are included. Windows and
+macOS builds do not include the native diffusion backend.
 
 ## Build
 
-Install a compatible OBS/libobs 32.x development environment, CMake, C++20,
-OpenCV core/imgproc/video and (for CUDA) a compatible NVIDIA driver and
-CUDA toolkit. Initialize the public upstream dependency at the pinned Git
-revision `532d2c15c430a785a712b2d94281f04e733008a4`:
-
-```sh
-git submodule update --init --recursive libs/stable-diffusion.cpp
-cmake -S . -B build-diffusion -DCMAKE_BUILD_TYPE=Release \
-  -DSIGHT_ENABLE_NATIVE_SD_GENERATOR=ON \
-  -DSIGHT_ENABLE_NATIVE_SD_LIVE_FILTER=ON \
-  -DSD_CUDA=ON
-cmake --build build-diffusion --parallel 4
-ctest --test-dir build-diffusion --output-on-failure
-tools/verify-release-stage.sh build-diffusion
-```
+Follow the [standard Linux build](../README.md#build-and-verify), including
+initializing the recursively pinned Git dependencies before configuring.
+The default engine is compiled from source and uses CPU. A builder with a
+compatible NVIDIA driver and CUDA toolkit can configure the same build with
+`-DSD_CUDA=ON`. CUDA then appears as an available device in OBS; selecting
+it does not silently fall back to CPU.
 
 For Turing, the separately built and tested local engine used CUDA 12.9,
 SM75, graphs off and flash attention off. A reproducible source build and
@@ -41,8 +33,7 @@ Image** and start generation again. These limits apply to the native
 checkpoint path; the GGUF worker has its own input limits.
 
 Select a compatible, legitimately acquired SD1.x LCM checkpoint and matching
-TAESD via the OBS model pickers. No model files are supplied. Start with
-CUDA, one requested LCM step, guidance 1.0, and a 256-pixel inference long
+TAESD via the OBS model pickers. No model files are supplied. For an initial check, use one requested LCM step, guidance 1.0, and a 256-pixel inference long
 edge. Low denoise retains more of the input. The generation rate limit
 controls diffusion keyframes rather than OBS rendering. In filter properties,
 **Refresh runtime status** distinguishes original video from a rendered
@@ -58,10 +49,10 @@ quality and usable resolutions depend on the checkpoint and hardware.
 Explicitly opt into real CUDA tests using existing local files:
 
 ```sh
-cmake -S . -B build-diffusion \
+cmake -S . -B build-public \
   -DSIGHT_SD_TEST_MODEL=/absolute/path/to/checkpoint.safetensors \
   -DSIGHT_SD_TEST_TAE=/absolute/path/to/taesd.safetensors
-ctest --test-dir build-diffusion --output-on-failure -R 'sight_native_sd_'
+ctest --test-dir build-public --output-on-failure -R 'sight_native_sd_'
 ```
 
 Test with OBS closed and sufficient free VRAM; the CUDA guard prevents
@@ -104,7 +95,7 @@ a throwing observer produced a structured failure, and subsequent
 generation reproduced the baseline. Run the new opt-in test alongside
 the existing model-free adapter test:
 
-    ctest --test-dir build-diffusion -R 'sight_native_sd_(structured_cuda|adapter)$' --output-on-failure
+    ctest --test-dir build-public -R 'sight_native_sd_(structured_cuda|adapter)$' --output-on-failure
 
 The public model-backed depth guide and ordinary generator feedback
 path are preserved. This port does not import the private ControlNet

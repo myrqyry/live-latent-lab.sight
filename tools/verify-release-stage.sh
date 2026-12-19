@@ -22,6 +22,15 @@ require_file() {
   fi
 }
 require_file "bin/64bit/live-latent-lab-sight.so"
+if grep -Fxq 'SIGHT_NATIVE_BASELINE:BOOL=OFF' "$build/CMakeCache.txt" &&
+   grep -Fxq 'SIGHT_ENABLE_UNVERIFIED_EFFECTS:BOOL=OFF' "$build/CMakeCache.txt"; then
+  require_file "data/sight-generator-preview.effect"
+  require_file "data/sight-live-diffusion-motion.effect"
+  require_file "data/licenses/stable-diffusion.cpp/LICENSE"
+  require_file "data/licenses/ggml/LICENSE"
+  require_file "data/licenses/utf8proc/LICENSE.md"
+  require_file "data/licenses/oniguruma/COPYING"
+fi
 if grep -Eq '^SIGHT_DA3_ROOT:PATH=.+' "$build/CMakeCache.txt"; then
   require_file "bin/64bit/sight-da3-worker"
   require_file "data/licenses/depth-anything.cpp/LICENSE"

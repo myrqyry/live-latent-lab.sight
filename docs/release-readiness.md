@@ -28,8 +28,9 @@ separate from the experimental all-effects build.
   Camera, optional native Preprocessors (OpenCV and local ONNX), Tracking (face/body/hand/holistic/object and optional RTMW), Privacy V2, Tracking Signal
   Receiver, Value Router, and Native VRM Avatar. The source registrations
   in src/plugin-main.cpp are authoritative.
-- **Optional native diffusion:** the generator and live filter are
-  separately opt-in, using the pinned public stable-diffusion.cpp source.
+- **Native diffusion on Linux:** the generator and live filter are
+  part of the standard build, using the pinned stable-diffusion.cpp source.
+  The CPU build is the default. CUDA is a builder-provisioned capability.
   See [native diffusion](native-diffusion.md) for qualified scope. The
   legacy all-effects path is unqualified and not a release build.
   The [neural-rendering integration](neural-rendering.md) is separately

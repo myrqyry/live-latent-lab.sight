@@ -136,6 +136,28 @@ int main(int argc, char** argv) {
     }
     obs_properties_t* props = obs_get_source_properties("lll.sight.generator");
     if (!props) { obs_shutdown(); return 6; }
+    const char* display=obs_source_get_display_name("lll.sight.generator");
+    if(!display||std::string(display)!="lll.sight Generator"){
+        std::fprintf(stderr,"Native diffusion display name mismatch\n");obs_properties_destroy(props);obs_shutdown();return 6;
+    }
+    if(std::getenv("SIGHT_TEST_EXPECT_CPU_ONLY")){
+        auto* device=obs_properties_get(props,"device");
+        auto* defaults=obs_get_source_defaults("lll.sight.generator");
+        const char* selected=device&&obs_property_list_item_count(device)==1?
+            obs_property_list_item_string(device,0):nullptr;
+        auto* budget=obs_properties_get(props,"vram_limit_mb");
+        bool cpu=selected&&std::string(selected)=="cpu"&&defaults&&budget&&!obs_property_visible(budget)&&
+            std::string(obs_data_get_string(defaults,"device"))=="cpu";
+        auto* runtime=obs_properties_get(props,"diffusion_runtime");
+        if(std::getenv("SIGHT_GGUF_IMAGE_WORKER")==nullptr&&runtime)
+            for(size_t index=1;index<obs_property_list_item_count(runtime);++index)
+                cpu &= obs_property_list_item_disabled(runtime,index);
+        obs_data_release(defaults);
+        if(!cpu){
+            std::fprintf(stderr,"CPU-only diffusion must default to CPU and not offer CUDA\n");
+            obs_properties_destroy(props);obs_shutdown();return 6;
+        }
+    }
     for (const char* key : {"model_path", "diffusion_model_path", "high_noise_diffusion_model_path",
                             "vae_path", "taesd_path", "clip_l_path", "llm_path", "lora_path", "runtime_lora_stack", "lora_weight", "lora_path_2", "lora_weight_2", "prompt",
                             "sampler_name", "scheduler_name", "cache_mode", "distilled_guidance",
