@@ -9,9 +9,16 @@ This public source preview is a curated, separately rooted release-candidate
 repository, not the historical development repository. There are currently
 **no GitHub releases or redistribution-cleared installers**.
 
-**Start here:** Review [models and downloads](docs/model-downloads.md), then
-[build and verify](#build-and-verify) locally on Linux with OBS 32. Optional
-GPU tracking needs the extra LiteRT runtime and models listed below.
+**First run, no model downloads:** [Build and verify](#build-and-verify)
+locally on Linux with OBS 32. Once the plugin is loaded, add an OBS Image
+source with a clear photo of a face. In the source's **Filters**, add
+**lll.sight Privacy V2 — Conceal All Faces (Experimental)**. Look for the
+mosaic over the face in Preview. The built-in detector needs no model
+picker or separate service. Use this as a preview check, not as proof
+that a live stream is fully redacted.
+
+For model-backed filters, see [models and downloads](docs/model-downloads.md).
+Optional GPU tracking needs the extra LiteRT runtime and compatible models.
 [Release readiness](docs/release-readiness.md) records remaining binary, runtime and model redistribution gates; [release status](RELEASE_STATUS.md) records
 the specific verification evidence.
 
