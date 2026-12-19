@@ -19,8 +19,8 @@ only when the trusted local configuration selected a DGL worker.
 The candidate registered every Sight source referenced by the five local
 saved scene collections. Standalone tracking types and Touch Field are
 not part of this package. Existing installed differences outside the
-qualified paths, including the refined native MI-GAN editor, were not
-overwritten. No new third-party runtime or model was published.
+qualified paths, such as the local Subject Cutout and Neural Rendering
+implementations, were not overwritten. No new third-party runtime or model was published.
 
 # Candidate status
 
