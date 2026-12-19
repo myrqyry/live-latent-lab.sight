@@ -1821,7 +1821,7 @@ if(SIGHT_OBJECT_MODEL AND SIGHT_MEDIAPIPE_123_LIB AND
     endforeach()
 endif()
 
-message(STATUS "Sight validated-effects build: PortraitSketch, U2Net, Depth, Unified face/body/hand/holistic/object tracking; no diffusion/CUDA dependency")
+message(STATUS "Sight core build: PortraitSketch, U2Net, Depth and Unified Tracking. Native diffusion is configured separately below.")
 message(STATUS "ONNX Runtime: ${SIGHT_ORT_LIBRARY}")
 
 # The language data is deliberately external to the plugin package. A

@@ -27,7 +27,9 @@ cmake -S "$LIBMLVC_ROOT" -B "$LIBMLVC_ROOT/build-linux-worker" -G Ninja \
 cmake --build "$LIBMLVC_ROOT/build-linux-worker" --target mlvc-live-worker
 ```
 
-Compile Sight with `-DSIGHT_ENABLE_MLVC=ON -DSIGHT_MLVC_ROOT="$LIBMLVC_ROOT"`.
+Set `-DSIGHT_MLVC_ROOT="$LIBMLVC_ROOT"` when building Sight for Linux.
+The qualified protocol checkout adds the codec sources to the same module;
+OBS starts the provisioned worker on demand.
 Sight checks the worker's exact little-endian V6 protocol header checksum.
 The locally built worker needs its matching CUDA and cuDNN runtime libraries
 discoverable by the system loader.

@@ -1,6 +1,6 @@
 # The isolated worker uses a locally built stable-diffusion.cpp patched library.
 # The unpatched in-process generator may coexist with it.
-option(SIGHT_ENABLE_SD_LATENT_WORKER "Build the Linux SD1 latent worker" OFF)
+option(SIGHT_ENABLE_SD_LATENT_WORKER "Build the Linux SD1 latent worker when provisioned" ${_sight_latent_from_assets})
 option(SIGHT_ENABLE_SD_LATENT_TRANSITIONS "Enable prompt/seed transitions with the combined worker library" OFF)
 if(SIGHT_ENABLE_SD_LATENT_OBS AND NOT SIGHT_ENABLE_SD_LATENT_WORKER)
     message(FATAL_ERROR "SD latent OBS requires SIGHT_ENABLE_SD_LATENT_WORKER")
@@ -9,8 +9,7 @@ if(SIGHT_ENABLE_SD_LATENT_WORKER)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         message(FATAL_ERROR "The SD latent worker requires Linux")
     endif()
-    set(SIGHT_SD_LATENT_LIBRARY "" CACHE FILEPATH "Locally built stable-diffusion.cpp shared library with the Sight latent patch")
-    set(SIGHT_SD_LATENT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libs/stable-diffusion.cpp" CACHE PATH
+    set(SIGHT_SD_LATENT_ROOT "${SIGHT_NATIVE_SD_ROOT}" CACHE PATH
         "Checked-out stable-diffusion.cpp API headers for the pinned revision")
     if(NOT IS_ABSOLUTE "${SIGHT_SD_LATENT_LIBRARY}" OR NOT EXISTS "${SIGHT_SD_LATENT_LIBRARY}"
        OR NOT EXISTS "${SIGHT_SD_LATENT_ROOT}/include/stable-diffusion.h")
@@ -64,6 +63,25 @@ if(SIGHT_ENABLE_SD_LATENT_OBS)
         target_compile_definitions(live-latent-lab-sight PRIVATE SIGHT_HAVE_SD_LATENT_TRANSITIONS)
     endif()
     target_link_libraries(live-latent-lab-sight PRIVATE OpenSSL::Crypto)
+    if(SIGHT_SETTINGS_PAGE AND TARGET Qt6::Widgets)
+        target_sources(live-latent-lab-sight PRIVATE src/ui/sd-candidate-recovery-dialog.cpp)
+        target_compile_definitions(live-latent-lab-sight PRIVATE SIGHT_HAVE_SD_CANDIDATE_RECOVERY_UI)
+        set(SIGHT_SD_RECOVERY_TEST_WORKER "" CACHE FILEPATH "Provisioned dgl-v1 worker for isolated recovery verification")
+        if(SIGHT_SD_RECOVERY_TEST_WORKER)
+            if(NOT IS_ABSOLUTE "${SIGHT_SD_RECOVERY_TEST_WORKER}" OR NOT EXISTS "${SIGHT_SD_RECOVERY_TEST_WORKER}")
+                message(FATAL_ERROR "Recovery verification needs an existing absolute dgl-v1 worker path")
+            endif()
+            add_executable(sight_sd_recovery_dialog_test
+                tests/sight_sd_candidate_recovery_dialog.cpp src/ui/sd-candidate-recovery-dialog.cpp)
+            target_include_directories(sight_sd_recovery_dialog_test PRIVATE src)
+            target_compile_features(sight_sd_recovery_dialog_test PRIVATE cxx_std_20)
+            target_compile_options(sight_sd_recovery_dialog_test PRIVATE -UNDEBUG)
+            target_link_libraries(sight_sd_recovery_dialog_test PRIVATE Qt6::Widgets)
+            add_test(NAME sight_sd_recovery_dialog
+                COMMAND sight_sd_recovery_dialog_test "${SIGHT_SD_RECOVERY_TEST_WORKER}")
+            set_tests_properties(sight_sd_recovery_dialog PROPERTIES TIMEOUT 35 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        endif()
+    endif()
     find_program(SIGHT_SD_LATENT_XVFB_RUN NAMES xvfb-run)
     if(SIGHT_SD_LATENT_XVFB_RUN)
         add_executable(sight_sd_latent_registration tests/sight_sd_latent_registration.cpp)

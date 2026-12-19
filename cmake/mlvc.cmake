@@ -1,7 +1,11 @@
 # The plugin owns its local MLVC worker process; the model and runtime are not bundled.
-option(SIGHT_ENABLE_MLVC "Enable local MLVC video codec sources" OFF)
+set(SIGHT_MLVC_ROOT "" CACHE PATH "Builder-provisioned libmlvc checkout with the qualified worker protocol")
+set(_sight_mlvc_from_assets OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SIGHT_MLVC_ROOT)
+    set(_sight_mlvc_from_assets ON)
+endif()
+option(SIGHT_ENABLE_MLVC "Include the local MLVC codec sources when provisioned" ${_sight_mlvc_from_assets})
 if(SIGHT_ENABLE_MLVC)
-    set(SIGHT_MLVC_ROOT "" CACHE PATH "User-provisioned libmlvc checkout with the qualified worker protocol")
     set(protocol "${SIGHT_MLVC_ROOT}/tools/live-worker/protocol.hpp")
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT EXISTS "${protocol}")
         message(FATAL_ERROR "Sight MLVC requires Linux and SIGHT_MLVC_ROOT with the qualified libmlvc worker protocol")

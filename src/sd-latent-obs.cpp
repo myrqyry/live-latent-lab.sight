@@ -17,6 +17,12 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#ifdef SIGHT_HAVE_SD_CANDIDATE_RECOVERY_UI
+#include "ui/sd-candidate-recovery-dialog.hpp"
+#include <QApplication>
+#include <QDialog>
+#include <QThread>
+#endif
 
 namespace {
 using namespace sight::sdlatent;
@@ -228,6 +234,21 @@ obs_properties_t*props(bool encoder,bool stage=false,Base* state=nullptr){
         obs_properties_add_text(p,"info","Decodes compatible named FP32 streams. Alpha is opaque; missing/stale streams draw nothing.",OBS_TEXT_INFO);
     }
     obs_properties_add_int_slider(p,"idle_seconds","Unload inactive model after (seconds, 0 = never)",0,600,1);
+#ifdef SIGHT_HAVE_SD_CANDIDATE_RECOVERY_UI
+    // Read only trusted installed-worker configuration. Never initialize a
+    // model or clear a journal from the OBS properties thread.
+    const auto& selected=runtime_selection();
+    if(selected.worker_runtime=="dgl-v1"&&std::filesystem::path(selected.worker).is_absolute()){
+        obs_properties_add_button2(p,"sd_recovery","Diffusion runtime recovery…",[](obs_properties_t*,obs_property_t*,void*){
+            auto* app=qobject_cast<QApplication*>(QCoreApplication::instance());
+            if(!app||QThread::currentThread()!=app->thread())return false;
+            std::unique_ptr<QDialog> dialog(sight_create_sd_candidate_recovery_dialog(
+                QString::fromStdString(runtime_selection().worker),QApplication::activeWindow()));
+            dialog->exec();
+            return false;
+        },nullptr);
+    }
+#endif
     return p;
 }
 struct Capture{

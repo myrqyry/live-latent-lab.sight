@@ -30,8 +30,6 @@ No model or prebuilt runtime is included.
    `SIGHT_SD_LATENT_LIBRARY` to the absolute patched shared library path:
 
    ```text
-   -DSIGHT_ENABLE_SD_LATENT_WORKER=ON
-   -DSIGHT_ENABLE_SD_LATENT_OBS=ON
    -DSIGHT_SD_LATENT_ROOT=/path/to/stable-diffusion.cpp
    -DSIGHT_SD_LATENT_LIBRARY=/path/to/libstable-diffusion.so
    ```
@@ -41,6 +39,15 @@ No model or prebuilt runtime is included.
    development files. Build both `live-latent-lab-sight` and
    `sight-sd-latent-worker`. Do not copy the patched library over the
    regular Sight or system library.
+
+### Recover a provisioned DGL worker
+
+When the installation uses the DGL runtime, open **Diffusion runtime
+recovery** in the latent source or filter properties. Sight lists journals
+without changing them. Investigate the interruption and stop the affected
+workers before acknowledging a pending entry. Sight asks for confirmation;
+it leaves active and invalid entries untouched. Acknowledgement allows the
+next request to retry. It does not start inference or verify GPU health.
 
 ## Configure
 

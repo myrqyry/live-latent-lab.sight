@@ -1,3 +1,27 @@
+## CUDA and provisioned scene sources — 2026-12-19
+
+The standard Linux target acquired the MLVC sources from the qualified
+protocol checkout and the latent sources/worker from the local patched
+runtime without separate feature switches. A normal configuration with
+neither input does not enable those capabilities; an invalid supplied
+MLVC checkout fails with a prerequisite error.
+
+Native OBS with RTX 2070 SUPER, the installed CUDA library set and real
+models passed Generator (eight exports), Live Diffusion (model-backed
+frames and temporal motion), managed MLVC (roundtrip, freeze/resume,
+resize and missing-runtime passthrough), and latent encoder/decoder
+processing (shared worker, idle/wake and stale-data recovery). The CUDA
+warp backend, CPU reference parity and CUDA graph replay tests passed.
+The DGL recovery dialog passed with an isolated journal and refused to
+acknowledge an active marker. Actual OBS properties showed the control
+only when the trusted local configuration selected a DGL worker.
+
+The candidate registered every Sight source referenced by the five local
+saved scene collections. Standalone tracking types and Touch Field are
+not part of this package. Existing installed differences outside the
+qualified paths, including the refined native MI-GAN editor, were not
+overwritten. No new third-party runtime or model was published.
+
 # Candidate status
 
 ## Independent managed neural CUDA runtime — 2026-12-10
