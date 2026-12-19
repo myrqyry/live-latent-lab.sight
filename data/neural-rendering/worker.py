@@ -99,12 +99,29 @@ def encode_residual(original, conditioned, head, intensity, mode):
     return b"NRF1"+delta.contiguous().cpu().numpy().astype("<f4",copy=False).tobytes()
 
 
+def validate_model_options(args):
+    model = getattr(args, "model", "small31")
+    checkpoint = Path(args.checkpoint)
+    if model == "small31":
+        if not checkpoint.is_file():
+            raise ValueError("Small31 requires a checkpoint file")
+    elif model == "legacy71":
+        if not checkpoint.is_dir() or not (checkpoint / "manifest.json").is_file():
+            raise ValueError("HT71 requires a local packed model directory with manifest.json")
+        if args.precision != "fp32" or args.cuda_graph:
+            raise ValueError("HT71 uses eager FP32 only; disable CUDA graph and W8A8")
+    else:
+        raise ValueError("unknown neural rendering model")
+    return model
+
+
 class FrameRenderer:
     """Owns model, frame buffers, precision and optional capture."""
     @torch.inference_mode()
     def __init__(self, args):
         import numpy as np
-        from dlssnr import Geometry, load_checkpoint
+        from dlssnr import Geometry, DLSSNR, load_checkpoint
+        model = validate_model_options(args)
         self.np = np
         self.width, self.height = args.width,args.height
         self.intensity = args.intensity
@@ -112,8 +129,12 @@ class FrameRenderer:
         self.clarity = unit(args.input_clarity)
         self.shadows = unit(args.shadow_recovery)
         self.geometry = Geometry.from_valid(self.width,self.height)
-        self.model = load_checkpoint(args.checkpoint,model="small31").training_model(
-            device="cuda:0",precision="fp32",trainable=False,checkpoint_blocks=False).eval()
+        if model == "legacy71":
+            self.model = DLSSNR.from_directory(args.checkpoint, device="cuda:0", precision="fp32",
+                                               trainable=False, checkpoint_blocks=False).eval()
+        else:
+            self.model = load_checkpoint(args.checkpoint,model="small31").training_model(
+                device="cuda:0",precision="fp32",trainable=False,checkpoint_blocks=False).eval()
         self.fused = self.quantized = None
         if args.fused_so:
             from fused import install
@@ -152,6 +173,7 @@ class FrameRenderer:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--model",choices=("small31","legacy71"),default="small31")
     p.add_argument("--checkpoint",required=True,type=Path)
     p.add_argument("--width",required=True,type=int)
     p.add_argument("--height",required=True,type=int)
@@ -176,6 +198,10 @@ def main():
         p.error(str(exc))
     if args.int8_min_features<16 or (args.limit is not None and args.limit<1):
         p.error("invalid minimum features or frame limit")
+    try:
+        validate_model_options(args)
+    except ValueError as exc:
+        p.error(str(exc))
     if not torch.cuda.is_available():
         p.error("CUDA required")
     if args.receipt and args.receipt.exists():
@@ -196,7 +222,7 @@ def main():
                          args.width*args.height*3,render,args.limit,
                          output_size=None if args.output_format=="rgb24" else 4+args.width*args.height*12)
     elapsed=time.perf_counter()-started
-    receipt=dict(frames=count, width=args.width,height=args.height,
+    receipt=dict(model=args.model,frames=count, width=args.width,height=args.height,
                  precision=args.precision,output_format=args.output_format,fused=bool(args.fused_so),cuda_graph=args.cuda_graph,
                  structure=args.structure,input_clarity=args.input_clarity,shadow_recovery=args.shadow_recovery,
                  init_ms=init_ms,elapsed_seconds=elapsed,

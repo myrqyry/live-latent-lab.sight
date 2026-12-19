@@ -278,3 +278,26 @@ depth model, then run `ctest --test-dir build-verified -R 'sight_neural_' -V`.
 Registration-only tests do not imply model-backed inference. The development
 qualification used actual CUDA Small31 on RTX 2070 SUPER; no weight or
 runtime distribution is authorized by that test.
+
+## Optional HT71 model
+
+Small31 is the default. For a trusted, local HT71 pack you are allowed to
+use, open **OBS Settings → Live Latent Lab → lll.sight → Neural Rendering**,
+select **HT71 (experimental)**, and choose the pack folder containing
+`manifest.json`. Apply and recreate the filter or restart OBS. The Small31
+checkpoint and its precision preference are retained. The config keeps
+the existing runtime paths and unrelated fields.
+
+HT71 runs in eager FP32 with Sight's own local worker. W8A8 and CUDA
+graph replay are not applied to HT71. Filter properties show the fixed
+precision instead of offering a control HT71 ignores. The owned worker
+starts automatically; there is no service to start. If the local model
+or runtime cannot run, the original video passes through. Neither the
+HT71 weights nor proprietary runtimes are provided with Sight source.
+
+For a trusted local `neural-rendering.json`, use `"model":"legacy71"`
+and an absolute `"ht_directory"` pointing to the packed model folder.
+`"checkpoint"` remains the Small31 path; omitting `model` selects
+Small31. HT71 does not accept an external custom worker script.
+Set `SIGHT_NR_HT71_TEST_CONFIG` at CMake configure time to opt into the
+real local CUDA render test without using an OBS profile.

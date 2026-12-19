@@ -292,6 +292,40 @@ int main(int argc,char **argv)
     if(!controls){std::cerr<<"FAIL: neural amplification controls unavailable\n";obs_shutdown();return 1;}
     if(!locked_listed||!motion_listed){std::cerr<<"FAIL: synchronization modes unavailable\n";obs_shutdown();return 1;}
     if(!native_listed){std::cerr<<"FAIL: native inference resolution unavailable\n";obs_shutdown();return 1;}
+    if(const char *ht_config=std::getenv("SIGHT_NR_PRECISION_HT71_CONFIG")){
+        const char *small_config=std::getenv("SIGHT_NR_PRECISION_SMALL31_CONFIG");
+        if(!small_config){obs_shutdown();return 1;}
+        auto *settings=obs_data_create();
+        obs_data_set_string(settings,"precision","w8a8");
+        setenv("SIGHT_NR_CONFIG",ht_config,1);
+        auto *ht=obs_source_create_private(id,"HT71 precision probe",settings);
+        setenv("SIGHT_NR_CONFIG",small_config,1);
+        auto *small=obs_source_create_private(id,"Small31 precision probe",settings);
+        obs_data_release(settings);
+        unsetenv("SIGHT_NR_CONFIG");
+        auto *ht_props=ht?obs_source_properties(ht):nullptr;
+        auto *small_props=small?obs_source_properties(small):nullptr;
+        auto *fixed=ht_props?obs_properties_get(ht_props,"precision_fixed"):nullptr;
+        auto *select=small_props?obs_properties_get(small_props,"precision"):nullptr;
+        auto *saved=ht?obs_source_get_settings(ht):nullptr;
+        const bool ht_fixed=fixed&&obs_property_get_type(fixed)==OBS_PROPERTY_TEXT&&
+            std::string(obs_property_description(fixed)).find("eager FP32")!=std::string::npos&&
+            !obs_properties_get(ht_props,"precision")&&obs_properties_get(ht_props,"residual_format");
+        const bool small_select=select&&obs_property_list_item_count(select)==2&&
+            std::string(obs_property_list_item_string(select,0))=="w8a8"&&
+            std::string(obs_property_list_item_string(select,1))=="fp32"&&
+            !obs_properties_get(small_props,"precision_fixed");
+        const bool choice_preserved=saved&&std::string(obs_data_get_string(saved,"precision"))=="w8a8";
+        if(saved)obs_data_release(saved);
+        if(ht_props)obs_properties_destroy(ht_props);
+        if(small_props)obs_properties_destroy(small_props);
+        if(ht)obs_source_release(ht);
+        if(small)obs_source_release(small);
+        std::cout<<"SIGHT_NR_PRECISION_PROPERTIES ht_fixed="<<ht_fixed
+                 <<" small_select="<<small_select<<" saved_choice="<<choice_preserved<<"\n";
+        obs_shutdown();
+        return ht_fixed&&small_select&&choice_preserved?0:1;
+    }
     if(std::getenv("SIGHT_NR_REGISTRATION_ONLY")){
         std::cout<<"PASS neural correction formats registered\n";obs_shutdown();return 0;
     }
@@ -673,6 +707,23 @@ int main(int argc,char **argv)
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
     std::cout<<"neural_render_transformed="<<transformed<<" changed="<<changed(out,baseline)<<"\n";
+    if(std::getenv("SIGHT_NR_HT71_ONLY")){
+        auto* props=obs_source_properties(filter);
+        const bool fixed=props&&obs_properties_get(props,"precision_fixed")&&!obs_properties_get(props,"precision");
+        if(props)obs_properties_destroy(props);
+        obs_data_set_double(settings,"strength",0.);
+        obs_source_update(filter,settings);
+        bool dry=false;
+        for(int i=0;i<50&&!dry;++i){
+            dry=render(source,out)&&out==baseline;
+            if(!dry)std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        obs_source_filter_remove(source,filter);obs_source_release(filter);
+        obs_data_release(settings);obs_source_release(source);drain_ui();obs_wait_for_destroy_queue();obs_shutdown();
+        std::cout<<"SIGHT_HT71_OBS transformed="<<transformed<<" fixed_fp32="<<fixed<<" dry="<<dry<<"\n";
+        return !(transformed&&fixed&&dry);
+    }
+
     if(depth_producer){
         auto active=[&](){
             calldata_t args;calldata_init(&args);

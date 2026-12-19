@@ -19,6 +19,8 @@
 #include <cstring>
 #include <filesystem>
 #include <mutex>
+#include <memory>
+#include <string_view>
 #include <utility>
 
 #ifdef SIGHT_HAVE_NEURAL_PREVIEW
@@ -163,20 +165,48 @@ bool compatible(const Request&a,const Request&b){
 bool same(const Request&a,const Request&b){
     return compatible(a,b)&&a.w==b.w&&a.h==b.h;
 }
-std::vector<std::string> arguments(const std::string &config,const std::string &packaged_worker,const Request&r){
+enum class Model { Unknown, Small31, HT71 };
+Model configured_model(obs_data_t* data){
+    if(!data)return Model::Unknown;
+    const std::string_view name=obs_data_get_string(data,"model");
+    if(name.empty()||name=="small31")return Model::Small31;
+    return name=="legacy71"?Model::HT71:Model::Unknown;
+}
+Model configured_model(const Filter* filter){
+    if(!filter||filter->config.empty())return Model::Unknown;
+    const std::unique_ptr<obs_data_t,decltype(&obs_data_release)> data(
+        obs_data_create_from_json_file(filter->config.c_str()),obs_data_release);
+    return configured_model(data.get());
+}
+std::vector<std::string> arguments(const std::string &config,const std::string &packaged_worker,const Request&r,
+                                   bool* eager_ht=nullptr){
     if(config.empty())return {};
     auto *data=obs_data_create_from_json_file(config.c_str());
     if(!data)return {};
     auto read=[&](const char *key){return std::string(obs_data_get_string(data,key));};
     auto python=read("python"),script=read("worker"),repo=read("graph_repo"),
-        checkpoint=read("checkpoint"),fused=read("fused_so");
+        checkpoint=read("checkpoint"),fused=read("fused_so"),ht=read("ht_directory");
+    const auto model=configured_model(data);
     bool graph=obs_data_get_bool(data,"cuda_graph");
     obs_data_release(data);
+    if(model==Model::Unknown)return {};
+    const bool legacy=model==Model::HT71;
+    if(eager_ht)*eager_ht=legacy;
+    if(legacy){
+        if(!script.empty()&&script!=packaged_worker)return {};
+        checkpoint=ht;
+        graph=false;
+    }
     const bool managed=python.empty()&&repo.empty()&&script.empty()&&fused.empty();
     auto valid=[](const std::string& path){
         return !path.empty()&&path[0]=='/'&&std::filesystem::is_regular_file(path);
     };
-    if(!valid(checkpoint))return {};
+    if(legacy){
+        std::error_code error;
+        const auto dir=std::filesystem::path(checkpoint);
+        if(!dir.is_absolute()||!std::filesystem::is_directory(dir,error)||error||
+           !std::filesystem::is_regular_file(dir/"manifest.json",error)||error)return {};
+    }else if(!valid(checkpoint))return {};
     std::vector<std::string> args;
     if(managed){
         // Resolve executables and graph source only from the module-owned
@@ -199,7 +229,8 @@ std::vector<std::string> arguments(const std::string &config,const std::string &
             "sys.argv=[worker]+sys.argv[3:];runpy.run_path(worker,run_name='__main__')",repo,script};
     }
     args.insert(args.end(),{"--checkpoint",checkpoint,"--width",std::to_string(r.w),
-        "--height",std::to_string(r.h),"--precision",r.precision});
+        "--height",std::to_string(r.h),"--precision",legacy?"fp32":r.precision});
+    if(legacy)args.insert(args.end(),{"--model","legacy71"});
     blog(LOG_INFO,"[Sight/NR] SIGHT_NR_OWNED_WORKER_20261124_E82 packaged=%d",managed||script==packaged_worker);
     // Neutral settings retain the original RGB24 worker command contract.
     auto control=[&](const char*flag,int value,int neutral){
@@ -220,7 +251,7 @@ void worker(Filter*f){
     sight::nr::Process process;
     sight::sd::TemporalHistory history(640);
     Request active,failed;
-    bool first=true;
+    bool first=true,using_ht=false;
     sight::NeuralPressureGovernor governor;
     sight::FrameMissPressure render_misses,encode_misses;
     auto next_pressure=Clock::time_point{};
@@ -263,7 +294,7 @@ void worker(Filter*f){
         if(!same(r,active)){
             history.reset();process.close();active={};
             try {
-                auto args=arguments(f->config,f->packaged_worker,r);
+                auto args=arguments(f->config,f->packaged_worker,r,&using_ht);
                 if(args.empty()||!process.start(std::move(args))){
                     blog(LOG_WARNING,"[Sight/NR] local worker configuration missing or invalid; passthrough");
                     failed=r;failed.rgb.clear();failed.alpha.clear();f->busy=false;continue;
@@ -286,7 +317,7 @@ void worker(Filter*f){
         }
         if(first) {
             blog(LOG_INFO,"[Sight/NR] SIGHT_NR_REAL_RGB_20261123_C8A4 %ux%u %s",
-                r.w,r.h,r.precision.c_str());
+                r.w,r.h,using_ht?"fp32":r.precision.c_str());
             blog(LOG_INFO,"[Sight/NR] SIGHT_NR_CONDITIONING_20261123_90AF structure=%d clarity=%d shadows=%d",
                 r.structure,r.clarity,r.shadows);
             first=false;
@@ -789,9 +820,17 @@ obs_properties_t*properties(void*data){
     obs_property_set_long_description(pilot,"Caps neural captures at 10 Hz under sustained render pressure or missed frames; recovers after sustained relief.");
     auto* adaptive=obs_properties_add_bool(p,"adaptive_resolution","Allow lower neural resolution under pressure");
     obs_property_set_long_description(adaptive,"Requires render budget protection. Live and motion modes only; reloads worker at tier changes. Previous correction may expire.");
-    auto*q=obs_properties_add_list(p,"precision","Precision",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
-    obs_property_list_add_string(q,"Selective INT8","w8a8");
-    obs_property_list_add_string(q,"FP32","fp32");
+    const auto model=configured_model(static_cast<const Filter*>(data));
+    if(model==Model::HT71){
+        auto*q=obs_properties_add_text(p,"precision_fixed",
+            "HT71 precision: eager FP32 (fixed). Your Small31 precision preference is retained.",
+            OBS_TEXT_INFO);
+        obs_property_text_set_info_word_wrap(q,true);
+    }else{
+        auto*q=obs_properties_add_list(p,"precision","Precision (Small31)",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+        obs_property_list_add_string(q,"Selective INT8","w8a8");
+        obs_property_list_add_string(q,"FP32","fp32");
+    }
     auto*residual=obs_properties_add_list(p,"residual_format","Neural correction precision",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
     obs_property_list_add_int(residual,"RGB24 (compatible)",0);
     obs_property_list_add_int(residual,"Float32 (fine correction)",1);
@@ -854,7 +893,10 @@ obs_properties_t*properties(void*data){
     finish_slider("region_height","Height","Fraction of source height.",1.,.01,.01);
     finish_slider("region_feather","Feather","Fraction of ellipse radius used for the soft boundary.");
     obs_properties_add_group(p,"grading_finish","Neural finishing and preservation",OBS_GROUP_NORMAL,finish);
-    auto*t=obs_properties_add_text(p,"local_backend","Experimental: local Small31 CUDA worker. Supply a compatible local checkpoint in neural-rendering.json; packaged runtimes need no Python or graph path. Missing backend passes through.",OBS_TEXT_INFO);
+    auto*t=obs_properties_add_text(p,"local_backend",model==Model::HT71
+        ?"Configured model: local HT71 worker. Missing backend passes through."
+        :model==Model::Small31?"Configured model: local Small31 worker. Missing backend passes through."
+        :"Experimental local CUDA worker. Select a model in Sight settings. Missing backend passes through.",OBS_TEXT_INFO);
     obs_property_text_set_info_type(t,OBS_TEXT_INFO_NORMAL);
     return p;
 }

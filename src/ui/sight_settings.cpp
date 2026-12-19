@@ -1,5 +1,8 @@
 #include "plugin-settings-page.hpp"
 #include "sight-model-health.hpp"
+#ifdef SIGHT_HAVE_NEURAL_RENDERING
+#include "neural-model-settings.hpp"
+#endif
 #include "../common/preferences.hpp"
 #include "../common/model-diagnostics.hpp"
 #include <obs-module.h>
@@ -105,7 +108,12 @@ QWidget* makePage(QWidget*parent){
     link(layout,body,"Live2D · publication requirements","https://www.live2d.com/en/sdk/license/");
     link(layout,body,"ONNX Runtime · pinned dependency",docs+"onnx-runtime.md");
 #ifdef SIGHT_HAVE_NEURAL_RENDERING
-    link(layout,body,"Neural Rendering · model and runtime setup","https://github.com/myrqyry/live-latent-lab.sight#readme");
+    char* modelConfig=obs_module_config_path("neural-rendering.json");
+    auto* neural=new sight_nr_settings::Controls(modelConfig?QString::fromUtf8(modelConfig):QString(),body,
+        [page]{if(section)section->markDirty(page);});
+    bfree(modelConfig);
+    layout->addWidget(neural);
+    link(layout,body,"Neural Rendering · model and runtime setup",docs+"neural-rendering.md");
 #endif
 #ifdef SIGHT_HAVE_NATIVE_SD_IMAGE_SOURCE
     link(layout,body,"Stable Diffusion · upstream runtime and model guidance","https://github.com/leejet/stable-diffusion.cpp");
@@ -123,6 +131,10 @@ bool savePage(QWidget*page){
             return false;
         }
     }
+#ifdef SIGHT_HAVE_NEURAL_RENDERING
+    if(auto* neural=dynamic_cast<sight_nr_settings::Controls*>(page->findChild<QGroupBox*>("sight-neural-models"));
+       neural&&!neural->save())return false;
+#endif
     QSettings settings(path,QSettings::IniFormat);
     settings.setValue("RuntimeOverrides/mediapipe",runtime);
     for(auto key:{"models","runtimes"})settings.setValue(key,page->findChild<QLineEdit*>(key)->text());

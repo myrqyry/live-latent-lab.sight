@@ -53,6 +53,9 @@ if(SIGHT_ENABLE_NEURAL_RENDERING)
         data/neural-rendering/worker.py
         DESTINATION data/neural-rendering)
     target_compile_definitions(live-latent-lab-sight PRIVATE SIGHT_HAVE_NEURAL_RENDERING)
+    if(TARGET sight_shared_runtime_settings_test)
+        target_compile_definitions(sight_shared_runtime_settings_test PRIVATE SIGHT_TEST_NEURAL_MODEL_SETTINGS)
+    endif()
     option(SIGHT_ENABLE_NEURAL_PREVIEW "Enable Qt neural grading comparison" ON)
     if(SIGHT_ENABLE_NEURAL_PREVIEW)
         find_package(Qt6 QUIET COMPONENTS Widgets)
@@ -113,6 +116,24 @@ if(SIGHT_ENABLE_NEURAL_RENDERING)
             "$<TARGET_FILE:sight_neural_rendering_obs_test>"
             "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
         set_tests_properties(sight_neural_rendering_registration PROPERTIES TIMEOUT 30)
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/nr-precision-ht71.json" "{\"model\":\"legacy71\"}\n")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/nr-precision-small31.json" "{\"model\":\"small31\"}\n")
+        add_test(NAME sight_neural_precision_properties_obs
+            COMMAND "${CMAKE_COMMAND}" -E env
+                "SIGHT_NR_PRECISION_HT71_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/nr-precision-ht71.json"
+                "SIGHT_NR_PRECISION_SMALL31_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/nr-precision-small31.json"
+                "${SIGHT_NR_XVFB_RUN}" -a "$<TARGET_FILE:sight_neural_rendering_obs_test>"
+                "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+        set_tests_properties(sight_neural_precision_properties_obs PROPERTIES TIMEOUT 25 RUN_SERIAL TRUE)
+        set(SIGHT_NR_HT71_TEST_CONFIG "" CACHE FILEPATH "Trusted local HT71 worker test configuration")
+        if(SIGHT_NR_HT71_TEST_CONFIG)
+            add_test(NAME sight_neural_ht71_real_obs
+                COMMAND "${CMAKE_COMMAND}" -E env "SIGHT_NR_CONFIG=${SIGHT_NR_HT71_TEST_CONFIG}"
+                "SIGHT_NR_HT71_ONLY=1" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_sight_render.sh"
+                "$<TARGET_FILE:sight_neural_rendering_obs_test>"
+                "$<TARGET_FILE:live-latent-lab-sight>" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+            set_tests_properties(sight_neural_ht71_real_obs PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+        endif()
         set(SIGHT_NR_TEST_CONFIG "" CACHE FILEPATH "Trusted local Small31 worker test configuration")
         if(SIGHT_NR_TEST_CONFIG)
             if(SIGHT_HAVE_NEURAL_PREVIEW)

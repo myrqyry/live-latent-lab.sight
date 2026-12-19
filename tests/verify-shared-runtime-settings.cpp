@@ -12,6 +12,11 @@
 #include <QTreeWidget>
 #include <QSettings>
 #include <QFile>
+#include <QComboBox>
+#include <QDir>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <util/bmem.h>
 #include <QVBoxLayout>
 #include <cstdio>
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"failed: %s\n",#x);return 1;}}while(false)
@@ -29,6 +34,20 @@ int main(int argc,char**argv){
  auto* apply=buttons->button(QDialogButtonBox::Apply);apply->setEnabled(false);
  QObject::connect(buttons,&QDialogButtonBox::clicked,&dialog,[&](QAbstractButton*b){if(buttons->buttonRole(b)==QDialogButtonBox::ApplyRole)apply->setEnabled(false);});
  obs_module_t*m=nullptr;CHECK(obs_open_module(&m,argv[1],argv[2])==MODULE_SUCCESS&&obs_init_module(m));
+#ifdef SIGHT_TEST_NEURAL_MODEL_SETTINGS
+ char* model_config=obs_module_get_config_path(m,"neural-rendering.json");CHECK(model_config);
+ const QString model_config_path=QString::fromUtf8(model_config);bfree(model_config);
+ const QString ht_dir=tmp.filePath("model directory");
+ const QString small=tmp.filePath("small31.pt");
+ CHECK(QDir().mkpath(QFileInfo(model_config_path).absolutePath()));
+ auto write_json=[](const QString& path,const QJsonObject& object){
+   QFile f(path);const auto bytes=QJsonDocument(object).toJson();
+   return f.open(QIODevice::WriteOnly|QIODevice::Truncate)&&f.write(bytes)==bytes.size();
+ };
+ const QJsonObject initial{{"checkpoint",small},{"model","small31"},{"cuda_graph",true},{"private_note","keep untouched"}};
+ CHECK(write_json(model_config_path,initial));
+ auto read_json=[&]{QFile f(model_config_path);return f.open(QIODevice::ReadOnly)?QJsonDocument::fromJson(f.readAll()).object():QJsonObject{};};
+#endif
  obs_post_load_modules();
  auto* tabs=dialog.findChild<QTabWidget*>("plugin-settings-tabs-v1");CHECK(tabs&&tabs->count()==1);
  auto* page=tabs->widget(0);
@@ -123,6 +142,29 @@ int main(int argc,char**argv){
  }
  obs_properties_destroy(p);obs_data_release(d);
  clear->click();apply->click();CHECK(!apply->isEnabled()&&legacyVisible());
+#ifdef SIGHT_TEST_NEURAL_MODEL_SETTINGS
+ auto* neural_model=page->findChild<QComboBox*>("sight-neural-model-selection");
+ auto* ht_folder=page->findChild<QLineEdit*>("sight-neural-ht71");
+ auto* checkpoint=page->findChild<QLineEdit*>("sight-neural-small31");
+ CHECK(neural_model&&ht_folder&&checkpoint&&neural_model->currentData().toString()=="small31"&&checkpoint->text()==small);
+ neural_model->setCurrentIndex(neural_model->findData("legacy71"));
+ ht_folder->setText(ht_dir);apply->click();
+ CHECK(apply->isEnabled()&&read_json()==initial);
+ CHECK(QDir().mkpath(ht_dir)&&write_json(QDir(ht_dir).filePath("manifest.json"),{}));
+ apply->click();
+ auto accepted=read_json();
+ CHECK(!apply->isEnabled()&&accepted.value("model").toString()=="legacy71"&&accepted.value("ht_directory").toString()==ht_dir);
+ CHECK(accepted.value("checkpoint").toString()==small&&accepted.value("cuda_graph").toBool()&&
+       accepted.value("private_note").toString()=="keep untouched");
+ neural_model->setCurrentIndex(neural_model->findData("small31"));apply->click();
+ auto switched=read_json();
+ CHECK(!apply->isEnabled()&&switched.value("model").toString()=="small31"&&
+       switched.value("ht_directory").toString()==ht_dir);
+ switched["external_change"]=true;CHECK(write_json(model_config_path,switched));
+ neural_model->setCurrentIndex(neural_model->findData("legacy71"));apply->click();
+ CHECK(apply->isEnabled()&&read_json()==switched);
+ puts("SIGHT_NEURAL_MODEL_SETTINGS_PASS=1");
+#endif
  // Latent sources are excluded in lean builds; test their controls when present.
  if(auto* latent=obs_get_source_properties("lll.sight.sd_latent_processor_source")){
    auto* effect=obs_properties_get(latent,"latent_mode");
