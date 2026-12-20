@@ -1,5 +1,5 @@
 #pragma once
-#include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <cstddef>
 #include <string>
@@ -24,7 +24,7 @@ bool recv_all(int fd,void* ptr,size_t size);
 bool send_all(int fd,const void* ptr,size_t size);
 class WorkerProcess {
 public:
- explicit WorkerProcess(std::atomic<int>* current_socket);
+ WorkerProcess()=default;
  ~WorkerProcess();
  WorkerProcess(const WorkerProcess&)=delete;
  WorkerProcess& operator=(const WorkerProcess&)=delete;
@@ -32,8 +32,12 @@ public:
  bool generate(const std::vector<uint8_t>& rgba, uint32_t width, uint32_t height,
                uint32_t mode, uint32_t threshold, std::vector<uint8_t>& output);
  void stop();
+ // Destruction only: wake present or in-flight worker I/O without closing its FD.
+ void interrupt();
 private:
- std::atomic<int>* current_;
+ // Protects publication, shutdown and close. Only the worker reads fd_ for I/O.
+ std::mutex socket_mutex_;
+ bool interrupted_=false;
  int fd_=-1;
  pid_t pid_=-1;
  uint32_t next_seq_=0;

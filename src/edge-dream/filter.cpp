@@ -18,7 +18,6 @@
 #include <utility>
 #include <vector>
 #include "ipc.hpp"
-#include <sys/socket.h>
 
 namespace {
 constexpr auto NAME="lll.sight GAN Edge Dream (Experimental)";
@@ -78,7 +77,7 @@ struct Filter {
  std::atomic<uint32_t> edge{256};
  std::atomic<uint32_t> threshold{100};
  std::atomic<uint32_t> mode{0};
- std::atomic<int> child_fd{-1};
+ sight_sketch::WorkerProcess process;
  std::atomic<float> strength{1.f};
  std::atomic<bool> reset_texture{false};
  // Worker produces pixels; render thread consumes them.
@@ -101,7 +100,7 @@ std::string worker_binary_path(){
  return path?path.get():"";
 }
 void worker_main(Filter* f){
- sight_sketch::WorkerProcess process(&f->child_fd);
+ auto& process=f->process;
  const auto worker=worker_binary_path();
  for(;;){
   bool load=false;
@@ -112,7 +111,7 @@ void worker_main(Filter* f){
   {
    std::unique_lock lk(f->control_mutex);
    f->cv.wait(lk,[&]{return f->stopping||f->load_required||f->frame_ready;});
-   if(f->stopping)return;
+   if(f->stopping)break;
    generation=f->generation;
    if(f->load_required){
     load=true;path=f->wanted_path;
@@ -174,6 +173,7 @@ void worker_main(Filter* f){
   }
   if(f->ready)f->wants_frame=true;
  }
+ process.stop();
 }
 sight_worker_health::Snapshot read_health(Filter*f){
  std::lock_guard lock(f->control_mutex);
@@ -217,8 +217,7 @@ void destroy(void* data){
   std::lock_guard lk(f->control_mutex);f->stopping=true;
  }
  f->cv.notify_one();
- const int fd=f->child_fd.load();
- if(fd>=0)shutdown(fd,SHUT_RDWR);
+ f->process.interrupt();
  if(f->worker.joinable())f->worker.join();
  obs_enter_graphics();
  if(f->capture)gs_texrender_destroy(f->capture);

@@ -39,14 +39,20 @@ bool send_all(int fd,const void* ptr,size_t size){
  }
  return true;
 }
-WorkerProcess::WorkerProcess(std::atomic<int>* current_socket):current_(current_socket){}
 WorkerProcess::~WorkerProcess(){stop();}
+void WorkerProcess::interrupt(){
+ std::lock_guard lock(socket_mutex_);
+ interrupted_=true;
+ if(fd_>=0)shutdown(fd_,SHUT_RDWR);
+}
 void WorkerProcess::stop(){
- if(fd_>=0){
-  current_->store(-1);
-  shutdown(fd_,SHUT_RDWR);
-  close(fd_);
-  fd_=-1;
+ {
+  std::lock_guard lock(socket_mutex_);
+  if(fd_>=0){
+   shutdown(fd_,SHUT_RDWR);
+   close(fd_);
+   fd_=-1;
+  }
  }
  if(pid_>0){
   int status=0;
@@ -71,6 +77,10 @@ void WorkerProcess::stop(){
 bool WorkerProcess::start(const std::string& worker,const std::string& model){
  stop();
  if(worker.empty()||model.empty())return false;
+ {
+  std::lock_guard lock(socket_mutex_);
+  if(interrupted_)return false;
+ }
  int fds[2];
  if(socketpair(AF_UNIX,SOCK_STREAM,0,fds)!=0)return false;
  // Child inherits its half; parent socket doesn't leak to unrelated exec.
@@ -86,8 +96,13 @@ bool WorkerProcess::start(const std::string& worker,const std::string& model){
  posix_spawn_file_actions_destroy(&actions);
  close(fds[1]);
  if(err!=0){close(fds[0]);pid_=-1;return false;}
- fd_=fds[0];
- current_->store(fd_);
+ bool cancelled;
+ {
+  std::lock_guard lock(socket_mutex_);
+  fd_=fds[0];
+  cancelled=interrupted_;
+ }
+ if(cancelled){stop();return false;}
  timeval tv{};tv.tv_sec=30;
  setsockopt(fd_,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));
  setsockopt(fd_,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv));
