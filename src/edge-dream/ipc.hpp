@@ -7,8 +7,14 @@
 #include <sys/types.h>
 namespace sight_sketch {
 // Operational guard for 4K-scale webcam frames; separate from 256x256 model.
+constexpr uint32_t min_frame_edge=32;
 constexpr uint32_t max_frame_edge=4096;
 constexpr uint64_t max_frame_pixels=3840ULL*2160ULL;
+constexpr bool valid_frame_size(uint32_t width,uint32_t height){
+ return width>=min_frame_edge&&height>=min_frame_edge&&
+        width<=max_frame_edge&&height<=max_frame_edge&&
+        uint64_t(width)*height<=max_frame_pixels;
+}
 constexpr uint32_t magic=0x53454447;
 constexpr uint32_t hello=1, request=2, result=3;
 

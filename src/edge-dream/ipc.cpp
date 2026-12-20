@@ -12,6 +12,15 @@
 extern char** environ;
 
 namespace sight_sketch {
+namespace {
+pid_t wait_for_child(pid_t pid,int* status,int options){
+ pid_t result;
+ do {
+  result=waitpid(pid,status,options);
+ }while(result<0&&errno==EINTR);
+ return result;
+}
+}
 bool recv_all(int fd,void* ptr,size_t size){
  auto* buf=static_cast<uint8_t*>(ptr);
  while(size){
@@ -43,19 +52,19 @@ void WorkerProcess::stop(){
   int status=0;
   bool exited=false;
   for(int tries=0;tries<12;tries++){
-   pid_t p=waitpid(pid_,&status,WNOHANG);
+   pid_t p=wait_for_child(pid_,&status,WNOHANG);
    if(p==pid_||p<0){exited=true;break;}
    std::this_thread::sleep_for(std::chrono::milliseconds(70));
   }
   if(!exited){
    kill(pid_,SIGTERM);
    for(int tries=0;tries<10;tries++){
-    pid_t p=waitpid(pid_,&status,WNOHANG);
+    pid_t p=wait_for_child(pid_,&status,WNOHANG);
     if(p==pid_||p<0){exited=true;break;}
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
    }
   }
-  if(!exited){kill(pid_,SIGKILL);waitpid(pid_,&status,0);}
+  if(!exited){kill(pid_,SIGKILL);wait_for_child(pid_,&status,0);}
   pid_=-1;
  }
 }
@@ -95,11 +104,9 @@ bool WorkerProcess::start(const std::string& worker,const std::string& model){
 bool WorkerProcess::generate(const std::vector<uint8_t>& rgba,
                              uint32_t width,uint32_t height,uint32_t mode,
                              uint32_t threshold,std::vector<uint8_t>& output){
+ if(fd_<0||!valid_frame_size(width,height)||mode>1||threshold>255)return false;
  const size_t n=size_t(width)*height*4;
- if(fd_<0||width<32||height<32||
-    width>max_frame_edge||height>max_frame_edge||
-    uint64_t(width)*height>max_frame_pixels||
-    n!=rgba.size()||mode>1||threshold>255)return false;
+ if(n!=rgba.size())return false;
  Header req{magic,request,++next_seq_,uint32_t(16+n)};
  const uint32_t params[4]={width,height,mode,threshold};
  if(!send_all(fd_,&req,sizeof(req))||

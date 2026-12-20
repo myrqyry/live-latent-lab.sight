@@ -9,6 +9,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(PROGRAMS data/edge-dream/run-worker DESTINATION data/edge-dream COMPONENT SightEdgeDream)
     install(FILES data/edge-dream/model_worker.py data/edge-dream/sketch_gan_eval.py
         data/edge-dream/sketch.effect DESTINATION data/edge-dream COMPONENT SightEdgeDream)
+    # Inject EINTR at the libc boundary while supervising a real child.
+    add_executable(sight_edge_dream_ipc tests/edge-dream-ipc.cpp src/edge-dream/ipc.cpp)
+    target_include_directories(sight_edge_dream_ipc PRIVATE src)
+    target_link_libraries(sight_edge_dream_ipc PRIVATE Threads::Threads)
+    target_link_options(sight_edge_dream_ipc PRIVATE "-Wl,--wrap=waitpid")
+    add_test(NAME sight_edge_dream_ipc_eintr COMMAND sight_edge_dream_ipc)
+    set_tests_properties(sight_edge_dream_ipc_eintr PROPERTIES TIMEOUT 10)
     find_program(SIGHT_EDGE_DREAM_XVFB xvfb-run)
     set(SIGHT_EDGE_DREAM_TEST_MODEL "" CACHE FILEPATH "Local pinned Edge Dream checkpoint for real OBS testing")
     set(SIGHT_EDGE_DREAM_TEST_PYTHON "" CACHE FILEPATH "Local CUDA Python interpreter for real OBS testing")

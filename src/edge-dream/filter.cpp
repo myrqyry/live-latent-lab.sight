@@ -44,11 +44,9 @@ uint32_t cap_edge(int64_t e){
 }
 std::pair<uint32_t,uint32_t> size_for(uint32_t w,uint32_t h,uint32_t requested_edge){
  if(!w||!h)return {0,0};
- constexpr uint64_t max_pixels=3840ULL*2160ULL;
- constexpr uint32_t max_dimension=4096;
- // Source larger than the validated IPC/frame budget fails open.
+ // Unsupported native dimensions must never be submitted to the worker.
  if(requested_edge==0){
-  if(w>max_dimension||h>max_dimension||uint64_t(w)*h>max_pixels)
+  if(!sight_sketch::valid_frame_size(w,h))
    return {0,0};
   return {w,h};
  }
@@ -57,11 +55,10 @@ std::pair<uint32_t,uint32_t> size_for(uint32_t w,uint32_t h,uint32_t requested_e
  const uint32_t effective=std::min(large,requested_edge);
  auto align=[&](uint32_t v){
   uint32_t raw=uint32_t((uint64_t(v)*effective+large/2)/large);
-  return std::max(32u,(raw+2u)/4u*4u);
+  return std::max(sight_sketch::min_frame_edge,(raw+2u)/4u*4u);
  };
  const uint32_t out_w=align(w),out_h=align(h);
- if(out_w>max_dimension||out_h>max_dimension||
-    uint64_t(out_w)*out_h>max_pixels)return {0,0};
+ if(!sight_sketch::valid_frame_size(out_w,out_h))return {0,0};
  return {out_w,out_h};
 }
 struct Filter {
@@ -127,7 +124,11 @@ void worker_main(Filter* f){
   }
   if(load){
    auto issue=path.empty()?sight_worker_health::Issue::None:sight_worker_health::before_start(worker,path);
-   const bool ok=!path.empty()&&issue==sight_worker_health::Issue::None&&process.start(worker,path);
+   bool ok=false;
+   if(!path.empty()&&issue==sight_worker_health::Issue::None)
+    ok=process.start(worker,path); // start() retires any previous worker first.
+   else
+    process.stop();
    if(!path.empty()&&!ok&&issue==sight_worker_health::Issue::None)
     issue=sight_worker_health::Issue::StartFailed;
    {
@@ -205,8 +206,8 @@ void* create(obs_data_t* settings,obs_source_t* context){
  proc_handler_add(proc,sight_worker_health::signature,[](void*d,calldata_t*out){
   sight_worker_health::write(read_health(static_cast<Filter*>(d)),out);
  },f);
+ // The worker checks its initial load predicate before waiting; no wake is needed.
  f->worker=std::thread(worker_main,f);
- if(f->load_required)f->cv.notify_one();
  return f;
 }
 void destroy(void* data){
@@ -315,7 +316,7 @@ void render(void* data,gs_effect_t*){
  }
  const auto [w,h]=size_for(width,height,f->edge);
  if(!w||!h){
-  // Do not submit unsafe or unsupported huge buffers to the worker.
+  // Do not submit dimensions outside the worker contract.
   obs_source_skip_video_filter(f->source);return;
  }
  if(f->wants_frame.exchange(false)){

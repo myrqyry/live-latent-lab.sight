@@ -3,8 +3,14 @@
 #include <obs.h>
 #include <obs-module.h>
 #include <graphics/graphics.h>
+#include <graphics/vec4.h>
 #include <util/platform.h>
 #include <algorithm>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <cerrno>
+#include <csignal>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -22,8 +28,9 @@ namespace {
 constexpr uint32_t W=SIGHT_TEST_SOURCE_W,H=SIGHT_TEST_SOURCE_H;
 using Frame=std::vector<uint8_t>;
 struct Image {gs_texture_t* t=nullptr;};
+std::atomic<uint32_t> frame_w{W}, frame_h{H};
 const char* name(void*){return "noisy camera fixture";}
-uint32_t w(void*){return W;}uint32_t h(void*){return H;}
+uint32_t w(void*){return frame_w;}uint32_t h(void*){return frame_h;}
 Frame picture(){
  Frame img(size_t(W)*H*4);
  uint32_t rng=0x7af635ac;
@@ -48,7 +55,7 @@ void destroy(void* p){
  auto* i=(Image*)p;
  obs_enter_graphics();if(i->t)gs_texture_destroy(i->t);obs_leave_graphics();delete i;
 }
-void render(void* p,gs_effect_t*){auto* i=(Image*)p;if(i->t)obs_source_draw(i->t,0,0,W,H,false);}
+void render(void* p,gs_effect_t*){auto* i=(Image*)p;if(i->t)obs_source_draw(i->t,0,0,frame_w,frame_h,false);}
 obs_source_info src{
  .id="sketch_smoke_source",.type=OBS_SOURCE_TYPE_INPUT,
  .output_flags=OBS_SOURCE_VIDEO,.get_name=name,
@@ -62,6 +69,7 @@ Frame grab(obs_source_t* source){
  if(tr&&st&&gs_texrender_begin(tr,W,H)){
   gs_projection_push();gs_matrix_push();gs_matrix_identity();
   gs_ortho(0,float(W),0,float(H),-100,100);
+  vec4 clear{};gs_clear(GS_CLEAR_COLOR,&clear,0,0);
   obs_source_video_render(source);
   gs_matrix_pop();gs_projection_pop();gs_texrender_end(tr);
   gs_stage_texture(st,gs_texrender_get_texture(tr));
@@ -82,6 +90,39 @@ double difference(const Frame& a,const Frame& b){
   total+=std::abs(int(a[i+c])-int(b[i+c]));
  return total / (a.size()/4*3);
 }
+std::string phase(obs_source_t* filter){
+ calldata_t health{};
+ const char* value=nullptr;
+ auto* proc=obs_source_get_proc_handler(filter);
+ if(proc&&proc_handler_call(proc,"sight_model_health_v1",&health))
+  calldata_get_string(&health,"phase",&value);
+ std::string copy=value?value:"";
+ calldata_free(&health);
+ return copy;
+}
+template<class Condition> bool await(Condition condition){
+ for(int i=0;i<100;++i){
+  if(condition())return true;
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
+ }
+ return false;
+}
+int worker_pid(){
+ // The isolated fixture has one direct child while the filter is loaded.
+ for(const auto& task:std::filesystem::directory_iterator("/proc/self/task")){
+  std::ifstream children(task.path()/"children");
+  if(int pid=0;children>>pid)return pid;
+ }
+ return -1;
+}
+void configure(obs_source_t* filter,const char* model){
+ auto* settings=obs_source_get_settings(filter);
+ obs_data_set_int(settings,"capture_edge",0);
+ obs_data_set_string(settings,"model_path",model);
+ obs_source_update(filter,settings);
+ obs_data_release(settings);
+}
+
 }
 int main(int argc,char**argv){
  if(argc!=4)return 2;
@@ -200,6 +241,54 @@ int main(int argc,char**argv){
   }
   if(!new_frame){std::cerr<<"SKETCH_MODE_NO_OUTPUT\n";return 15;}
   std::cout<<"SKETCH_MODE_SWITCH_PASS\n";
+  configure(filter,argv[3]);
+  const int original_worker=worker_pid();
+  if(original_worker<0)return 25;
+  // Compare with the same tiny fixture without the filter. Keep the existing
+  // model loaded and restore the same source to a supported size afterwards.
+  obs_source_filter_remove(source,filter);
+  frame_w=16;frame_h=16;
+  const auto tiny=grab(source);
+  obs_source_filter_add(source,filter);
+  bool tiny_passthrough=!tiny.empty();
+  for(int j=0;j<15;++j){
+   tiny_passthrough &= std::abs(difference(tiny,grab(source)))<.01;
+   std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+  const bool tiny_ok=tiny_passthrough&&phase(filter)=="loaded"&&worker_pid()==original_worker;
+  if(!tiny_ok){
+   std::cerr<<"NATIVE_TINY_FRAME_KILLED_WORKER phase="<<phase(filter)<<"\n";
+   configure(filter,"");
+   if(!await([&]{return phase(filter)=="unselected";}))return 26;
+   configure(filter,argv[3]);
+  }
+  frame_w=W;frame_h=H;
+  if(!await([&]{return difference(grab(source),input)>2;}))return 28;
+  if(tiny_ok){
+   if(worker_pid()!=original_worker)return 28;
+   std::cout<<"NATIVE_TINY_PASSTHROUGH_AND_SAME_WORKER_RECOVERY_PASS\n";
+  }
+
+  bool lifecycle_ok=true;
+  for(const char* replacement:{"","/proc/self/edge-dream-no-such-model"}){
+   const int pid=worker_pid();
+   if(pid<0)return 29;
+   configure(filter,replacement);
+   const std::string expected=*replacement?"failed":"unselected";
+   const bool reaped=await([&]{return phase(filter)==expected&&kill(pid,0)==-1&&errno==ESRCH;});
+   if(!reaped){
+    std::cerr<<"MODEL_PATH_CHANGE_LEFT_WORKER_RUNNING phase="<<phase(filter)<<"\n";
+    lifecycle_ok=false;
+   }
+   if(std::abs(difference(grab(source),input))>=.01)return 30;
+   configure(filter,argv[3]);
+   if(!await([&]{return phase(filter)=="loaded"&&difference(grab(source),input)>2;}))
+    return 31;
+  }
+  if(!lifecycle_ok)return 32;
+  std::cout<<"CLEAR_AND_INVALID_MODEL_REAP_AND_RELOAD_PASS\n";
+  if(!tiny_ok)return 26;
+
  }
  obs_source_filter_remove(source,filter);
  obs_source_release(filter);obs_source_release(source);
