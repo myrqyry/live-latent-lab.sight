@@ -14,31 +14,35 @@ struct VSOutput {float4 pos:POSITION;float2 uv:TEXCOORD0;};
 VSOutput VSMain(VSInput v_in) {
  VSOutput v;v.pos=mul(float4(v_in.pos.xyz,1.0),ViewProj);v.uv=v_in.uv;return v;
 }
+// Filter the premultiplied samples, then apply the original pixel's coverage.
+float4 preserve_coverage(float4 filtered, float alpha) {
+ return float4(saturate(filtered.rgb/max(filtered.a,0.0001))*alpha,alpha);
+}
 float4 PSMain(VSOutput v_in):TARGET {
  float4 original=image.Sample(linear_sample,v_in.uv);
- // Text secrecy needs opaque coverage; face mosaics alone may leave glyphs readable.
+ // Use solid black for text; face mosaics alone may leave glyphs readable.
  if(privacy_text_mask.Sample(point_sample,v_in.uv).r>=0.5)
    return float4(0.0,0.0,0.0,original.a);
  if(privacy_mask.Sample(point_sample,v_in.uv).r<0.5)return original;
  if(semantic_treatment==1)return float4(0.0,0.0,0.0,original.a);
  if(semantic_treatment==2) {
    float2 d=max(1.0,block_px)*0.45/max(float2(1.0,1.0),image_size);
-   float3 color=original.rgb*4.0;
-   color+=2.0*(image.Sample(linear_sample,v_in.uv+float2(d.x,0)).rgb+
-               image.Sample(linear_sample,v_in.uv-float2(d.x,0)).rgb+
-               image.Sample(linear_sample,v_in.uv+float2(0,d.y)).rgb+
-               image.Sample(linear_sample,v_in.uv-float2(0,d.y)).rgb);
-   color+=image.Sample(linear_sample,v_in.uv+d).rgb+
-          image.Sample(linear_sample,v_in.uv-d).rgb+
-          image.Sample(linear_sample,v_in.uv+float2(d.x,-d.y)).rgb+
-          image.Sample(linear_sample,v_in.uv+float2(-d.x,d.y)).rgb;
-   return float4(color/16.0,original.a);
+   float4 color=original*4.0;
+   color+=2.0*(image.Sample(linear_sample,v_in.uv+float2(d.x,0))+
+               image.Sample(linear_sample,v_in.uv-float2(d.x,0))+
+               image.Sample(linear_sample,v_in.uv+float2(0,d.y))+
+               image.Sample(linear_sample,v_in.uv-float2(0,d.y)));
+   color+=image.Sample(linear_sample,v_in.uv+d)+
+          image.Sample(linear_sample,v_in.uv-d)+
+          image.Sample(linear_sample,v_in.uv+float2(d.x,-d.y))+
+          image.Sample(linear_sample,v_in.uv+float2(-d.x,d.y));
+   return preserve_coverage(color/16.0,original.a);
  }
  float2 blocks=max(float2(1.0,1.0),image_size/max(1.0,block_px));
  float2 cell=(floor(v_in.uv*blocks)+0.5)/blocks;
  // The spatially constant mosaic is a stronger concealment than a
  // cosmetic blur: nearby pixels cannot reconstruct facial detail.
- float3 concealed=image.Sample(linear_sample,saturate(cell)).rgb;
- return float4(concealed,original.a);
+ float4 concealed=image.Sample(linear_sample,saturate(cell));
+ return preserve_coverage(concealed,original.a);
 }
 technique Draw {pass {vertex_shader=VSMain(v_in);pixel_shader=PSMain(v_in);}}

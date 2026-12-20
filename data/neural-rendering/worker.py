@@ -30,7 +30,7 @@ def read_frame(stream, size):
                 raise EOFError(f"truncated RGB frame: {len(data)}/{size} bytes")
             return None
         data.extend(part)
-    return bytes(data)
+    return data
 
 
 def process_frames(src, dst, size, render, limit=None, output_size=None):
@@ -87,11 +87,12 @@ def encode_residual(original, conditioned, head, intensity, mode):
         raise ValueError("invalid intensity")
     if head.shape[:-1] != original.shape[:-1] or head.shape[-1] != 4 or conditioned.shape != original.shape:
         raise ValueError("invalid residual shapes")
-    delta=head[...,:3].float()*(intensity/4.)
     if mode=="residual-f32":
         # Match the existing compose + transfer + final clamp contract.
         delta=((conditioned+head[...,:3]/4).clamp(0.,1.)-conditioned)*intensity
         delta=(original+delta).clamp(0.,1.)-original
+    else:
+        delta=head[...,:3].float()*(intensity/4.)
     if not torch.isfinite(head).all().item() or not torch.isfinite(delta).all().item():
         raise RuntimeError("nonfinite neural residual")
     if (delta.abs()>16).any().item():
@@ -157,8 +158,11 @@ class FrameRenderer:
 
     @torch.inference_mode()
     def __call__(self, frame):
-        host = self.np.frombuffer(frame,dtype=self.np.uint8).copy().reshape(
+        host = self.np.frombuffer(frame,dtype=self.np.uint8).reshape(
             1,self.height,self.width,3)
+        # The stream owns a writable buffer. Direct callers can still pass bytes.
+        if not host.flags.writeable:
+            host = host.copy()
         self.upload.copy_(torch.from_numpy(host))
         self.proxy.copy_(self.upload).div_(255.)
         conditioned = condition_input(self.proxy,self.clarity,self.shadows)

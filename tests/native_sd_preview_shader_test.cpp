@@ -12,7 +12,8 @@
 namespace {
 constexpr unsigned W=128,H=96;
 using Frame=std::vector<uint8_t>;
-Frame draw(gs_effect_t*fx,gs_texture_t*a,gs_texture_t*b,float phase,TransformParams t,gs_texture_t*flow=nullptr,float enabled=0){
+Frame draw(gs_effect_t*fx,gs_texture_t*a,gs_texture_t*b,float phase,TransformParams t,gs_texture_t*flow=nullptr,float enabled=0,
+           const sight::sd::PreviewMapping* override_mapping=nullptr){
     Frame out;
     auto*target=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
     auto*stage=gs_stagesurface_create(W,H,GS_RGBA);
@@ -25,7 +26,7 @@ Frame draw(gs_effect_t*fx,gs_texture_t*a,gs_texture_t*b,float phase,TransformPar
         gs_effect_set_texture(gs_effect_get_param_by_name(fx,"previous_image"),a);
         vec2 size;vec2_set(&size,W,H);
         gs_effect_set_vec2(gs_effect_get_param_by_name(fx,"image_size"),&size);
-        auto m=sight::sd::preview_mapping(t,phase);vec4 va,vb;
+        auto m=override_mapping?*override_mapping:sight::sd::preview_mapping(t,phase);vec4 va,vb;
         vec4_set(&va,m.old_scale,m.old_angle,m.old_pan_x,m.old_pan_y);
         vec4_set(&vb,m.new_scale,m.new_angle,m.new_pan_x,m.new_pan_y);
         gs_effect_set_vec4(gs_effect_get_param_by_name(fx,"old_transform"),&va);
@@ -123,6 +124,20 @@ int main(int argc,char**argv){
                 <<" endpoints="<<(z==a&&o==moving)<<" fallback="<<(fallback==ordinary)<<"\n";
         }
     }
+    bool invalid_scale_ok=false;
+    if(fx&&at&&bt&&grid){
+        auto dry=draw(fx,at,bt,.5f,{});
+        auto bad=sight::sd::preview_mapping(t,.5f);
+        bad.old_scale=0.f;
+        auto a0=draw(fx,at,bt,.5f,{},grid,1,&bad);
+        bad=sight::sd::preview_mapping(t,.5f);bad.new_scale=0.f;
+        auto b0=draw(fx,at,bt,.5f,{},grid,1,&bad);
+        bad.new_scale=-.000001f;
+        auto near_zero=draw(fx,at,bt,.5f,{},grid,1,&bad);
+        invalid_scale_ok=!dry.empty()&&dry==a0&&dry==b0&&dry==near_zero;
+        std::cout<<"invalid_scale_dry_crossfade="<<invalid_scale_ok<<"\n";
+    }
+    pass &= invalid_scale_ok;
     if(mt)gs_texture_destroy(mt);if(grid)gs_texture_destroy(grid);
     pass &= residual_ok;
     if(at)gs_texture_destroy(at);if(bt)gs_texture_destroy(bt);if(fx)gs_effect_destroy(fx);

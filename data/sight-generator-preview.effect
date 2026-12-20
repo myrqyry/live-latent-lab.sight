@@ -18,8 +18,16 @@ float2 rotate_xy(float2 p,float angle){
     float c=cos(angle),s=sin(angle);
     return float2(c*p.x-s*p.y,s*p.x+c*p.y);
 }
+bool valid_scale(float scale){
+    // Accept signed scales, but reject singular and nonfinite transforms.
+    float magnitude=abs(scale);
+    return magnitude>=0.0001&&magnitude<=10000.0;
+}
 float4 PSMain(VSOutput v_in):TARGET{
     float2 uv=v_in.uv;
+    if(!valid_scale(old_transform.x)||!valid_scale(new_transform.x)
+       ||!(image_size.x>0.0&&image_size.y>0.0))
+        return lerp(previous_image.Sample(linear_sample,uv),image.Sample(linear_sample,uv),phase);
     float2 pixel=(uv-0.5)*image_size;
     float2 a=rotate_xy(pixel-old_transform.zw,-old_transform.y)/old_transform.x;
     float2 b=rotate_xy(pixel,new_transform.y)*new_transform.x+new_transform.zw;

@@ -113,7 +113,39 @@ int main(int argc,char**argv) {
        other_background&=std::abs(int(solid[4*i+j])-int(original[4*i+j]))<=2 &&
                          std::abs(int(blur[4*i+j])-int(original[4*i+j]))<=2;
     }
-   pass=solid_pixels>21000&&blur_changed>12000&&other_background&&changed_faces>12000 && changed_background==0 &&
+   // Keep the same face mask, but straddle a transparent edge inside it.
+   Frame edge(original.size());
+   for(unsigned y=0;y<H;++y)for(unsigned x=0;x<W;++x){
+    auto i=(size_t(y)*W+x)*4;
+    const uint8_t alpha=x<60?0:(x<70?128:255);
+    edge[i]=edge[i+1]=edge[i+2]=x<60?0:(x<70?40:255);
+    edge[i+3]=alpha;
+   }
+   const uint8_t *edge_pixels=edge.data();
+   auto *edge_input=gs_texture_create(W,H,GS_RGBA,1,&edge_pixels,0);
+   bool edge_ok=false;
+   if(edge_input){
+    auto mosaic_edge=render(fx,edge_input,mask,text_mask,0);
+    auto blur_edge=render(fx,edge_input,mask,text_mask,2);
+    auto valid=[&](const Frame&output){
+     if(output.size()!=edge.size())return false;
+     for(size_t i=0;i<output.size();i+=4){
+      if(output[i+3]!=edge[i+3])return false;
+      for(int c=0;c<3;++c)if(output[i+c]>output[i+3])return false;
+     }
+     return true;
+    };
+    if(mosaic_edge.size()==edge.size()&&blur_edge.size()==edge.size()){
+     auto at=[](const Frame&frame,unsigned x){return int(frame[(90*W+x)*4]);};
+     std::cout<<"TRANSPARENT_MASK_EDGE mosaic="<<at(mosaic_edge,57)
+              <<" blur="<<at(blur_edge,57)<<" HALF_ALPHA mosaic="<<at(mosaic_edge,64)
+              <<" blur="<<at(blur_edge,64)<<"\n";
+     edge_ok=valid(mosaic_edge)&&valid(blur_edge)
+         &&at(mosaic_edge,64)>40&&at(blur_edge,64)>40;
+    }
+    gs_texture_destroy(edge_input);
+   }
+   pass=edge_ok&&solid_pixels>21000&&blur_changed>12000&&other_background&&changed_faces>12000 && changed_background==0 &&
         solid_text>=38*90-10 && unchanged && opaque;
   }
   if(text_mask)gs_texture_destroy(text_mask);

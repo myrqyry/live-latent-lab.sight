@@ -24,7 +24,9 @@ class Int8Linear:
         self.fallback_calls=0
 
     def __call__(self,x,w):
-        if (not x.is_cuda or x.device != w.device or w.ndim != 2
+        if (not x.is_cuda or x.device != w.device or x.ndim < 2 or w.ndim != 2
+                or not x.is_floating_point() or not w.is_floating_point()
+                or w.numel() == 0
                 or x.shape[-1]!=w.shape[-1] or min(w.shape)<self.min_features
                 or w.shape[0]%16 or w.shape[1]%16
                 or x.numel()//x.shape[-1]<32

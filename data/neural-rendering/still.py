@@ -52,10 +52,6 @@ def compose(proxy,head,intensity):
 
 
 def main():
-    import numpy as np
-    from PIL import Image
-    from dlssnr import Geometry, load_checkpoint
-
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--checkpoint",required=True,type=Path)
     p.add_argument("--input",required=True,type=Path)
@@ -73,6 +69,13 @@ def main():
     a=p.parse_args()
     if a.runs<1: p.error("--runs must be positive")
     if a.int8_min_features<16: p.error("--int8-min-features must be at least 16")
+    if min(a.width,a.height)<2: p.error("--width and --height must be at least 2")
+    if not 0<=a.intensity<=1: p.error("--intensity must be in [0,1]")
+
+    import numpy as np
+    from PIL import Image
+    from dlssnr import Geometry, load_checkpoint
+
     a.output_dir.mkdir(parents=True,exist_ok=False)
     assert torch.cuda.get_device_capability(0)==(7,5), "expected real Turing GPU"
     g=Geometry.from_valid(a.width,a.height)
