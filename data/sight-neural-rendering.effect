@@ -148,8 +148,8 @@ float4 PSMain(VSOutput v_in):TARGET {
     float3 boost=strength*confidence*original.a*delta;
     if(highlight_protection>0.0) {
         // One scalar keeps the signed RGB direction intact. Compress
-        // before the hard clip; protection=0 retains legacy compositing.
-        float3 room=lerp(original.rgb,1.0-original.rgb,step(0.0,boost));
+        // before the hard clip to the premultiplied-alpha range.
+        float3 room=lerp(original.rgb,original.a-original.rgb,step(0.0,boost));
         float3 ratio=abs(boost)/max(room,0.0001);
         float peak=max(ratio.r,max(ratio.g,ratio.b));
         float scale=1.0/(1.0+max(0.0,peak-0.75));
@@ -189,6 +189,6 @@ float4 PSMain(VSOutput v_in):TARGET {
         float mask=matte_available>0.5?saturate(grading_matte.Sample(linear_sample,v_in.uv).r):0.0;
         boost*=matte_available>0.5?(grading_region==3?mask:1.0-mask):0.0;
     }
-    return float4(saturate(original.rgb+boost),original.a);
+    return float4(clamp(original.rgb+boost,0.0,original.a),original.a);
 }
 technique Draw {pass {vertex_shader=VSMain(v_in);pixel_shader=PSMain(v_in);}}

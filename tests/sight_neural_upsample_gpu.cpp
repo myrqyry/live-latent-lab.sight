@@ -14,6 +14,7 @@ struct Finish {
     int region=0;
     float cx=.5f,cy=.5f,width=.5f,height=.5f,feather=.1f;
     gs_texture_t* matte=nullptr;
+    float peak_protection=0;
 };
 Frame render(gs_effect_t*fx,gs_texture_t*src,gs_texture_t*delta,float guided,float strength=1.f,gs_texture_t*depth=nullptr,float depth_strength=0.f,float hud=0.f,Finish finish={}){
     auto*target=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
@@ -27,7 +28,7 @@ Frame render(gs_effect_t*fx,gs_texture_t*src,gs_texture_t*delta,float guided,flo
         for(auto name:{"image","correction","reference_image","motion_grid"})
             gs_effect_set_texture(gs_effect_get_param_by_name(fx,name),std::strcmp(name,"image")==0?src:delta);
         for(auto [name,value]:{std::pair{"strength",strength},{"relighting",1.f},{"surface_detail",1.f},
-                {"color_strength",1.f},{"highlight_protection",0.f},{"flow_enabled",0.f},{"edge_aware",guided}})
+                {"color_strength",1.f},{"highlight_protection",finish.peak_protection},{"flow_enabled",0.f},{"edge_aware",guided}})
             if(auto*p=gs_effect_get_param_by_name(fx,name))gs_effect_set_float(p,value);
         if(auto*p=gs_effect_get_param_by_name(fx,"depth_image"))gs_effect_set_texture(p,depth?depth:src);
         if(auto*p=gs_effect_get_param_by_name(fx,"depth_guidance"))gs_effect_set_float(p,depth_strength);
@@ -252,6 +253,43 @@ int main(int argc,char**argv){
                 <<" background="<<at(b,16)<<"/"<<at(b,112)<<" absent_dry="<<(c==uniform_src)<<" pass="<<matte_ok<<"\n";
         }
     }
+    Frame translucent(W*H*4);
+    std::vector<float> bright_delta(PW*PH*4,.6f);
+    for(size_t i=0;i<translucent.size();i+=4){
+        const auto x=(i/4)%W;
+        const uint8_t alpha=x<W/4?0:(x<3*W/4?128:255);
+        translucent[i+3]=alpha;
+        for(unsigned c=0;c<3;++c)translucent[i+c]=uint8_t(alpha*.8f);
+    }
+    const uint8_t*tr=translucent.data(),*dr=reinterpret_cast<const uint8_t*>(bright_delta.data());
+    auto*thin=gs_texture_create(W,H,GS_RGBA,1,&tr,0);
+    auto*bright=gs_texture_create(PW,PH,GS_RGBA32F,1,&dr,0);
+    bool premultiplied=false;
+    if(fx&&thin&&bright){
+        auto unprotected=render(fx,thin,bright,0);
+        Finish protected_finish;protected_finish.peak_protection=1.f;
+        auto protected_frame=render(fx,thin,bright,0,1.f,nullptr,0,0,protected_finish);
+        auto check=[&](const Frame&f){
+            if(f.size()!=translucent.size())return false;
+            for(size_t i=0;i<f.size();i+=4){
+                if(f[i+3]!=translucent[i+3])return false;
+                for(unsigned c=0;c<3;++c)if(f[i+c]>f[i+3])return false;
+            }
+            return true;
+        };
+        if(unprotected.size()==translucent.size()&&protected_frame.size()==translucent.size()){
+            const auto at=(H/2*W+W/2)*4;
+            std::cout<<"semi_alpha="<<int(translucent[at+3])
+                <<" no_protection_red="<<int(unprotected[at])
+                <<" protected_red="<<int(protected_frame[at])<<"\n";
+            premultiplied=check(unprotected)&&check(protected_frame)
+                &&unprotected[at]==128&&protected_frame[at]>translucent[at]
+                &&protected_frame[at]<unprotected[at];
+        }
+    }
+    if(thin)gs_texture_destroy(thin);
+    if(bright)gs_texture_destroy(bright);
+    pass&=premultiplied;
     if(matte)gs_texture_destroy(matte);pass&=matte_ok;
     if(tones_image)gs_texture_destroy(tones_image);
     pass&=finishing_ok;

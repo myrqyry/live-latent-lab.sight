@@ -111,7 +111,7 @@ float4 PSMain(VSOutput v_in) : TARGET
                            strength * (1.0 - matte)), source.a);
     }
     if (treatment_mode == 2) {
-        float3 warmed = saturate(source.rgb * float3(1.12, 1.02, 0.86));
+        float3 warmed = min(source.rgb * float3(1.12, 1.02, 0.86), source.a);
         return float4(lerp(source.rgb, warmed, strength * matte), source.a);
     }
     // Halo is computed from the matte, not from a synthetic center vignette.
@@ -121,7 +121,8 @@ float4 PSMain(VSOutput v_in) : TARGET
         max(sample_matte(v_in.uv + float2(0.0, mask_texel.y)),
             sample_matte(v_in.uv - float2(0.0, mask_texel.y))));
     float halo = saturate(around - matte) * strength * 0.8;
-    return float4(saturate(source.rgb + float3(1.0, 0.70, 0.38) * halo), source.a);
+    // This treatment does not extend the source's coverage.
+    return float4(min(source.rgb + float3(1.0, 0.70, 0.38) * halo * source.a, source.a), source.a);
 }
 
 technique Draw

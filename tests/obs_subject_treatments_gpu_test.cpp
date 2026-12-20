@@ -149,6 +149,39 @@ int main(int argc, char **argv)
                     }
                 }
             }
+            // The opaque fixture above cannot catch RGB escaping source alpha.
+            Frame partial(source.size());
+            for(unsigned y=0;y<H;++y)for(unsigned x=0;x<W;++x){
+                const size_t i=(y*W+x)*4;
+                const uint8_t alpha=y<32?0:(y<64?128:255);
+                partial[i+3]=alpha;
+                partial[i]=alpha?122:0;
+                partial[i+1]=alpha?112:0;
+                partial[i+2]=alpha?96:0;
+            }
+            const uint8_t *partial_data=partial.data();
+            auto *partial_input=gs_texture_create(W,H,GS_RGBA,1,&partial_data,0);
+            bool premultiplied=false;
+            if(partial_input){
+                auto a=render(effect,partial_input,matte,2,1.f);
+                auto b=render(effect,partial_input,matte,3,1.f);
+                auto check=[&](const Frame&f){
+                    if(f.size()!=partial.size())return false;
+                    for(size_t i=0;i<f.size();i+=4){
+                        if(f[i+3]!=partial[i+3])return false;
+                        for(unsigned c=0;c<3;++c)if(f[i+c]>f[i+3])return false;
+                    }
+                    return true;
+                };
+                if(a.size()==partial.size()&&b.size()==partial.size()){
+                    const int warm_red=channel(a,64,44,0),glow_red=channel(b,41,44,0);
+                    const int transparent_red=channel(b,41,24,0);
+                    std::cout<<"WARM_SEMI_RED="<<warm_red<<" GLOW_SEMI_RED="<<glow_red
+                             <<" GLOW_TRANSPARENT_RED="<<transparent_red<<"\n";
+                    premultiplied=check(a)&&check(b)&&warm_red==128&&glow_red==128&&transparent_red==0;
+                }
+                gs_texture_destroy(partial_input);
+            }
             // Coarse mask aligns with a sharp image edge at x=64. Ordinary
             // bilinear sampling bleeds across that boundary.
             Frame edge_source = source;
@@ -230,7 +263,7 @@ int main(int argc, char **argv)
             temporal=temporal && alpha==std::vector<uint8_t>{175,80};
             std::cout<<"CALIBRATION="<<calibration<<" INSPECTOR="<<inspector<<" TEMPORAL="<<temporal<<"\n";
             okay = cut && spot && tinted && halo && zero_strength && refined && flat_guide
-                && calibration && inspector && temporal;
+                && calibration && inspector && temporal && premultiplied;
             std::cout << "CUTOUT=" << cut << " SPOTLIGHT=" << spot
                       << " WARM_SUBJECT=" << tinted << " EDGE_GLOW=" << halo
                       << " ZERO_STRENGTH_PASSTHROUGH=" << zero_strength << "\n";
