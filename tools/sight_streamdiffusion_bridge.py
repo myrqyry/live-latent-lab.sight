@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import time
 import uuid
 
@@ -192,6 +193,8 @@ class ObsScreenshots:
     def __init__(self, source: str):
         import websocket
         self.source = source
+        self._close_lock = threading.Lock()
+        self.ws = None
         try:
             self.ws = websocket.create_connection(OBS_URL, timeout=4)
         except (OSError, websocket.WebSocketException) as error:
@@ -199,16 +202,20 @@ class ObsScreenshots:
                 "Cannot connect to OBS. Open OBS Studio, enable its local "
                 "WebSocket server on port 4455, and select 'Sight Diffusion "
                 "Preview' before starting the bridge.") from error
-        welcome = json.loads(self.ws.recv())
-        if welcome.get("op") != 0:
-            raise RuntimeError("OBS WebSocket did not send Hello")
-        if "authentication" in welcome.get("d", {}):
-            raise RuntimeError("OBS WebSocket requires authentication; no credentials were read")
-        self.ws.send(json.dumps(
-            {"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 0}}))
-        identified = json.loads(self.ws.recv())
-        if identified.get("op") != 2:
-            raise RuntimeError("OBS WebSocket identification failed")
+        try:
+            welcome = json.loads(self.ws.recv())
+            if welcome.get("op") != 0:
+                raise RuntimeError("OBS WebSocket did not send Hello")
+            if "authentication" in welcome.get("d", {}):
+                raise RuntimeError("OBS WebSocket requires authentication; no credentials were read")
+            self.ws.send(json.dumps(
+                {"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 0}}))
+            identified = json.loads(self.ws.recv())
+            if identified.get("op") != 2:
+                raise RuntimeError("OBS WebSocket identification failed")
+        except BaseException:
+            self.close()
+            raise
 
     def request(self, request_type: str, request_data: dict) -> dict:
         ident = uuid.uuid4().hex
@@ -287,8 +294,16 @@ class ObsScreenshots:
         data = self.request("GetSourceScreenshot", request_data)
         return decode_obs_screenshot(data["imageData"])
 
-    def close(self):
-        self.ws.close()
+    def close(self) -> None:
+        with self._close_lock:
+            ws = self.ws
+            self.ws = None
+        if ws is None:
+            return
+        try:
+            ws.close()
+        except Exception:
+            pass
 
 
 def main() -> None:
@@ -332,24 +347,25 @@ def main() -> None:
         parser.error("--timeout must be positive")
 
     client = ComfyClient()
-    obs = ObsScreenshots(args.obs_source or "") if (
-        args.obs_source or args.obs_output_source) else None
-    if args.obs_output_source:
-        obs.prepare_output(args.obs_output_source, args.output)
+    obs = None
     video = None
-    if args.video:
-        import cv2
-        video = cv2.VideoCapture(str(args.video))
-        if not video.isOpened():
-            raise RuntimeError("Cannot open local video file")
-    print(f"LOCAL_DIFFUSION_SOURCE image={args.image} video={args.video} obs={args.obs_source}", flush=True)
-    print(f"MODEL {args.model} sampler={args.sampler} steps={args.steps} "
-          f"denoise={args.strength} cfg={args.cfg} "
-          f"output_width={'auto' if args.width is None else args.width} "
-          f"output_height={args.height}",
-          flush=True)
     count = 0
     try:
+        obs = ObsScreenshots(args.obs_source or "") if (
+            args.obs_source or args.obs_output_source) else None
+        if args.obs_output_source:
+            obs.prepare_output(args.obs_output_source, args.output)
+        if args.video:
+            import cv2
+            video = cv2.VideoCapture(str(args.video))
+            if not video.isOpened():
+                raise RuntimeError("Cannot open local video file")
+        print(f"LOCAL_DIFFUSION_SOURCE image={args.image} video={args.video} obs={args.obs_source}", flush=True)
+        print(f"MODEL {args.model} sampler={args.sampler} steps={args.steps} "
+              f"denoise={args.strength} cfg={args.cfg} "
+              f"output_width={'auto' if args.width is None else args.width} "
+              f"output_height={args.height}",
+              flush=True)
         while not args.max_frames or count < args.max_frames:
             if args.obs_source:
                 frame = obs.frame(None, args.height)
@@ -387,10 +403,16 @@ def main() -> None:
     except KeyboardInterrupt:
         print("Stopped at user request", flush=True)
     finally:
-        if obs:
-            obs.close()
-        if video:
-            video.release()
+        if video is not None:
+            try:
+                video.release()
+            except Exception:
+                pass
+        if obs is not None:
+            try:
+                obs.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

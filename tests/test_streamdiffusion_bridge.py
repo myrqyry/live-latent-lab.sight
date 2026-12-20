@@ -237,6 +237,105 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(result, b"some png")
         self.assertEqual(client.session.post.call_count, 1)
 
+    def test_obs_handshake_failures_close_websocket(self):
+        from unittest.mock import patch
+        import websocket
+        cases = [
+            ("Hello", [json.dumps({"op": 9})]),
+            ("authentication", [json.dumps({"op": 0, "d": {"authentication": {}}})]),
+            ("identification", [json.dumps({"op": 0, "d": {}}), json.dumps({"op": 9})]),
+        ]
+        for expected, messages in cases:
+            with self.subTest(expected=expected):
+                ws = MagicMock()
+                ws.recv.side_effect = messages
+                with patch.object(websocket, "create_connection", return_value=ws):
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        bridge.ObsScreenshots("Camera")
+                ws.close.assert_called_once()
+
+    def test_main_closes_obs_when_prepare_output_fails(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import sys
+        with TemporaryDirectory() as folder:
+            input_path = Path(folder) / "input.png"
+            output_path = Path(folder) / "out.png"
+            input_path.write_bytes(b"unused")
+            argv = ["bridge", "--image", str(input_path),
+                    "--output", str(output_path),
+                    "--obs-output-source", "Wrong Source"]
+            with patch.object(sys, "argv", argv), \
+                    patch.object(bridge, "ComfyClient"), \
+                    patch.object(bridge, "ObsScreenshots") as obs_type:
+                obs_type.return_value.prepare_output.side_effect = ValueError("bad output")
+                with self.assertRaisesRegex(ValueError, "bad output"):
+                    bridge.main()
+                obs_type.return_value.close.assert_called_once()
+
+    def test_main_releases_video_when_not_opened(self):
+        from unittest.mock import patch
+        import sys
+        import types
+        cap = MagicMock()
+        cap.isOpened.return_value = False
+        fake_cv2 = types.SimpleNamespace(VideoCapture=MagicMock(return_value=cap))
+        argv = ["bridge", "--video", "/tmp/does-not-exist.mp4"]
+        with patch.object(sys, "argv", argv), \
+                patch.object(bridge, "ComfyClient"), \
+                patch.dict(sys.modules, {"cv2": fake_cv2}):
+            with self.assertRaisesRegex(RuntimeError, "Cannot open local video file"):
+                bridge.main()
+        cap.release.assert_called_once()
+
+    def test_obs_close_is_idempotent_and_swallows_close_errors(self):
+        from unittest.mock import patch
+        import websocket
+        ws = MagicMock()
+        ws.recv.side_effect = [
+            json.dumps({"op": 0, "d": {}}),
+            json.dumps({"op": 2, "d": {}}),
+        ]
+        ws.close.side_effect = OSError("socket already closed")
+        with patch.object(websocket, "create_connection", return_value=ws):
+            obs = bridge.ObsScreenshots("Camera")
+        obs.close()
+        obs.close()
+        ws.close.assert_called_once()
+
+    def test_main_finally_releases_video_before_obs_and_isolates_errors(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import sys
+        import types
+        events: list[str] = []
+        cap = MagicMock()
+        cap.isOpened.return_value = True
+        cap.read.return_value = (False, None)
+        cap.release.side_effect = lambda: events.append("video.release")
+        fake_cv2 = types.SimpleNamespace(VideoCapture=MagicMock(return_value=cap))
+
+        obs = MagicMock()
+        obs.close.side_effect = lambda: (
+            events.append("obs.close"),
+            (_ for _ in ()).throw(OSError("ws close failed")),
+        )[1]
+
+        with TemporaryDirectory() as folder:
+            video_path = Path(folder) / "clip.mp4"
+            output_path = Path(folder) / "out.png"
+            video_path.write_bytes(b"unused")
+            argv = ["bridge", "--video", str(video_path),
+                    "--output", str(output_path),
+                    "--obs-output-source", "Preview", "--max-frames", "1"]
+            with patch.object(sys, "argv", argv), \
+                    patch.object(bridge, "ComfyClient"), \
+                    patch.object(bridge, "ObsScreenshots", return_value=obs), \
+                    patch.dict(sys.modules, {"cv2": fake_cv2}):
+                bridge.main()
+
+        self.assertEqual(events, ["video.release", "obs.close"])
+
 
 if __name__ == "__main__":
     unittest.main()
