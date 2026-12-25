@@ -29,22 +29,27 @@ uniform float4x4 ViewProj;
 uniform texture2d avatar_image;
 uniform float4 avatar_tint;
 uniform float alpha_cutoff;
+uniform float model_light;
 sampler_state linear_clamp {
     Filter=Linear;
     AddressU=Clamp;
     AddressV=Clamp;
 };
-struct VIn { float4 position:POSITION; float2 uv:TEXCOORD0; };
-struct VOut { float4 position:POSITION; float2 uv:TEXCOORD0; };
+struct VIn { float4 position:POSITION; float2 uv:TEXCOORD0; float3 normal:NORMAL; };
+struct VOut { float4 position:POSITION; float2 uv:TEXCOORD0; float3 normal:TEXCOORD1; };
 VOut VSMain(VIn v_in) {
     VOut o;
     o.position=mul(float4(v_in.position.xyz,1.0),ViewProj);
     o.uv=v_in.uv;
+    o.normal=v_in.normal;
     return o;
 }
 float4 PSMain(VOut v_in):TARGET {
     float4 color=avatar_image.Sample(linear_clamp,v_in.uv)*avatar_tint;
     if(color.a<alpha_cutoff)discard;
+    float3 n=v_in.normal*rsqrt(max(dot(v_in.normal,v_in.normal),0.000001));
+    float diffuse=0.65+0.35*max(0.0,dot(n,float3(0.2,0.4,0.894427)));
+    color.rgb*=lerp(1.0,diffuse,model_light);
     return color;
 }
 technique Draw {
@@ -71,6 +76,10 @@ struct Settings {
   float body_easing_ms = 220.f;
   float torso_strength = 1.f;
   float resting_arm_degrees = 65.f;
+  int clip_index = 0;
+  bool clip_play = true, clip_loop = true;
+  float clip_speed = 1.f;
+  float model_yaw = 0.f, model_pitch = 0.f, model_light = .2f;
 };
 struct GPU {
   struct Mesh {
@@ -79,6 +88,8 @@ struct GPU {
     // Source vertex IDs in compact first-reference order.
     std::vector<uint32_t> source_vertices;
     bool uploaded = false;
+    bool normals_ready = false;
+    std::vector<sight::vrm::Vec3> normal_scratch;
   };
   std::vector<Mesh> streams;
   std::vector<gs_texture_t *> images;
@@ -97,7 +108,7 @@ struct Source {
   std::mutex mutex;
   std::condition_variable cv;
   bool stop = false;
-  uint64_t desired_generation = 0;
+  uint64_t desired_generation = 0, staged_generation = 0;
   Settings config{};
   std::unique_ptr<sight::vrm::Asset> staged;
   std::string staged_error;
@@ -106,6 +117,17 @@ struct Source {
   sight::vrm::Asset model;
   GPU gpu;
   bool model_ready = false;
+  // Playback time is owned only by the render thread; UI controls are copied
+  // from config.
+  double clip_seconds = 0.;
+  int last_clip = -2;
+  uint64_t last_restart = 0;
+  std::chrono::steady_clock::time_point last_draw{};
+  std::atomic<uint64_t> restart_generation{0};
+  std::atomic<double> playback_seconds{0.};
+  std::atomic<int64_t> playback_clip{-1}, playback_count{0};
+  std::vector<std::string> clip_names;
+  bool generic_loaded = false, asset_loaded = false;
   bool warned = false;
   std::atomic<int64_t> mesh_vertices{0}, mesh_indices{0};
   std::atomic<int64_t> mesh_uploads{0}, mesh_reuses{0};
@@ -159,7 +181,7 @@ void worker(Source *s) {
       std::error_code ec;
       const auto size = std::filesystem::file_size(path, ec);
       if (ec || size > 128 * 1024 * 1024ull) {
-        error = "VRM file unreadable or exceeds 128 MiB";
+        error = "3D model unreadable or exceeds 128 MiB";
       } else {
         model = std::make_unique<sight::vrm::Asset>();
         if (!sight::vrm::load(path, *model, error))
@@ -173,6 +195,7 @@ void worker(Source *s) {
         return;
       if (generation != s->desired_generation)
         continue;
+      s->staged_generation = generation;
       s->staged = std::move(model);
       s->staged_error = std::move(error);
       s->has_update = true;
@@ -228,6 +251,7 @@ bool create_gpu(Source *s) {
       auto *data = gs_vbdata_create();
       data->num = mesh.source_vertices.size();
       data->points = (vec3 *)bzalloc(data->num * sizeof(vec3));
+      data->normals = (vec3 *)bzalloc(data->num * sizeof(vec3));
       data->num_tex = 1;
       data->tvarray = (gs_tvertarray *)bzalloc(sizeof(gs_tvertarray));
       data->tvarray[0].width = 2;
@@ -236,6 +260,7 @@ bool create_gpu(Source *s) {
       for (size_t j = 0; j < data->num; ++j) {
         const auto &vertex = surface.vertices[mesh.source_vertices[j]];
         vec2_set(&uv[j], vertex.u, vertex.v);
+        vec3_set(&data->normals[j], 0, 0, 1);
       }
       mesh.vertices = gs_vertexbuffer_create(data, GS_DYNAMIC);
       if (!mesh.vertices)
@@ -276,6 +301,10 @@ void collect_loaded(Source *s) {
     if (!s->has_update)
       return;
     s->has_update = false;
+    if (s->staged_generation != s->desired_generation) {
+      s->staged.reset();
+      return;
+    }
     next = std::move(s->staged);
     error = std::move(s->staged_error);
   }
@@ -288,23 +317,65 @@ void collect_loaded(Source *s) {
   s->body_state = {};
   s->hand_state = {};
   s->next_coverage_update = {};
+  s->last_draw = {};
+  s->clip_seconds = 0;
+  s->last_clip = -2;
+  s->playback_count = 0;
+  s->playback_clip = -1;
+  s->playback_seconds = 0;
   {
     std::lock_guard lock(s->mutex);
-    s->latest_coverage = "Avatar loading; waiting for first rendered frame.";
+    s->latest_coverage =
+        error.empty() ? "Loading model; waiting for first rendered frame."
+                      : error;
+    s->clip_names.clear();
+    s->generic_loaded = false;
+    s->asset_loaded = false;
   }
   if (!next) {
     if (!error.empty())
       blog(LOG_ERROR, "[Sight/VRM] Model load failed: %s", error.c_str());
+    obs_source_update_properties(s->context);
     return;
   }
   s->model = std::move(*next);
   if (!create_gpu(s)) {
-    blog(LOG_ERROR, "[Sight/VRM] GPU avatar resources failed");
+    blog(LOG_ERROR, "[Sight/VRM] GPU model resources failed");
+    {
+      std::lock_guard lock(s->mutex);
+      s->latest_coverage = "GPU model resources failed";
+    }
     destroy_gpu(s->gpu);
     s->model = {};
+    obs_source_update_properties(s->context);
     return;
   }
   s->model_ready = true;
+  {
+    std::lock_guard lock(s->mutex);
+    s->asset_loaded = true;
+    if (s->model.vrm_version < 0) {
+      s->generic_loaded = true;
+      for (const auto &clip : s->model.clips)
+        s->clip_names.push_back(clip.name);
+      s->playback_count = s->clip_names.size();
+      s->latest_coverage =
+          "Native glTF model; " + std::to_string(s->model.surfaces.size()) +
+          " surfaces, " + std::to_string(s->clip_names.size()) +
+          " animation clips.";
+    }
+  }
+  // One property refresh per completed asset load, after releasing our lock.
+  // OBS's frontend queues this signal to its UI thread. Unlike the tracking
+  // coverage snapshot, clip names and source controls must update on file
+  // change.
+  obs_source_update_properties(s->context);
+  if (s->model.vrm_version < 0) {
+    blog(LOG_INFO,
+         "[Sight/3D] NATIVE_GLTF_SOURCE_READY (%zu surfaces, %zu clips)",
+         s->model.surfaces.size(), s->model.clips.size());
+    return;
+  }
   // Installation probe: distinguish this corrected runtime from an older
   // Sight binary that might still be found on the OBS plugin search path.
   blog(LOG_INFO, "[Sight/VRM] PITCH_FIX_ACTIVE_20261104_B714");
@@ -330,6 +401,27 @@ bool same_pose(const sight::vrm::Pose &a, const sight::vrm::Pose &b) {
     return std::isfinite(x) && std::isfinite(y) &&
            std::memcmp(&x, &y, sizeof(float)) == 0;
   };
+  const auto eq3 = [&](const sight::vrm::Vec3 &l, const sight::vrm::Vec3 &r) {
+    return exact(l.x, r.x) && exact(l.y, r.y) && exact(l.z, r.z);
+  };
+  const auto eq4 = [&](const sight::vrm::Quat &l, const sight::vrm::Quat &r) {
+    return exact(l.x, r.x) && exact(l.y, r.y) && exact(l.z, r.z) &&
+           exact(l.w, r.w);
+  };
+  const auto opt = [](const auto &l, const auto &r, const auto &eq) {
+    return bool(l) == bool(r) && (!l || eq(*l, *r));
+  };
+  if (a.nodes.size() != b.nodes.size())
+    return false;
+  for (size_t i = 0; i < a.nodes.size(); ++i) {
+    const auto &l = a.nodes[i], &r = b.nodes[i];
+    if (!opt(l.translation, r.translation, eq3) ||
+        !opt(l.rotation, r.rotation, eq4) || !opt(l.scale, r.scale, eq3) ||
+        l.morph_weights.size() != r.morph_weights.size() ||
+        !std::equal(l.morph_weights.begin(), l.morph_weights.end(),
+                    r.morph_weights.begin(), exact))
+      return false;
+  }
   return a.bone_rotation.size() == b.bone_rotation.size() &&
       a.expressions.size() == b.expressions.size() &&
       std::equal(a.bone_rotation.begin(), a.bone_rotation.end(),
@@ -346,65 +438,103 @@ bool same_pose(const sight::vrm::Pose &a, const sight::vrm::Pose &b) {
 void draw(Source *s, const Settings &config) {
   const auto &a = s->model;
   auto &g = s->gpu;
-  sight::TrackingSignal face;
-  const auto age = std::chrono::milliseconds(config.tracking_ms);
-  const auto *f = sight::TrackingSignalBus::read(config.face_channel, age, face)
-                      ? &face
-                      : nullptr;
-  sight::TrackingSignal body;
-  const auto *b = sight::TrackingSignalBus::read(config.body_channel, age, body)
-                      ? &body
-                      : nullptr;
-  sight::TrackingSignal hands;
-  const auto *h =
-      (config.hands_drive_arms || config.animate_fingers ||
-       config.rotate_wrists) &&
-              sight::TrackingSignalBus::read(config.hand_channel, age, hands)
-          ? &hands
-          : nullptr;
-  // The face owns head and expressions. Body owns chest and arm pose;
-  // optional hands override arms on their own side when in frame.
-  // Finger articulation is orthogonal and can be disabled independently.
   const auto now = std::chrono::steady_clock::now();
-  auto pose = sight::vrm::ease_face_pose(
-      a, f, s->face_state, now, config.face_easing_ms, config.lost_return_ms,
-      config.lost_hold_ms);
-  const auto body_pose = sight::vrm::ease_body_pose(
-      a, b, s->body_state, now, config.body_easing_ms,
-      config.resting_arm_degrees, h, config.hands_drive_arms,
-      config.flip_hand_labels, f, config.lost_return_ms, config.lost_hold_ms,
-      config.torso_strength);
-  for (const auto &[name, rotation] : body_pose.bone_rotation)
-    pose.bone_rotation[name] = rotation;
-  if (config.animate_fingers || config.rotate_wrists) {
-    const auto hand_pose = sight::vrm::ease_hand_pose(
-        a, h, s->hand_state, now, config.hand_easing_ms,
-        config.flip_hand_labels, config.lost_return_ms, config.lost_hold_ms,
-        config.rotate_wrists, &body_pose, config.animate_fingers);
-    for (const auto &[name, rotation] : hand_pose.bone_rotation)
-      pose.bone_rotation[name] = rotation;
-  } else {
-    s->hand_state = {};
-  }
-  if (now >= s->next_coverage_update) {
-    const sight::vrm::CoverageInput coverage{a,
-                                             s->face_state,
-                                             s->body_state,
-                                             s->hand_state,
-                                             config.lost_return_ms,
-                                             config.lost_hold_ms,
-                                             config.rotate_wrists,
-                                             config.animate_fingers,
-                                             config.hands_drive_arms,
-                                             f,
-                                             b,
-                                             h};
-    auto summary = sight::vrm::format_coverage(coverage, now);
-    {
-      std::lock_guard lock(s->mutex);
-      s->latest_coverage = std::move(summary);
+  sight::vrm::Pose pose;
+  const bool generic = a.vrm_version < 0;
+  if (generic) {
+    const int clip =
+        config.clip_index < 0 || a.clips.empty()
+            ? -1
+            : (size_t(config.clip_index) < a.clips.size() ? config.clip_index
+                                                          : 0);
+    const auto restart = s->restart_generation.load();
+    if (clip != s->last_clip || restart != s->last_restart) {
+      s->clip_seconds = 0;
+      s->last_clip = clip;
+      s->last_restart = restart;
+      s->last_draw = now;
     }
-    s->next_coverage_update = now + std::chrono::seconds(1);
+    const auto delta =
+        s->last_draw.time_since_epoch().count()
+            ? std::chrono::duration<double>(now - s->last_draw).count()
+            : 0.;
+    s->last_draw = now;
+    if (clip >= 0) {
+      const double duration = a.clips[clip].duration;
+      if (config.clip_play && delta >= 0 && delta < .25)
+        s->clip_seconds += delta * config.clip_speed;
+      if (duration > 0)
+        s->clip_seconds = config.clip_loop
+                              ? std::fmod(s->clip_seconds, duration)
+                              : std::min(s->clip_seconds, duration);
+      else
+        s->clip_seconds = 0;
+      pose = sight::vrm::sample_clip(a, size_t(clip), s->clip_seconds, false);
+    }
+    s->playback_seconds = s->clip_seconds;
+    s->playback_clip = clip;
+  } else {
+    sight::TrackingSignal face;
+    const auto age = std::chrono::milliseconds(config.tracking_ms);
+    const auto *f =
+        sight::TrackingSignalBus::read(config.face_channel, age, face)
+            ? &face
+            : nullptr;
+    sight::TrackingSignal body;
+    const auto *b =
+        sight::TrackingSignalBus::read(config.body_channel, age, body)
+            ? &body
+            : nullptr;
+    sight::TrackingSignal hands;
+    const auto *h =
+        (config.hands_drive_arms || config.animate_fingers ||
+         config.rotate_wrists) &&
+                sight::TrackingSignalBus::read(config.hand_channel, age, hands)
+            ? &hands
+            : nullptr;
+    // The face owns head and expressions. Body owns chest and arm pose;
+    // optional hands override arms on their own side when in frame.
+    // Finger articulation is orthogonal and can be disabled independently.
+    pose = sight::vrm::ease_face_pose(
+        a, f, s->face_state, now, config.face_easing_ms, config.lost_return_ms,
+        config.lost_hold_ms);
+    const auto body_pose = sight::vrm::ease_body_pose(
+        a, b, s->body_state, now, config.body_easing_ms,
+        config.resting_arm_degrees, h, config.hands_drive_arms,
+        config.flip_hand_labels, f, config.lost_return_ms, config.lost_hold_ms,
+        config.torso_strength);
+    for (const auto &[name, rotation] : body_pose.bone_rotation)
+      pose.bone_rotation[name] = rotation;
+    if (config.animate_fingers || config.rotate_wrists) {
+      const auto hand_pose = sight::vrm::ease_hand_pose(
+          a, h, s->hand_state, now, config.hand_easing_ms,
+          config.flip_hand_labels, config.lost_return_ms, config.lost_hold_ms,
+          config.rotate_wrists, &body_pose, config.animate_fingers);
+      for (const auto &[name, rotation] : hand_pose.bone_rotation)
+        pose.bone_rotation[name] = rotation;
+    } else {
+      s->hand_state = {};
+    }
+    if (now >= s->next_coverage_update) {
+      const sight::vrm::CoverageInput coverage{a,
+                                               s->face_state,
+                                               s->body_state,
+                                               s->hand_state,
+                                               config.lost_return_ms,
+                                               config.lost_hold_ms,
+                                               config.rotate_wrists,
+                                               config.animate_fingers,
+                                               config.hands_drive_arms,
+                                               f,
+                                               b,
+                                               h};
+      auto summary = sight::vrm::format_coverage(coverage, now);
+      {
+        std::lock_guard lock(s->mutex);
+        s->latest_coverage = std::move(summary);
+      }
+      s->next_coverage_update = now + std::chrono::seconds(1);
+    }
   }
   // Easing and tracking loss are evaluated above on every render. Only
   // pure world-space deformation is memoized; framing stays independent.
@@ -420,16 +550,45 @@ void draw(Source *s, const Settings &config) {
   }
   const auto &frame = g.deformation.frame;
   const float width = float(config.width), height = float(config.height);
-  const float body_height = std::max(.1f, g.max.y - g.min.y);
-  const float body_width = std::max(.1f, g.max.x - g.min.x);
+  const auto center =
+      sight::vrm::Vec3{(g.min.x + g.max.x) * .5f, (g.min.y + g.max.y) * .5f,
+                       (g.min.z + g.max.z) * .5f};
+  const float yaw = config.model_yaw * .01745329252f,
+              pitch = config.model_pitch * .01745329252f;
+  const float cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch),
+              sp = std::sin(pitch);
+  const auto rotated = [&](sight::vrm::Vec3 p) {
+    const float x = cy * p.x + sy * p.z, z = -sy * p.x + cy * p.z;
+    return sight::vrm::Vec3{x, cp * p.y - sp * z, sp * p.y + cp * z};
+  };
+  float body_height = std::max(.1f, g.max.y - g.min.y);
+  float body_width = std::max(.1f, g.max.x - g.min.x);
+  float depth_scale = 1.f;
+  if (generic) {
+    float max_x = 0, max_y = 0, max_z = 0;
+    for (float x : {g.min.x, g.max.x})
+      for (float y : {g.min.y, g.max.y})
+        for (float z : {g.min.z, g.max.z}) {
+          const auto v = rotated({x - center.x, y - center.y, z - center.z});
+          max_x = std::max(max_x, std::abs(v.x));
+          max_y = std::max(max_y, std::abs(v.y));
+          max_z = std::max(max_z, std::abs(v.z));
+        }
+    body_width = std::max(.001f, 2 * max_x);
+    body_height = std::max(.001f, 2 * max_y);
+    depth_scale = 1.f / std::max(.001f, 2 * max_z);
+  }
   const float target_h = body_height * (config.portrait ? .68f : 1.22f);
   const float scale =
       std::min(height / target_h, width / (body_width * 1.14f)) * config.zoom;
-  const float focus_y = g.min.y + body_height * (config.portrait ? .74f : .53f);
+  const float focus_y =
+      generic ? 0.f : g.min.y + body_height * (config.portrait ? .74f : .53f);
   const float focus_x =
-      (g.min.x + g.max.x) * .5f * (a.vrm_version == 0 ? -1.f : 1.f);
+      generic ? 0.f
+              : (g.min.x + g.max.x) * .5f * (a.vrm_version == 0 ? -1.f : 1.f);
   const float focus_z =
-      (g.min.z + g.max.z) * .5f * (a.vrm_version == 0 ? -1.f : 1.f);
+      generic ? 0.f
+              : (g.min.z + g.max.z) * .5f * (a.vrm_version == 0 ? -1.f : 1.f);
   gs_texrender_reset(g.render_target);
   if (!gs_texrender_begin(g.render_target, config.width, config.height))
     return;
@@ -461,14 +620,44 @@ void draw(Source *s, const Settings &config) {
         pos.x = -pos.x;
         pos.z = -pos.z;
       }
+      if (generic)
+        pos = rotated({pos.x - center.x, pos.y - center.y, pos.z - center.z});
       const float x = width * .5f + (pos.x - focus_x) * scale;
       const float y = height * .5f - (pos.y - focus_y) * scale;
-      const float z = pos.z - focus_z;
+      const float z = (pos.z - focus_z) * depth_scale;
       if (points[j].x != x || points[j].y != y || points[j].z != z) {
         vec3_set(&points[j], x, y, z);
         changed = true;
       }
     }
+    if (generic && config.model_light > 0 && (changed || !mesh.normals_ready)) {
+      auto &normals = mesh.normal_scratch;
+      normals.assign(surface.vertices.size(), {});
+      const auto &vertices = frame[i].positions;
+      for (size_t t = 0; t + 2 < surface.triangles.size(); t += 3) {
+        const auto ia = surface.triangles[t], ib = surface.triangles[t + 1],
+                   ic = surface.triangles[t + 2];
+        const auto aa = vertices[ia], bb = vertices[ib], cc = vertices[ic];
+        const sight::vrm::Vec3 ab{bb.x - aa.x, bb.y - aa.y, bb.z - aa.z},
+            ac{cc.x - aa.x, cc.y - aa.y, cc.z - aa.z};
+        const sight::vrm::Vec3 n{ab.y * ac.z - ab.z * ac.y,
+                                 ab.z * ac.x - ab.x * ac.z,
+                                 ab.x * ac.y - ab.y * ac.x};
+        for (auto v : {ia, ib, ic}) {
+          normals[v].x += n.x;
+          normals[v].y += n.y;
+          normals[v].z += n.z;
+        }
+      }
+      auto *data = gs_vertexbuffer_get_data(vb);
+      for (size_t j = 0; j < mesh.source_vertices.size(); ++j) {
+        const auto n = rotated(normals[mesh.source_vertices[j]]);
+        vec3_set(&data->normals[j], n.x, n.y, n.z);
+      }
+      mesh.normals_ready = true;
+      changed = true;
+    } else if (generic && changed)
+      mesh.normals_ready = false;
     // Compare the final projected positions, not the tracking sequence:
     // easing, morphs, framing and model transforms may continue changing.
     if (changed) {
@@ -497,6 +686,10 @@ void draw(Source *s, const Settings &config) {
                mat ? mat->color[2] : 1.f, mat ? mat->color[3] : 1.f);
       gs_effect_set_vec4(color_param, &color);
     }
+    auto *lighting = gs_effect_get_param_by_name(g.shader, "model_light");
+    if (lighting)
+      gs_effect_set_float(
+          lighting, generic && !(mat && mat->unlit) ? config.model_light : 0.f);
     auto *cutoff = gs_effect_get_param_by_name(g.shader, "alpha_cutoff");
     if (cutoff)
       gs_effect_set_float(cutoff, mat && mat->mask ? mat->alpha_cutoff : .005f);
@@ -521,7 +714,7 @@ void draw(Source *s, const Settings &config) {
   while (gs_effect_loop(effect, "Draw"))
     gs_draw_sprite(texture, 0, config.width, config.height);
 }
-const char *name(void *) { return "lll.sight VRM Avatar (Native)"; }
+const char *name(void *) { return "lll.sight 3D Model (Native)"; }
 void update(void *data, obs_data_t *settings);
 void mesh_stats(void *data, calldata_t *params) {
   auto *s = static_cast<Source *>(data);
@@ -539,6 +732,18 @@ void backend_stats(void *data, calldata_t *params) {
   auto *s = static_cast<Source *>(data);
   calldata_set_int(params, "rust", s->rust_surfaces.load());
   calldata_set_int(params, "cpp", s->cpp_surfaces.load());
+}
+void animation_stats(void *data, calldata_t *params) {
+  auto *s = static_cast<Source *>(data);
+  calldata_set_int(params, "clips", s->playback_count.load());
+  calldata_set_int(params, "clip", s->playback_clip.load());
+  calldata_set_float(params, "seconds", s->playback_seconds.load());
+}
+bool restart_animation(obs_properties_t *, obs_property_t *, void *data) {
+  auto *s = static_cast<Source *>(data);
+  if (s)
+    ++s->restart_generation;
+  return false;
 }
 void *create(obs_data_t *settings, obs_source_t *context) {
   auto *s = new Source;
@@ -567,6 +772,11 @@ void *create(obs_data_t *settings, obs_source_t *context) {
     proc_handler_add(procedures,
       "void sight_vrm_backend_stats_v1(out int rust, out int cpp)",
       backend_stats, s);
+  if (procedures)
+    proc_handler_add(procedures,
+                     "void sight_model_animation_stats_v1(out int clips, out "
+                     "int clip, out float seconds)",
+                     animation_stats, s);
   return s;
 }
 void destroy(void *data) {
@@ -621,6 +831,21 @@ void update(void *data, obs_data_t *settings) {
       float(obs_data_get_double(settings, "torso_strength")), 0.f, 2.f);
   next.resting_arm_degrees = std::clamp(
       float(obs_data_get_double(settings, "resting_arm_degrees")), 0.f, 85.f);
+  next.clip_index =
+      int(std::clamp(obs_data_get_int(settings, "clip_index"), -1LL, 255LL));
+  next.clip_play = obs_data_get_bool(settings, "clip_play");
+  next.clip_loop = obs_data_get_bool(settings, "clip_loop");
+  const auto finite_setting = [&](const char *key, float fallback, float lo,
+                                  float hi) {
+    const auto value = obs_data_get_double(settings, key);
+    return std::isfinite(value)
+               ? float(std::clamp(value, double(lo), double(hi)))
+               : fallback;
+  };
+  next.clip_speed = finite_setting("clip_speed", 1.f, .05f, 4.f);
+  next.model_yaw = finite_setting("model_yaw", 0.f, -180.f, 180.f);
+  next.model_pitch = finite_setting("model_pitch", 0.f, -89.f, 89.f);
+  next.model_light = finite_setting("model_light", .2f, 0.f, 1.f);
   bool changed;
   {
     std::lock_guard lock(s->mutex);
@@ -653,17 +878,51 @@ void defaults(obs_data_t *settings) {
   obs_data_set_default_double(settings, "body_easing_ms", 220);
   obs_data_set_default_double(settings, "torso_strength", 1);
   obs_data_set_default_double(settings, "resting_arm_degrees", 65);
+  obs_data_set_default_int(settings, "clip_index", 0);
+  obs_data_set_default_bool(settings, "clip_play", true);
+  obs_data_set_default_bool(settings, "clip_loop", true);
+  obs_data_set_default_double(settings, "clip_speed", 1.);
+  obs_data_set_default_double(settings, "model_yaw", 0.);
+  obs_data_set_default_double(settings, "model_pitch", 0.);
+  obs_data_set_default_double(settings, "model_light", .2);
 }
 obs_properties_t *properties(void *data) {
   auto *s = static_cast<Source *>(data);
-  std::string status = "Waiting for an avatar render.";
+  std::string status = "Waiting for a model render.";
+  std::vector<std::string> clips;
+  bool generic = false, loaded = false;
   if (s) {
     std::lock_guard lock(s->mutex);
     status = s->latest_coverage;
+    clips = s->clip_names;
+    generic = s->generic_loaded;
+    loaded = s->asset_loaded;
   }
   auto *props = obs_properties_create();
-  obs_properties_add_path(props, "model_path", "Local VRM Model", OBS_PATH_FILE,
-                          "VRM Avatar (*.vrm)", sight_preferences::directory().c_str());
+  obs_properties_add_path(props, "model_path", "Local 3D Model", OBS_PATH_FILE,
+                          "3D Model (*.glb *.gltf *.vrm)",
+                          sight_preferences::directory().c_str());
+  auto *clip =
+      obs_properties_add_list(props, "clip_index", "Animation Clip",
+                              OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+  obs_property_list_add_int(clip, "Rest pose / no animation", -1);
+  if (clips.empty())
+    obs_property_list_add_int(clip, "First embedded animation", 0);
+  else
+    for (size_t i = 0; i < clips.size(); ++i)
+      obs_property_list_add_int(clip, clips[i].c_str(), i);
+  obs_properties_add_bool(props, "clip_play", "Play Animation");
+  obs_properties_add_bool(props, "clip_loop", "Loop Animation");
+  obs_properties_add_float_slider(props, "clip_speed", "Playback Speed", .05, 4,
+                                  .05);
+  obs_properties_add_button2(props, "clip_restart", "Restart Animation",
+                             restart_animation, s);
+  obs_properties_add_float_slider(props, "model_yaw", "Model Yaw", -180, 180,
+                                  1);
+  obs_properties_add_float_slider(props, "model_pitch", "Model Pitch", -89, 89,
+                                  1);
+  obs_properties_add_float_slider(props, "model_light", "Surface Lighting", 0,
+                                  1, .05);
   sight::discovery::add_picker(props,s?s->context:nullptr,"face_channel",
       "Sight Face Motion Channel","face",sight::TrackingKind::Face);
   sight::discovery::add_picker(props,s?s->context:nullptr,"body_channel",
@@ -699,9 +958,31 @@ obs_properties_t *properties(void *data) {
                                   "Body Motion Ease (ms)", 40, 700, 20);
   obs_properties_add_float_slider(props, "torso_strength",
                                   "Torso Lean Strength", 0, 2, .1);
+  if (generic) {
+    for (const char *key :
+         {"face_channel", "body_channel", "hand_channel", "hands_drive_arms",
+          "animate_fingers", "rotate_wrists", "flip_hand_labels",
+          "hand_easing_ms", "face_easing_ms", "lost_hold_ms", "lost_return_ms",
+          "tracking_ms", "resting_arm_degrees", "body_easing_ms",
+          "torso_strength"})
+      if (auto *property = obs_properties_get(props, key))
+        obs_property_set_visible(property, false);
+  }
+  if (loaded && !generic) {
+    for (const char *key :
+         {"clip_index", "clip_play", "clip_loop", "clip_speed", "clip_restart",
+          "model_yaw", "model_pitch", "model_light"})
+      if (auto *property = obs_properties_get(props, key))
+        obs_property_set_visible(property, false);
+  } else if (loaded && clips.empty()) {
+    for (const char *key :
+         {"clip_index", "clip_play", "clip_loop", "clip_speed", "clip_restart"})
+      if (auto *property = obs_properties_get(props, key))
+        obs_property_set_enabled(property, false);
+  }
   // Keep the long read-only snapshot AFTER the actual animation controls.
-  // The property label is sampled when Properties opens; there is no
-  // re-entrant property refresh or render-thread Qt mutation.
+  // Coverage text is sampled on open and asset-load refresh. No per-frame
+  // property refresh or direct render-thread Qt mutation.
   obs_properties_add_text(props, "rig_coverage_info", status.c_str(),
                           OBS_TEXT_INFO);
   return props;

@@ -34,6 +34,7 @@ struct Surface {
   std::vector<Vertex> vertices;
   std::vector<uint32_t> triangles;
   std::vector<std::vector<Vec3>> morph_positions;
+  std::vector<float> default_morph_weights;
 };
 struct Skin {
   std::vector<int> joints;
@@ -48,12 +49,28 @@ struct Material {
   std::array<float, 4> color{1, 1, 1, 1};
   bool blend = false, mask = false, double_sided = false;
   float alpha_cutoff = .5f;
+  bool unlit = false;
 };
 struct Bind {
   int mesh = -1, node = -1, target = -1;
   float weight = 0;
 };
+enum class TrackPath { Translation, Rotation, Scale, Weights };
+enum class Interpolation { Linear, Step, CubicSpline };
+struct AnimationTrack {
+  int node = -1;
+  TrackPath path = TrackPath::Translation;
+  Interpolation interpolation = Interpolation::Linear;
+  size_t width = 0;
+  std::vector<float> times, values;
+};
+struct AnimationClip {
+  std::string name;
+  float duration = 0;
+  std::vector<AnimationTrack> tracks;
+};
 struct Asset {
+  // -1: ordinary glTF/GLB, without humanoid semantics.
   int vrm_version = 0;
   std::vector<Node> nodes;
   std::vector<Skin> skins;
@@ -62,13 +79,20 @@ struct Asset {
   std::vector<Material> materials;
   std::map<std::string, int> bones;
   std::map<std::string, std::vector<Bind>> expressions;
+  std::vector<AnimationClip> clips;
 };
 struct FrameSurface {
   std::vector<Vec3> positions;
 };
+struct NodePose {
+  std::optional<Vec3> translation, scale;
+  std::optional<Quat> rotation;
+  std::vector<float> morph_weights;
+};
 struct Pose {
   std::map<std::string, Quat> bone_rotation;
   std::map<std::string, float> expressions;
+  std::vector<NodePose> nodes;
 };
 Mat4 identity();
 Mat4 multiply(const Mat4 &a, const Mat4 &b);
@@ -76,6 +100,7 @@ Vec3 transform_point(const Mat4 &m, Vec3 p);
 Quat from_euler(float x, float y, float z);
 Mat4 trs(Vec3 t, Quat q, Vec3 s);
 bool load(const std::string &filename, Asset &out, std::string &error);
+Pose sample_clip(const Asset &asset, size_t clip, double seconds, bool loop);
 struct DeformStats {
   uint64_t joint_matrix_products = 0;
   uint64_t skin_influences = 0;

@@ -1,11 +1,12 @@
 // Standalone OBS runtime validation: the actual Sight module draws a native
 // avatar into an alpha-enabled libobs texture. Does not modify OBS profiles.
 #include "core/tracking_signal_bus.hpp"
-#include <chrono>
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
-#include <cstring>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <graphics/graphics.h>
 #include <iostream>
 #include <obs-module.h>
@@ -51,10 +52,142 @@ std::vector<uint8_t> draw(obs_source_t *source) {
   obs_leave_graphics();
   return frame;
 }
+// Exercise the actual native source, not a separate renderer. Pause must
+// freeze pixels; playback, camera and lighting must change rendered pixels.
+bool model_probe(obs_source_t *source, const std::vector<uint8_t> &initial) {
+  auto settings = obs_source_get_settings(source);
+  auto stats = [&](double &seconds, int64_t &clip, int64_t &clips) {
+    calldata_t call{};
+    bool ok = proc_handler_call(obs_source_get_proc_handler(source),
+                                "sight_model_animation_stats_v1", &call);
+    seconds = calldata_float(&call, "seconds");
+    clip = calldata_int(&call, "clip");
+    clips = calldata_int(&call, "clips");
+    calldata_free(&call);
+    return ok;
+  };
+  auto update = [&]() {
+    obs_source_update(source, settings);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  };
+  auto delta = [](const auto &a, const auto &b) {
+    if (a.size() != b.size())
+      return size_t(0);
+    size_t n = 0;
+    for (size_t i = 0; i < a.size(); i += 4)
+      if (std::abs(int(a[i]) - int(b[i])) +
+              std::abs(int(a[i + 1]) - int(b[i + 1])) +
+              std::abs(int(a[i + 2]) - int(b[i + 2])) +
+              std::abs(int(a[i + 3]) - int(b[i + 3])) >
+          8)
+        ++n;
+    return n;
+  };
+  double seconds = 0;
+  int64_t clip = -1, clips = 0;
+  bool ok =
+      stats(seconds, clip, clips) && clip == 0 && clips > 0 && seconds == 0.;
+  obs_data_set_bool(settings, "clip_play", true);
+  obs_data_set_bool(settings, "clip_loop", false);
+  update();
+  std::vector<uint8_t> moved;
+  size_t moved_pixels = 0;
+  for (int i = 0; i < 30; ++i) {
+    auto image = draw(source);
+    auto d = delta(initial, image);
+    if (d > moved_pixels) {
+      moved_pixels = d;
+      moved = std::move(image);
+    }
+    if (stats(seconds, clip, clips) && seconds > .10 && moved_pixels > 100)
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  }
+  ok = ok && moved_pixels > 100 && seconds > 0.;
+  obs_data_set_bool(settings, "clip_play", false);
+  update();
+  auto paused = draw(source);
+  double t0 = 0;
+  stats(t0, clip, clips);
+  std::this_thread::sleep_for(std::chrono::milliseconds(140));
+  auto held = draw(source);
+  double t1 = 0;
+  stats(t1, clip, clips);
+  ok = ok && paused == held && t0 == t1;
+  obs_data_set_double(settings, "model_yaw", 55);
+  update();
+  auto turned = draw(source);
+  const auto yaw_pixels = delta(held, turned);
+  ok = ok && yaw_pixels > 100;
+  obs_data_set_double(settings, "model_light", 1);
+  update();
+  auto lit = draw(source);
+  const auto light_pixels = delta(turned, lit);
+  ok = ok && light_pixels > 50;
+  // Clip metadata and restart actually travel through OBS Properties.
+  auto *props = obs_source_properties(source);
+  auto *clip_property = obs_properties_get(props, "clip_index");
+  ok = ok && clip_property &&
+       obs_property_list_item_count(clip_property) == size_t(clips + 1);
+  if (clips > 1) {
+    obs_data_set_int(settings, "clip_index", 1);
+    update();
+    draw(source);
+    stats(seconds, clip, clips);
+    ok = ok && clip == 1 && seconds == 0.;
+  }
+  obs_data_set_int(settings, "clip_index", 0);
+  update();
+  draw(source);
+  auto *restart = obs_properties_get(props, "clip_restart");
+  if (restart)
+    obs_property_button_clicked(restart, source);
+  else
+    ok = false;
+  draw(source);
+  stats(seconds, clip, clips);
+  ok = ok && seconds == 0.;
+  obs_properties_destroy(props);
+  obs_data_set_int(settings, "clip_index", -1);
+  update();
+  draw(source);
+  stats(seconds, clip, clips);
+  ok = ok && clip == -1;
+  obs_data_set_int(settings, "clip_index", 0);
+  obs_data_set_double(settings, "model_yaw", 0);
+  obs_data_set_double(settings, "model_light", 0);
+  obs_data_set_bool(settings, "clip_play", true);
+  obs_data_set_bool(settings, "clip_loop", true);
+  obs_data_set_double(settings, "clip_speed", 4);
+  update();
+  double prev = -1;
+  bool wrapped = false;
+  for (int i = 0; i < 100 && !wrapped; ++i) {
+    draw(source);
+    stats(seconds, clip, clips);
+    if (prev >= 0 && seconds + 0.02 < prev)
+      wrapped = true;
+    prev = seconds;
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+  ok = ok && wrapped;
+  if (const char *path = std::getenv("SIGHT_MODEL_CAPTURE")) {
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(moved.data()), moved.size());
+  }
+  obs_data_release(settings);
+  std::cout << "NATIVE_GLTF_MOTION_PASS=" << ok
+            << " moved_pixels=" << moved_pixels
+            << " pause_exact=" << (paused == held)
+            << " yaw_pixels=" << yaw_pixels << " light_pixels=" << light_pixels
+            << " wrapped=" << wrapped << "\n";
+  return ok;
+}
 } // namespace
 int main(int argc, char **argv) {
   // Optional diagnostic for subtle authored expressions. Preserve the
   // default fixture resolution and its exact parity/hash checks.
+  const bool test_model = argc == 5 && std::strcmp(argv[4], "--model") == 0;
   const bool high_resolution = argc == 5 && std::strcmp(argv[4], "--high-res") == 0;
   if (high_resolution) {
     W = 1024;
@@ -65,8 +198,8 @@ int main(int argc, char **argv) {
   const bool test_torso = argc == 5 && std::strcmp(argv[4], "--torso") == 0;
   const bool test_yaw = argc == 5 && std::strcmp(argv[4], "--yaw") == 0;
   const bool test_wrists = argc == 5 && std::strcmp(argv[4], "--wrists") == 0;
-  if (argc != 4 && !test_body && !test_hands && !test_torso && !test_yaw &&
-      !test_wrists && !high_resolution)
+  if (argc != 4 && !test_model && !test_body && !test_hands && !test_torso &&
+      !test_yaw && !test_wrists && !high_resolution)
     return 2;
   std::cout << "NATIVE_VRM_PROBE_SIZE " << W << "x" << H << "\n";
   if (!obs_startup("en-US", nullptr, nullptr))
@@ -96,6 +229,11 @@ int main(int argc, char **argv) {
   obs_data_set_string(config, "model_path", argv[2]);
   obs_data_set_int(config, "width", W);
   obs_data_set_int(config, "height", H);
+  if (test_model) {
+    obs_data_set_bool(config, "clip_play", false);
+    obs_data_set_double(config, "model_light", 0);
+    obs_data_set_double(config, "zoom", .8);
+  }
   // Peepo's bent-elbow rest occupies more vertical space at this narrow
   // smoke-test aspect ratio. Frame the complete avatar, not a crop.
   if (test_hands || test_torso || test_yaw || test_wrists)
@@ -150,8 +288,8 @@ int main(int argc, char **argv) {
     last_checksum = checksum;
     last_bytes = frame.size();
     last_clear_corners = transparent_corner;
-    if (pixels > 250 && pixels < size_t(W) * H / 2 && colored > 50 &&
-        checksum > 1000 && transparent_corner) {
+    if (pixels > 250 && pixels < size_t(W) * H * (test_model ? .9 : .5) &&
+        colored > 50 && checksum > 1000 && transparent_corner) {
       std::cout << "NATIVE_VRM_OBS_PIXEL_PASS nontransparent=" << pixels
                 << " colored=" << colored << " sum=" << checksum << "\n";
       neutral = frame;
@@ -165,6 +303,12 @@ int main(int argc, char **argv) {
               << " nontransparent=" << last_pixels << " colored=" << last_colored
               << " sum=" << last_checksum << " clear_corners=" << last_clear_corners
               << "\n";
+  if (test_model) {
+    const bool ok = passed && model_probe(avatar, neutral);
+    obs_source_release(avatar);
+    obs_shutdown();
+    return ok ? 0 : 8;
+  }
   auto deformation_stats=[&](int64_t& computed,int64_t& reused) {
     calldata_t call{};
     bool ok=proc_handler_call(obs_source_get_proc_handler(avatar),

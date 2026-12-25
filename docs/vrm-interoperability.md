@@ -489,3 +489,5 @@ easing changes 373–396, exact hold and exact neutral return. All nine
 focused default VRM/ABI CTests passed again. No tracking inputs,
 production motion settings, acceptance thresholds or avatar assets
 were changed.
+
+Ordinary animated GLB/glTF models use the same [native 3D Model source](native-3d-model.md), with embedded clip playback instead of VRM tracking.

@@ -147,6 +147,177 @@ static std::filesystem::path fixture(const std::filesystem::path &root, bool v1,
   file.write((const char *)bytes.data(), bytes.size());
   return path;
 }
+// Synthetic glTF fixture: one textured morphing triangle and one independently
+// skinned triangle. No VRM metadata and no private/model-generated assets.
+static std::filesystem::path animated_fixture(const std::filesystem::path &root,
+                                              bool bad_times = false,
+                                              bool external = false,
+                                              bool traversal = false) {
+  using J = nlohmann::json;
+  J j = {{"asset", {{"version", "2.0"}}},
+         {"bufferViews", J::array()},
+         {"accessors", J::array()}};
+  std::vector<uint8_t> binary;
+  auto floats = [&](std::vector<float> values, const char *type, size_t width) {
+    const int bv = int(j["bufferViews"].size()),
+              id = int(j["accessors"].size());
+    const size_t bytes = values.size() * sizeof(float), offset = binary.size();
+    j["bufferViews"].push_back(
+        {{"buffer", 0}, {"byteOffset", offset}, {"byteLength", bytes}});
+    j["accessors"].push_back({{"bufferView", bv},
+                              {"componentType", 5126},
+                              {"count", values.size() / width},
+                              {"type", type}});
+    binary.resize(offset + bytes);
+    std::memcpy(binary.data() + offset, values.data(), bytes);
+    return id;
+  };
+  const auto pos = floats({-.6f, 0, 0, .6f, 0, 0, 0, 1, 0}, "VEC3", 3);
+  j["accessors"][pos]["min"] = J::array({-.6, 0, 0});
+  j["accessors"][pos]["max"] = J::array({.6, 1, 0});
+  const auto morph = floats({1, 0, 0, 1, 0, 0, 1, 0, 0}, "VEC3", 3);
+  const auto uv = floats({0, 0, 1, 0, .5f, 1}, "VEC2", 2);
+  const auto weights = floats({1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, "VEC4", 4);
+  const int joints = int(j["accessors"].size()),
+            view = int(j["bufferViews"].size());
+  j["bufferViews"].push_back(
+      {{"buffer", 0}, {"byteOffset", binary.size()}, {"byteLength", 12}});
+  j["accessors"].push_back({{"bufferView", view},
+                            {"componentType", 5121},
+                            {"count", 3},
+                            {"type", "VEC4"}});
+  binary.resize(binary.size() + 12, 0);
+  const auto times = floats({0, bad_times ? 0.f : 1.f}, "SCALAR", 1);
+  j["accessors"][times]["min"] = J::array({0});
+  j["accessors"][times]["max"] = J::array({1});
+  const auto morph_anim = floats({0, 1}, "SCALAR", 1);
+  const auto cubic =
+      floats({0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0}, "VEC3", 3);
+  const auto rotate =
+      floats({0, 0, 0, 1, 0, 0, .70710678f, .70710678f}, "VEC4", 4);
+  const auto step = floats({1, 1, 1, 2, 2, 2}, "VEC3", 3);
+  const auto move = floats({0, 0, 0, 1, 0, 0}, "VEC3", 3);
+  j["images"] = J::array(
+      {{{"uri", "data:image/"
+                "png;base64,"
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAG0lEQVR4nGP4bx"
+                "Tw3+hDwH8Go4AP//9/sPkPAFiRCo2JnZK/AAAAAElFTkSuQmCC"}}});
+  j["textures"] = J::array({{{"source", 0}}});
+  j["materials"] = J::array(
+      {{{"pbrMetallicRoughness", {{"baseColorTexture", {{"index", 0}}}}}}});
+  j["meshes"] = J::array(
+      {{{"weights", J::array({.25})},
+        {"primitives",
+         J::array({{{"attributes", {{"POSITION", pos}, {"TEXCOORD_0", uv}}},
+                    {"material", 0},
+                    {"targets", J::array({{{"POSITION", morph}}})}}})}},
+       {{"primitives", J::array({{{"attributes",
+                                   {{"POSITION", pos},
+                                    {"TEXCOORD_0", uv},
+                                    {"JOINTS_0", joints},
+                                    {"WEIGHTS_0", weights}}},
+                                  {"material", 0}}})}}});
+  j["nodes"] = J::array(
+      {{{"mesh", 0}}, {{"mesh", 1}, {"skin", 0}}, J::object(), {{"mesh", 0}}});
+  j["skins"] = J::array({{{"joints", J::array({2})}}});
+  j["scenes"] =
+      J::array({{{"nodes", J::array({0, 1, 2})}}, {{"nodes", J::array({3})}}});
+  j["scene"] = 0;
+  J anim = {{"name", "Test motion"},
+            {"samplers", J::array()},
+            {"channels", J::array()}};
+  auto track = [&](int node, const char *path, int output,
+                   const char *interpolation) {
+    int i = int(anim["samplers"].size());
+    anim["samplers"].push_back({{"input", times},
+                                {"output", output},
+                                {"interpolation", interpolation}});
+    anim["channels"].push_back(
+        {{"sampler", i}, {"target", {{"node", node}, {"path", path}}}});
+  };
+  track(0, "weights", morph_anim, "LINEAR");
+  track(0, "translation", cubic, "CUBICSPLINE");
+  track(0, "rotation", rotate, "LINEAR");
+  track(0, "scale", step, "STEP");
+  track(2, "translation", move, "LINEAR");
+  J second = anim;
+  second["name"] = "Alternate pose";
+  second["channels"] = J::array({anim["channels"][4]});
+  j["animations"] = J::array({anim, second});
+  j["buffers"] = J::array({{{"byteLength", binary.size()}}});
+  if (external) {
+    const auto name = traversal ? "../outside.bin" : "model.bin";
+    j["buffers"][0]["uri"] = name;
+    std::ofstream out(root / name, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(binary.data()), binary.size());
+    auto dest = root / (traversal ? "traversal.gltf" : "animated.gltf");
+    std::ofstream(dest) << j.dump();
+    return dest;
+  }
+  auto json = j.dump();
+  while (json.size() % 4)
+    json.push_back(' ');
+  std::vector<uint8_t> bytes;
+  word(bytes, 0x46546c67);
+  word(bytes, 2);
+  word(bytes, uint32_t(12 + 8 + json.size() + 8 + binary.size()));
+  word(bytes, uint32_t(json.size()));
+  word(bytes, 0x4e4f534a);
+  bytes.insert(bytes.end(), json.begin(), json.end());
+  word(bytes, uint32_t(binary.size()));
+  word(bytes, 0x004e4942);
+  bytes.insert(bytes.end(), binary.begin(), binary.end());
+  auto dest = root / (bad_times ? "bad-times.glb" : "animated.glb");
+  std::ofstream out(dest, std::ios::binary);
+  out.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+  return dest;
+}
+static void verify_generic_animation(const std::filesystem::path &dir) {
+  using namespace sight::vrm;
+  std::string error;
+  Asset asset;
+  const auto file = animated_fixture(dir);
+  assert(load(file.string(), asset, error) && error.empty());
+  assert(asset.vrm_version == -1 && asset.bones.empty() &&
+         asset.surfaces.size() == 2 && asset.clips.size() == 2 &&
+         asset.clips[1].name == "Alternate pose" &&
+         asset.clips[0].name == "Test motion" &&
+         asset.clips[0].tracks.size() == 5);
+  assert(asset.images[0].rgba.size() == 16);
+  const auto rest = deform(asset, {});
+  assert(std::abs(rest[0].positions[0].x - (-.35f)) < 1e-5f);
+  Pose negative;
+  negative.nodes.resize(asset.nodes.size());
+  negative.nodes[0].morph_weights = {-.5f};
+  const auto negative_frame = deform(asset, negative);
+  assert(std::abs(negative_frame[0].positions[0].x + 1.1f) < 1e-5f);
+  const auto pose = sample_clip(asset, 0, .5, false);
+  assert(std::abs(pose.nodes[0].translation->y - .5f) < 1e-5f &&
+         std::abs(pose.nodes[0].morph_weights[0] - .5f) < 1e-5f &&
+         pose.nodes[0].scale->x == 1.f);
+  const auto middle = deform(asset, pose);
+  assert(std::abs(middle[0].positions[0].x - (-.1f * .70710678f)) < 1e-4f);
+  assert(std::abs(middle[0].positions[0].y - (.5f - .1f * .70710678f)) < 1e-4f);
+  assert(std::abs(middle[1].positions[0].x - (-.1f)) < 1e-5f);
+  assert(sample_clip(asset, 0, 1, true).nodes[0].morph_weights[0] == 0.f);
+  assert(sample_clip(asset, 0, 1, false).nodes[0].scale->x == 2.f);
+  assert(sample_clip(asset, 0, 2, false).nodes[0].morph_weights[0] == 1.f);
+  assert(!load(animated_fixture(dir, true).string(), asset, error));
+  assert(error.find("strictly increasing") != std::string::npos);
+  assert(load(animated_fixture(dir, false, true).string(), asset, error) &&
+         asset.clips.size() == 2);
+  auto sandbox = dir / "sandbox";
+  std::filesystem::create_directory(sandbox);
+  assert(!load(animated_fixture(sandbox, false, true, true).string(), asset,
+               error));
+  std::filesystem::remove(dir / "outside.bin");
+  std::filesystem::remove(sandbox / "traversal.gltf");
+  std::filesystem::remove(sandbox);
+  for (const char *name :
+       {"animated.glb", "bad-times.glb", "animated.gltf", "model.bin"})
+    std::filesystem::remove(dir / name);
+  std::cout << "GENERIC_GLTF_ANIMATION_PASS\n";
+}
 // Compare against the original per-influence matrix calculation, including
 // two surfaces sharing one skin, another skin with different inverse binds,
 // changing pose, morphs, non-unit weights and the zero-weight fallback.
@@ -387,6 +558,41 @@ static void verify_rust_dispatch_boundary() {
 }
 #endif
 int main(int argc, char **argv) {
+  if (argc == 3 && std::strcmp(argv[1], "--make-animated-fixture") == 0) {
+    auto dest = std::filesystem::path(argv[2]);
+    auto path = animated_fixture(dest.parent_path());
+    if (path != dest)
+      std::filesystem::rename(path, dest);
+    return 0;
+  }
+  if (argc == 3 && std::strcmp(argv[1], "--check-animated") == 0) {
+    using namespace sight::vrm;
+    Asset asset;
+    std::string error;
+    if (!load(argv[2], asset, error)) {
+      std::cerr << error << "\n";
+      return 1;
+    }
+    assert(asset.vrm_version == -1 && !asset.clips.empty());
+    auto a = deform(asset, sample_clip(asset, 0, 0, false));
+    auto b = deform(asset,
+                    sample_clip(asset, 0, asset.clips[0].duration * .4, false));
+    double movement = 0;
+    size_t vertices = 0;
+    for (size_t s = 0; s < a.size(); ++s)
+      for (size_t i = 0; i < a[s].positions.size(); ++i) {
+        const auto &p = a[s].positions[i], &q = b[s].positions[i];
+        assert(std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z));
+        movement = std::max(
+            movement, double(std::hypot(p.x - q.x, p.y - q.y, p.z - q.z)));
+        ++vertices;
+      }
+    assert(movement > 1e-5);
+    std::cout << "ANIMATED_GLTF_PASS vertices=" << vertices
+              << " movement=" << movement
+              << " duration=" << asset.clips[0].duration << "\n";
+    return 0;
+  }
   if (argc == 3 && (std::strcmp(argv[1], "--make-fixture") == 0 ||
                     std::strcmp(argv[1], "--make-large-fixture") == 0)) {
     const auto dest = std::filesystem::path(argv[2]);
@@ -445,6 +651,7 @@ int main(int argc, char **argv) {
   const auto dir =
       std::filesystem::temp_directory_path() / "sight-vrm-asset-test";
   std::filesystem::create_directories(dir);
+  verify_generic_animation(dir);
   for (bool v1 : {false, true}) {
     Asset model;
     std::string error;

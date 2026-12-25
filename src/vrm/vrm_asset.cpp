@@ -12,10 +12,13 @@
 #define TINYGLTF_IMPLEMENTATION
 #include "vendor/tiny_gltf.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <optional>
+#include <set>
 #include <stdexcept>
 
 namespace sight::vrm {
@@ -115,6 +118,16 @@ struct Reader {
     return component(ptr + i * stride + c * component_bytes, a->componentType,
                      a->normalized);
   }
+  float finite_float(size_t i, size_t c = 0) const {
+    if (i >= a->count || c >= components ||
+        a->componentType != TINYGLTF_COMPONENT_TYPE_FLOAT || a->normalized)
+      throw std::runtime_error("Animation requires finite float accessors");
+    float v;
+    std::memcpy(&v, ptr + i * stride + c * component_bytes, sizeof(v));
+    if (!std::isfinite(v))
+      throw std::runtime_error("Nonfinite animation value");
+    return v;
+  }
   Vec3 position(size_t i) const {
     if (components != 3)
       throw std::runtime_error("Expected vec3 glTF attribute");
@@ -174,15 +187,90 @@ bool load(const std::string &filename, Asset &out, std::string &error) {
     tinygltf::TinyGLTF parser;
     tinygltf::Model model;
     std::string warning;
-    if (!parser.LoadBinaryFromFile(&model, &error, &warning, filename))
-      throw std::runtime_error(error.empty() ? "Failed parsing VRM GLB"
+    const auto path =
+        std::filesystem::canonical(std::filesystem::u8path(filename));
+    const auto root = path.parent_path();
+    // Restrict all external glTF resources to the selected model directory.
+    // Permit sibling/subdirectory bin and image files, never path traversal.
+    size_t read_bytes = 0;
+    const auto allowed = [&root](const std::string &name) {
+      std::error_code ec;
+      auto candidate =
+          std::filesystem::canonical(std::filesystem::u8path(name), ec);
+      if (ec || !std::filesystem::is_regular_file(candidate, ec))
+        return false;
+      auto rel = candidate.lexically_relative(root);
+      return !rel.empty() && !rel.is_absolute() && *rel.begin() != "..";
+    };
+    constexpr size_t max_resource = 128ULL * 1024 * 1024;
+    tinygltf::FsCallbacks fs;
+    fs.FileExists = [allowed](const std::string &name, void *) {
+      return allowed(name);
+    };
+    fs.ExpandFilePath = [](const std::string &name, void *) { return name; };
+    fs.GetFileSizeInBytes = [allowed](size_t *size, std::string *err,
+                                      const std::string &name, void *) {
+      if (!allowed(name) ||
+          !tinygltf::GetFileSizeInBytes(size, err, name, nullptr) ||
+          *size > max_resource) {
+        if (err)
+          *err = "Model resource outside directory or over 128 MiB";
+        return false;
+      }
+      return true;
+    };
+    fs.ReadWholeFile = [allowed, &read_bytes](std::vector<unsigned char> *bytes,
+                                              std::string *err,
+                                              const std::string &name, void *) {
+      size_t size = 0;
+      if (!allowed(name) ||
+          !tinygltf::GetFileSizeInBytes(&size, err, name, nullptr) ||
+          size > max_resource || size > 2 * max_resource - read_bytes) {
+        if (err)
+          *err = "Model resource outside directory or exceeds read budget";
+        return false;
+      }
+      if (!tinygltf::ReadWholeFile(bytes, err, name, nullptr))
+        return false;
+      read_bytes += size;
+      return true;
+    };
+    fs.WriteWholeFile = [](std::string *, const std::string &,
+                           const std::vector<unsigned char> &,
+                           void *) { return false; };
+    fs.user_data = nullptr;
+    if (!parser.SetFsCallbacks(fs, &error))
+      throw std::runtime_error(error);
+    auto ext = path.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return char(std::tolower(c)); });
+    const auto u8 = path.u8string();
+    const std::string input(u8.begin(), u8.end());
+    const bool loaded =
+        ext == ".gltf"
+            ? parser.LoadASCIIFromFile(&model, &error, &warning, input)
+            : parser.LoadBinaryFromFile(&model, &error, &warning, input);
+    if (!loaded)
+      throw std::runtime_error(error.empty() ? "Failed parsing glTF model"
                                              : error);
+    if (model.nodes.size() > 8192 || model.animations.size() > 256)
+      throw std::runtime_error("Model node/animation budget exceeded");
     const auto v0 = model.extensions.find("VRM");
     const auto v1 = model.extensions.find("VRMC_vrm");
-    if (v0 == model.extensions.end() && v1 == model.extensions.end())
-      throw std::runtime_error("VRM 0.x / VRM 1.0 extension missing");
-    out.vrm_version = v1 != model.extensions.end() ? 1 : 0;
-    const auto &vrm = out.vrm_version ? v1->second : v0->second;
+    const bool is_vrm =
+        v0 != model.extensions.end() || v1 != model.extensions.end();
+    if (!is_vrm) {
+      for (const auto &required : model.extensionsRequired)
+        if (required != "KHR_materials_unlit")
+          throw std::runtime_error("Unsupported required glTF extension: " +
+                                   required);
+    }
+    if (!is_vrm && ext == ".vrm")
+      throw std::runtime_error("VRM extension missing");
+    out.vrm_version = v1 != model.extensions.end() ? 1 : (is_vrm ? 0 : -1);
+    const Value empty_vrm;
+    const auto &vrm =
+        out.vrm_version == 1 ? v1->second : (is_vrm ? v0->second : empty_vrm);
     const auto &bones = field(field(vrm, "humanoid"), "humanBones");
     if (out.vrm_version == 1 && bones.IsObject()) {
       for (const auto &[bone, info] : bones.Get<Value::Object>()) {
@@ -197,7 +285,7 @@ bool load(const std::string &filename, Asset &out, std::string &error) {
           out.bones[string(field(item, "bone"))] = index;
       }
     }
-    if (out.bones.empty())
+    if (is_vrm && out.bones.empty())
       throw std::runtime_error("VRM humanoid mapping missing");
     out.nodes.resize(model.nodes.size());
     for (size_t i = 0; i < model.nodes.size(); ++i) {
@@ -270,6 +358,7 @@ bool load(const std::string &filename, Asset &out, std::string &error) {
       mat.mask = raw.alphaMode == "MASK";
       mat.alpha_cutoff = float(raw.alphaCutoff);
       mat.double_sided = raw.doubleSided;
+      mat.unlit = raw.extensions.contains("KHR_materials_unlit");
       for (int i = 0; i < 4; ++i)
         mat.color[i] = float(raw.pbrMetallicRoughness.baseColorFactor[i]);
       const int texture = raw.pbrMetallicRoughness.baseColorTexture.index;
@@ -277,10 +366,39 @@ bool load(const std::string &filename, Asset &out, std::string &error) {
         const int image = model.textures[texture].source;
         if (valid(image, out.images.size()))
           mat.image = image;
+        if (!is_vrm && (mat.image < 0 || out.images[mat.image].rgba.empty()))
+          throw std::runtime_error(
+              "Missing or unsupported glTF base-color texture");
       }
+      if (!is_vrm && texture >= 0 && !valid(texture, model.textures.size()))
+        throw std::runtime_error("Invalid glTF base-color texture index");
       out.materials.push_back(mat);
     }
+    // Generic glTF honors its selected scene; nodes in alternate scenes must
+    // not be accidentally drawn. Keep all nodes for skin joint hierarchy
+    // evaluation.
+    std::vector<uint8_t> drawable(model.nodes.size(), 1);
+    if (!is_vrm && !model.scenes.empty()) {
+      std::fill(drawable.begin(), drawable.end(), uint8_t{0});
+      const int scene = model.defaultScene < 0 ? 0 : model.defaultScene;
+      if (!valid(scene, model.scenes.size()))
+        throw std::runtime_error("Invalid glTF default scene");
+      std::vector<int> todo = model.scenes[scene].nodes;
+      while (!todo.empty()) {
+        const int n = todo.back();
+        todo.pop_back();
+        if (!valid(n, model.nodes.size()))
+          throw std::runtime_error("Invalid glTF scene root");
+        if (drawable[n])
+          continue;
+        drawable[n] = 1;
+        todo.insert(todo.end(), out.nodes[n].children.begin(),
+                    out.nodes[n].children.end());
+      }
+    }
     for (size_t node_id = 0; node_id < model.nodes.size(); ++node_id) {
+      if (!drawable[node_id])
+        continue;
       const auto &n = model.nodes[node_id];
       if (!valid(n.mesh, model.meshes.size()))
         continue;
@@ -362,6 +480,16 @@ bool load(const std::string &filename, Asset &out, std::string &error) {
           }
           surf.morph_positions.push_back(std::move(delta));
         }
+        if (!is_vrm) {
+          const auto &weights = n.weights.empty() ? mesh.weights : n.weights;
+          if (!weights.empty() && weights.size() != surf.morph_positions.size())
+            throw std::runtime_error("Invalid glTF default morph weights");
+          for (double w : weights) {
+            if (!std::isfinite(w))
+              throw std::runtime_error("Nonfinite default morph weight");
+            surf.default_morph_weights.push_back(float(w));
+          }
+        }
         out.surfaces.push_back(std::move(surf));
       }
     }
@@ -385,7 +513,92 @@ bool load(const std::string &filename, Asset &out, std::string &error) {
           out.expressions[name].push_back(b);
       }
     };
-    if (out.vrm_version == 0) {
+    if (out.vrm_version < 0) {
+      // Ordinary glTF animation channels are evaluated independently of VRM
+      // tracking.
+      size_t total_values = 0;
+      for (const auto &animation : model.animations) {
+        AnimationClip clip;
+        clip.name = animation.name.empty()
+                        ? "Animation " + std::to_string(out.clips.size() + 1)
+                        : animation.name;
+        std::set<std::pair<int, std::string>> targets;
+        if (animation.channels.size() > 16384)
+          throw std::runtime_error("Animation channel budget exceeded");
+        for (const auto &channel : animation.channels) {
+          if (!valid(channel.target_node, model.nodes.size()) ||
+              !valid(channel.sampler, animation.samplers.size()) ||
+              !targets.emplace(channel.target_node, channel.target_path).second)
+            throw std::runtime_error("Invalid or duplicate animation channel");
+          const auto &sampler = animation.samplers[channel.sampler];
+          AnimationTrack track;
+          track.node = channel.target_node;
+          const auto &node = model.nodes[track.node];
+          if (channel.target_path == "translation") {
+            track.path = TrackPath::Translation;
+            track.width = 3;
+          } else if (channel.target_path == "rotation") {
+            track.path = TrackPath::Rotation;
+            track.width = 4;
+          } else if (channel.target_path == "scale") {
+            track.path = TrackPath::Scale;
+            track.width = 3;
+          } else if (channel.target_path == "weights") {
+            track.path = TrackPath::Weights;
+            if (!valid(node.mesh, model.meshes.size()) ||
+                model.meshes[node.mesh].primitives.empty())
+              throw std::runtime_error("Weights animation has no mesh");
+            track.width = model.meshes[node.mesh].primitives[0].targets.size();
+            if (!track.width || track.width > 128)
+              throw std::runtime_error("Invalid animated morph target count");
+            for (const auto &p : model.meshes[node.mesh].primitives)
+              if (p.targets.size() != track.width)
+                throw std::runtime_error("Inconsistent animated morph count");
+          } else
+            throw std::runtime_error("Unsupported glTF animation channel");
+          if (track.path != TrackPath::Weights && !node.matrix.empty())
+            throw std::runtime_error(
+                "TRS animation requires TRS node, not matrix");
+          if (sampler.interpolation == "STEP")
+            track.interpolation = Interpolation::Step;
+          else if (sampler.interpolation == "CUBICSPLINE")
+            track.interpolation = Interpolation::CubicSpline;
+          else if (sampler.interpolation != "LINEAR" &&
+                   !sampler.interpolation.empty())
+            throw std::runtime_error("Unsupported animation interpolation");
+          Reader time(model, sampler.input), value(model, sampler.output);
+          const size_t factor =
+              track.interpolation == Interpolation::CubicSpline ? 3 : 1;
+          if (time.components != 1 || !time.a->count ||
+              time.a->count > 1000000 ||
+              value.components !=
+                  (track.path == TrackPath::Weights ? 1 : track.width) ||
+              value.a->count !=
+                  time.a->count * factor *
+                      (track.path == TrackPath::Weights ? track.width : 1))
+            throw std::runtime_error("Animation accessor count/type mismatch");
+          const size_t elements = value.a->count * value.components;
+          if (elements > 16 * 1024 * 1024 - total_values)
+            throw std::runtime_error("Animation scalar budget exceeded");
+          total_values += elements;
+          track.times.reserve(time.a->count);
+          track.values.reserve(elements);
+          for (size_t i = 0; i < time.a->count; ++i) {
+            float t = time.finite_float(i);
+            if (t < 0 || (!track.times.empty() && t <= track.times.back()))
+              throw std::runtime_error("Animation times must be nonnegative "
+                                       "and strictly increasing");
+            track.times.push_back(t);
+          }
+          for (size_t i = 0; i < value.a->count; ++i)
+            for (size_t c = 0; c < value.components; ++c)
+              track.values.push_back(value.finite_float(i, c));
+          clip.duration = std::max(clip.duration, track.times.back());
+          clip.tracks.push_back(std::move(track));
+        }
+        out.clips.push_back(std::move(clip));
+      }
+    } else if (out.vrm_version == 0) {
       const auto &groups =
           field(field(vrm, "blendShapeMaster"), "blendShapeGroups");
       if (groups.IsArray())
@@ -406,6 +619,98 @@ bool load(const std::string &filename, Asset &out, std::string &error) {
     out = {};
     return false;
   }
+}
+namespace {
+Quat normalized_quat(Quat q) {
+  const float len = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+  if (!std::isfinite(len) || len < 1e-8f)
+    return {};
+  return {q.x / len, q.y / len, q.z / len, q.w / len};
+}
+Quat slerp(Quat a, Quat b, float t) {
+  a = normalized_quat(a);
+  b = normalized_quat(b);
+  float dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+  if (dot < 0) {
+    b = {-b.x, -b.y, -b.z, -b.w};
+    dot = -dot;
+  }
+  dot = std::clamp(dot, 0.f, 1.f);
+  if (dot > .9995f)
+    return normalized_quat({std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t),
+                            std::lerp(a.z, b.z, t), std::lerp(a.w, b.w, t)});
+  const float angle = std::acos(dot), sin_angle = std::sin(angle);
+  const float x = std::sin((1 - t) * angle) / sin_angle,
+              y = std::sin(t * angle) / sin_angle;
+  return normalized_quat({x * a.x + y * b.x, x * a.y + y * b.y,
+                          x * a.z + y * b.z, x * a.w + y * b.w});
+}
+} // namespace
+Pose sample_clip(const Asset &asset, size_t index, double seconds, bool loop) {
+  Pose pose;
+  if (index >= asset.clips.size() || !std::isfinite(seconds))
+    return pose;
+  const auto &clip = asset.clips[index];
+  double t = std::max(0.0, seconds);
+  if (clip.duration > 0)
+    t = loop ? std::fmod(t, clip.duration) : std::min(t, double(clip.duration));
+  else
+    t = 0;
+  pose.nodes.resize(asset.nodes.size());
+  for (const auto &track : clip.tracks) {
+    const auto upper =
+        std::upper_bound(track.times.begin(), track.times.end(), float(t));
+    size_t a = upper == track.times.begin()
+                   ? 0
+                   : size_t(upper - track.times.begin() - 1);
+    size_t b = std::min(a + 1, track.times.size() - 1);
+    if (t <= track.times.front() || track.interpolation == Interpolation::Step)
+      b = a;
+    const bool cubic = track.interpolation == Interpolation::CubicSpline;
+    const auto at = [&](size_t frame, size_t part, size_t component) {
+      return track
+          .values[(frame * (cubic ? 3 : 1) + part) * track.width + component];
+    };
+    const size_t value_part = cubic ? 1 : 0;
+    const float dt = track.times[b] - track.times[a];
+    const float u =
+        dt > 0 ? std::clamp(float((t - track.times[a]) / dt), 0.f, 1.f) : 0.f;
+    auto &node = pose.nodes[track.node];
+    if (track.path == TrackPath::Rotation && !cubic) {
+      const auto q = [&](size_t f) {
+        return Quat{at(f, 0, 0), at(f, 0, 1), at(f, 0, 2), at(f, 0, 3)};
+      };
+      node.rotation = slerp(q(a), q(b), u);
+      continue;
+    }
+    const auto get = [&](size_t c) {
+      const float v0 = at(a, value_part, c), v1 = at(b, value_part, c);
+      if (a == b)
+        return v0;
+      if (!cubic)
+        return std::lerp(v0, v1, u);
+      const float u2 = u * u, u3 = u2 * u;
+      return (2 * u3 - 3 * u2 + 1) * v0 + (u3 - 2 * u2 + u) * dt * at(a, 2, c) +
+             (-2 * u3 + 3 * u2) * v1 + (u3 - u2) * dt * at(b, 0, c);
+    };
+    switch (track.path) {
+    case TrackPath::Translation:
+      node.translation = Vec3{get(0), get(1), get(2)};
+      break;
+    case TrackPath::Scale:
+      node.scale = Vec3{get(0), get(1), get(2)};
+      break;
+    case TrackPath::Rotation:
+      node.rotation = normalized_quat({get(0), get(1), get(2), get(3)});
+      break;
+    case TrackPath::Weights:
+      node.morph_weights.resize(track.width);
+      for (size_t i = 0; i < track.width; ++i)
+        node.morph_weights[i] = get(i);
+      break;
+    }
+  }
+  return pose;
 }
 std::vector<FrameSurface> deform(const Asset &asset, const Pose &pose) {
   return deform(asset, pose, nullptr);
@@ -442,9 +747,16 @@ void deform_into(const Asset &asset, const Pose &pose,
       throw std::runtime_error("Cycle in VRM nodes");
     visited[n] = 1;
     const auto &node = asset.nodes[n];
-    auto local = node.use_matrix
-                     ? node.matrix
-                     : trs(node.translation, node.rotation, node.scale);
+    const auto *direct =
+        size_t(n) < pose.nodes.size() ? &pose.nodes[n] : nullptr;
+    auto local =
+        node.use_matrix
+            ? node.matrix
+            : trs(direct && direct->translation ? *direct->translation
+                                                : node.translation,
+                  direct && direct->rotation ? *direct->rotation
+                                             : node.rotation,
+                  direct && direct->scale ? *direct->scale : node.scale);
     for (const auto &[bone, index] : asset.bones)
       if (index == n) {
         if (auto it = pose.bone_rotation.find(bone);
@@ -491,6 +803,16 @@ void deform_into(const Asset &asset, const Pose &pose,
     auto &weights = workspace.weights;
     resize(weights, surface.morph_positions.size());
     std::fill(weights.begin(), weights.end(), 0.f);
+    if (asset.vrm_version < 0) {
+      const auto *direct = valid(surface.node, pose.nodes.size())
+                               ? &pose.nodes[surface.node]
+                               : nullptr;
+      const auto &source = direct && !direct->morph_weights.empty()
+                               ? direct->morph_weights
+                               : surface.default_morph_weights;
+      if (source.size() == weights.size())
+        std::copy(source.begin(), source.end(), weights.begin());
+    }
     for (const auto &[name, value] : pose.expressions) {
       const auto it = asset.expressions.find(name);
       if (it == asset.expressions.end() || value <= 0)
@@ -517,7 +839,7 @@ void deform_into(const Asset &asset, const Pose &pose,
     }
     active.clear();
     for (size_t m = 0; m < weights.size(); ++m)
-      if (!(weights[m] <= 0))
+      if (asset.vrm_version < 0 ? weights[m] != 0 : !(weights[m] <= 0))
         active.push_back(m);
     if (stats)
       stats->morph_vertex_visits += uint64_t(dst.size()) * active.size();
@@ -526,8 +848,10 @@ void deform_into(const Asset &asset, const Pose &pose,
     // This is a conservative opt-in policy, not a universal crossover.
     constexpr size_t min_rust_surface_vertices = 2048;
     if (backend == DeformBackend::Auto &&
-        dst.size() >= min_rust_surface_vertices &&
-        active.size() <= 128 && (skin || !surface.morph_positions.empty())) {
+        dst.size() >= min_rust_surface_vertices && active.size() <= 128 &&
+        (skin || !surface.morph_positions.empty()) &&
+        std::none_of(weights.begin(), weights.end(),
+                     [](float w) { return w < 0; })) {
       const Mat4 *matrix_data = nullptr;
       size_t matrix_count = 0;
       if (skin) {

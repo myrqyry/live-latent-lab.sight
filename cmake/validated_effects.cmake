@@ -793,6 +793,13 @@ if(SIGHT_XVFB_RUN)
             "${SIGHT_XVFB_RUN}" "${CMAKE_CURRENT_SOURCE_DIR}/data"
             "${SIGHT_ENABLE_RUST_VRM_CORE}")
     set_tests_properties(sight_native_vrm_obs_render PROPERTIES TIMEOUT 30)
+    add_test(NAME sight_native_gltf_obs_render
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_obs_native_model_smoke.sh"
+            "$<TARGET_FILE:sight_obs_native_vrm_smoke>"
+            "$<TARGET_FILE:live-latent-lab-sight>"
+            "$<TARGET_FILE:sight_vrm_asset_test>"
+            "${SIGHT_XVFB_RUN}" "${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_tests_properties(sight_native_gltf_obs_render PROPERTIES TIMEOUT 45)
 endif()
 if(SIGHT_CUBISM_SDK_ROOT AND SIGHT_XVFB_RUN)
     add_executable(sight_obs_native_live2d_smoke tests/obs_native_live2d_smoke.cpp)
