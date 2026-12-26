@@ -507,6 +507,22 @@ int main(int argc, char **argv)
     bool verified_only = true;
     bool found_native_sd_live=false;
     bool found_neural_rendering=false;
+    bool found_micro_presence=false, found_mlvc=false, found_mlvc_encoder=false, found_sd_latent=false;
+#ifdef SIGHT_SMOKE_EXPECT_MICRO_PRESENCE
+    constexpr bool expect_micro_presence=true;
+#else
+    constexpr bool expect_micro_presence=false;
+#endif
+#ifdef SIGHT_SMOKE_EXPECT_MLVC
+    constexpr bool expect_mlvc=true;
+#else
+    constexpr bool expect_mlvc=false;
+#endif
+#ifdef SIGHT_SMOKE_EXPECT_SD_LATENT_OBS
+    constexpr bool expect_sd_latent=true;
+#else
+    constexpr bool expect_sd_latent=false;
+#endif
 #ifdef SIGHT_SMOKE_EXPECT_NEURAL_RENDERING
     constexpr bool expect_neural_rendering=true;
 #else
@@ -591,6 +607,14 @@ int main(int argc, char **argv)
             found_native_sd_live=true;
         else if(std::strcmp(name,"lll.sight.neural_rendering_filter")==0)
             found_neural_rendering=true;
+        else if(std::strcmp(name,"lll.sight.micro_presence_filter")==0)
+            found_micro_presence=true;
+        else if(std::strcmp(name,"lll.sight.mlvc_filter")==0)
+            found_mlvc=true;
+        else if(std::strcmp(name,"lll.sight.mlvc_encoder_filter")==0)
+            found_mlvc_encoder=true;
+        else if(std::strcmp(name,"lll.sight.sd_latent_encoder_filter")==0)
+            found_sd_latent=true;
         else
             verified_only = false;
     }
@@ -645,7 +669,10 @@ int main(int argc, char **argv)
             obs_shutdown();return 1;
         }
     }
-    if (found_edge_dream!=expect_edge_dream || found_migan!=expect_migan || count != 10+size_t(expect_edge_dream)+size_t(expect_migan)+size_t(expect_jeveration)+size_t(expect_preprocessors)+size_t(found_ocr)+size_t(found_flow)+size_t(expect_native_sd_live)+size_t(expect_neural_rendering) || found_preprocessors!=expect_preprocessors || found_neural_rendering!=expect_neural_rendering || found_native_sd_live!=expect_native_sd_live || !verified_only || found_jeveration_map!=expect_jeveration || !found_unified ||
+    if (found_micro_presence!=expect_micro_presence || found_mlvc!=expect_mlvc ||
+        found_mlvc_encoder!=expect_mlvc || found_sd_latent!=expect_sd_latent ||
+        found_edge_dream!=expect_edge_dream || found_migan!=expect_migan ||
+        count != 10+size_t(expect_micro_presence)+2*size_t(expect_mlvc)+size_t(expect_sd_latent)+size_t(expect_edge_dream)+size_t(expect_migan)+size_t(expect_jeveration)+size_t(expect_preprocessors)+size_t(found_ocr)+size_t(found_flow)+size_t(expect_native_sd_live)+size_t(expect_neural_rendering) || found_preprocessors!=expect_preprocessors || found_neural_rendering!=expect_neural_rendering || found_native_sd_live!=expect_native_sd_live || !verified_only || found_jeveration_map!=expect_jeveration || !found_unified ||
         !found_privacy || !found_sketch || !found_u2net || !found_depth || !found_gpu_detail || !found_ivme ||
         !found_receiver || !found_router) {
         std::cerr << "FAIL: expected exactly the verified Sight filter set\n";

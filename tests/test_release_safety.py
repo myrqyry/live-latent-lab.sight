@@ -14,6 +14,8 @@ PRIVACY = ROOT / "tests" / "verify-privacy-v2.sh"
 # Nested configure tests must use the same SDK API series as their caller.
 SDK_ARGS = [f"-DSIGHT_EXPECTED_LIBOBS_{key}={os.environ[f'SIGHT_TEST_OBS_{key}']}"
             for key in ("MAJOR", "MINOR") if f"SIGHT_TEST_OBS_{key}" in os.environ]
+if os.environ.get("SIGHT_TEST_NATIVE_SD_ROOT"):
+    SDK_ARGS.append("-DSIGHT_NATIVE_SD_ROOT=" + os.environ["SIGHT_TEST_NATIVE_SD_ROOT"])
 
 
 
