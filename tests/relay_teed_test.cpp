@@ -1,11 +1,11 @@
-#include "core/relay_teed_processor.hpp"
+#include "core/relay_edge_processor.hpp"
 #include "core/onnx_teed_processor.hpp"
 #include <cassert>
 #include <iostream>
 #include <vector>
 int main(int argc,char**argv){
     if(argc!=3)return 2;
-    lll::RelayTeedProcessor remote;
+    lll::RelayEdgeProcessor remote;
     assert(remote.load(argv[1],argv[2],[]{return false;}));
     lll::OnnxTeedProcessor local;assert(local.load(argv[2]));
     for(unsigned side:{128,256}){

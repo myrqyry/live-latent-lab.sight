@@ -70,7 +70,7 @@ struct Pairing{
 };
 inline Digest modelDigest(const std::filesystem::path& file){
     std::ifstream in(file,std::ios::binary|std::ios::ate);
-    if(!in||in.tellg()<=0||in.tellg()>8*1024*1024)throw std::runtime_error("Relay TEED model must be a local ONNX file up to 8 MiB");
+    if(!in||in.tellg()<=0||in.tellg()>8*1024*1024)throw std::runtime_error("Relay edge model must be a local ONNX file up to 8 MiB");
     in.seekg(0);
     std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
     if(!ctx||EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)!=1)throw std::runtime_error("Model digest unavailable");
@@ -134,7 +134,7 @@ class Client{
         if(!body.empty())transfer(bio.get(),const_cast<uint8_t*>(body.data()),body.size(),true,deadline);
         std::array<uint8_t,20> reply{};transfer(bio.get(),reply.data(),reply.size(),false,deadline);
         uint32_t status=read32(reply.data()+4),size=read32(reply.data()+16);
-        const uint32_t limit=op==2&&status==0?16+maxSide*maxSide:4096;
+        const uint32_t limit=(op==2||op==3)&&status==0?16+maxSide*maxSide:4096;
         if(read32(reply.data())!=magic||read64(reply.data()+8)!=seq||size>limit)throw std::runtime_error("Invalid relay response envelope");
         Bytes output(size);if(size)transfer(bio.get(),output.data(),output.size(),false,deadline);
         if(status)throw std::runtime_error("Relay rejected request (status "+std::to_string(status)+")");
@@ -145,12 +145,14 @@ public:
         if(timeout_.count()<50||timeout_.count()>15000)throw std::runtime_error("Invalid relay timeout");
     }
     std::string discover()const{auto b=request(1,{});return std::string(b.begin(),b.end());}
-    uint64_t teed(const uint8_t*rgb,size_t count,uint32_t w,uint32_t h,uint32_t steps,const Digest& model,Bytes&gray)const{
-        if(!rgb||w<8||h<8||w>maxSide||h>maxSide||w%8||h%8||steps>10||count!=size_t(w)*h*3)throw std::runtime_error("Invalid mobile TEED frame");
+    uint64_t edge(uint32_t op,const uint8_t*rgb,size_t count,uint32_t w,uint32_t h,uint32_t steps,const Digest& model,Bytes&gray)const{
+        if(!rgb||w<8||h<8||w>maxSide||h>maxSide||w%8||h%8||(op!=2&&op!=3)||steps>(op==2?10:1)||count!=size_t(w)*h*3)throw std::runtime_error("Invalid mobile edge frame");
         Bytes body;body.reserve(44+count);append32(body,w);append32(body,h);append32(body,steps);body.insert(body.end(),model.begin(),model.end());body.insert(body.end(),rgb,rgb+count);
-        auto reply=request(2,body);
-        if(reply.size()!=16+size_t(w)*h||read32(reply.data())!=w||read32(reply.data()+4)!=h)throw std::runtime_error("Invalid mobile TEED result");
+        auto reply=request(op,body);
+        if(reply.size()!=16+size_t(w)*h||read32(reply.data())!=w||read32(reply.data()+4)!=h)throw std::runtime_error("Invalid mobile edge result");
         uint64_t us=read64(reply.data()+8);Bytes candidate(reply.begin()+16,reply.end());gray.swap(candidate);return us;
     }
+    uint64_t teed(const uint8_t*rgb,size_t count,uint32_t w,uint32_t h,uint32_t steps,const Digest& model,Bytes&gray)const{return edge(2,rgb,count,w,h,steps,model,gray);}
+    uint64_t pidinet(const uint8_t*rgb,size_t count,uint32_t w,uint32_t h,bool safe,const Digest& model,Bytes&gray)const{return edge(3,rgb,count,w,h,safe?1:0,model,gray);}
 };
 } // namespace synapse_relay

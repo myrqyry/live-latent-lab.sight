@@ -311,8 +311,15 @@ target_include_directories(sight_relay_teed_test PRIVATE "${CMAKE_CURRENT_SOURCE
 target_link_libraries(sight_relay_teed_test PRIVATE "${SIGHT_ORT_LIBRARY}" OpenSSL::SSL OpenSSL::Crypto)
 set_target_properties(sight_relay_teed_test PROPERTIES BUILD_RPATH "${SIGHT_ORT_LIB_DIR}")
 target_compile_options(sight_relay_teed_test PRIVATE -UNDEBUG)
+add_executable(sight_relay_pidinet_test tests/relay_pidinet_test.cpp src/core/onnx_pidinet_processor.cpp src/core/onnx_teed_processor.cpp)
+target_include_directories(sight_relay_pidinet_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SIGHT_ORT_INCLUDE}")
+target_link_libraries(sight_relay_pidinet_test PRIVATE "${SIGHT_ORT_LIBRARY}" OpenSSL::SSL OpenSSL::Crypto)
+set_target_properties(sight_relay_pidinet_test PROPERTIES BUILD_RPATH "${SIGHT_ORT_LIB_DIR}")
+target_compile_options(sight_relay_pidinet_test PRIVATE -UNDEBUG)
+
 if(WIN32)
     target_link_libraries(sight_relay_teed_test PRIVATE ws2_32)
+    target_link_libraries(sight_relay_pidinet_test PRIVATE ws2_32)
 endif()
 
 set(SIGHT_TEED_MODEL "" CACHE FILEPATH

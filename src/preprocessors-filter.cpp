@@ -17,7 +17,7 @@
 #include "core/depth_backend.hpp"
 #include <graphics/vec4.h>
 #include "core/onnx_teed_processor.hpp"
-#include "core/relay_teed_processor.hpp"
+#include "core/relay_edge_processor.hpp"
 #include "core/onnx_pidinet_processor.hpp"
 #include "core/onnx_hed_processor.hpp"
 #include "core/face_control_map.hpp"
@@ -271,10 +271,11 @@ bool teed_from_rgba(Processor &processor,
 
 // PiDiNet's actual local model expects BGR float32 normalized by 255,
 // not TEED's raw RGB. Preserve source alpha and return full-size edges.
-bool pidinet_from_rgba(lll::OnnxPidiNetProcessor &processor,
+template<class Processor>
+bool pidinet_from_rgba(Processor &processor,
                        const std::vector<uint8_t> &input, uint32_t w, uint32_t h,
                        int resolution, bool safe, bool scribble,
-                       std::vector<uint8_t> &output, Workspace& work)
+                       std::vector<uint8_t> &output, Workspace& work, bool phone=false)
 {
     if (!processor.ready() || w < 8 || h < 8 ||
         input.size() != size_t(w) * h * 4)
@@ -282,7 +283,7 @@ bool pidinet_from_rgba(lll::OnnxPidiNetProcessor &processor,
     const float scale = float(resolution) / float(std::max(w, h));
     const auto dim = [&](uint32_t v) {
         return std::clamp(
-            int(std::round(float(v) * scale / 8.f)) * 8, 8, 1024);
+            int(std::round(float(v) * scale / 8.f)) * 8, 8, phone?512:1024);
     };
     const int in_w = dim(w), in_h = dim(h);
     cv::Mat source(int(h), int(w), CV_8UC4,
@@ -290,7 +291,7 @@ bool pidinet_from_rgba(lll::OnnxPidiNetProcessor &processor,
     auto& resized=work.resized;auto& bgr=work.channels;
     cv::resize(source, resized, cv::Size(in_w, in_h), 0, 0,
                scale < 1.f ? cv::INTER_AREA : cv::INTER_CUBIC);
-    cv::cvtColor(resized, bgr, cv::COLOR_RGBA2BGR);
+    cv::cvtColor(resized, bgr, phone?cv::COLOR_RGBA2RGB:cv::COLOR_RGBA2BGR);
     auto& gray=work.gray;
     if (!processor.estimate(bgr.data, uint32_t(in_w), uint32_t(in_h),
                             safe, gray) || gray.size() != size_t(in_w) * in_h)
@@ -378,7 +379,7 @@ void worker_main(Filter *filter)
     std::string loaded_path;
     uint64_t last_attempt_generation = 0;
     lll::OnnxTeedProcessor teed_processor;
-    lll::RelayTeedProcessor relay_teed;
+    lll::RelayEdgeProcessor relay_teed;
     uint64_t relay_teed_generation=0;
     std::string relay_error;
     std::string teed_loaded_path;
@@ -521,7 +522,8 @@ void worker_main(Filter *filter)
         }
         const auto old_capacity=result.capacity();
         bool valid = false;
-        if((mode!="teed"||!teed_relay)&&relay_teed_generation){relay_teed.reset();relay_teed_generation=0;}
+        const bool relay_edge=teed_relay&&(mode=="teed"||mode=="pidinet"||mode=="scribble_pidinet");
+        if(!relay_edge&&relay_teed_generation){relay_teed.reset();relay_teed_generation=0;}
         if(mode!="mediapipe_face"&&face_tracker.ready()){face_tracker.unload();face_generation=0;}
         uint64_t reused=0,stereo_pixels=0;
         bool camera_accepted=false;
@@ -684,24 +686,26 @@ void worker_main(Filter *filter)
                          depth_processor.last_error().c_str());
                 }
             }
-        } else if (mode == "teed" && teed_relay) {
-            // Explicit backend: never load or run the local TEED model for a
+        } else if (relay_edge) {
+            // Explicit backend: never load or run a local edge model for a
             // phone request. All socket I/O is on this existing worker lane.
             if(teed_processor.ready()){teed_processor.load("");teed_loaded_path.clear();teed_last_attempt_generation=0;}
+            if(pidinet_processor.ready()){pidinet_processor.load("");pidinet_loaded_path.clear();pidinet_last_attempt_generation=0;}
             if(relay_teed_generation!=request_generation){
                 relay_teed_generation=request_generation;relay_error.clear();
-                bool configured=relay_teed.load(teed_relay_pairing,teed_model_path,
-                    [filter,request_generation]{return filter->stopping.load()||filter->generation!=request_generation;});
+                bool configured=relay_teed.load(teed_relay_pairing,mode=="teed"?teed_model_path:pidinet_model_path,
+                    [filter,request_generation]{return filter->stopping.load()||filter->generation!=request_generation;},mode=="teed"?2:3);
                 if(filter->generation==request_generation)filter->teed_relay_status.store(configured?1:2);
             }
             if(relay_teed.ready()){
-                valid=teed_from_rgba(relay_teed,input,width,height,
-                    std::min(teed_resolution,int(synapse_relay::maxSide)),teed_safe_steps,result,work);
+                valid=mode=="teed"?teed_from_rgba(relay_teed,input,width,height,
+                    std::min(teed_resolution,int(synapse_relay::maxSide)),teed_safe_steps,result,work):
+                    pidinet_from_rgba(relay_teed,input,width,height,std::min(pidinet_resolution,int(synapse_relay::maxSide)),pidinet_safe,mode=="scribble_pidinet",result,work,true);
                 if(filter->generation==request_generation)filter->teed_relay_status.store(valid?3:4);
             }
             if(!valid&&relay_error!=relay_teed.last_error()){
                 relay_error=relay_teed.last_error();
-                blog(LOG_WARNING,"[Sight/Preprocessors] Synapse Relay TEED: %s",relay_error.c_str());
+                blog(LOG_WARNING,"[Sight/Preprocessors] Synapse Relay edge: %s",relay_error.c_str());
             }
         } else if (mode == "teed") {
             if (!teed_model_path.empty() &&
@@ -824,21 +828,21 @@ void worker_main(Filter *filter)
                 filter->output_generation = request_generation;
                 filter->output_revision=request_revision;
                 filter->output_captured=request_when;
-                filter->output_when = (mode=="temporal_denoise"||mode=="stereo_depth"||(mode=="teed"&&teed_relay))?request_when:std::chrono::steady_clock::now();
+                filter->output_when = (mode=="temporal_denoise"||mode=="stereo_depth"||relay_edge)?request_when:std::chrono::steady_clock::now();
                 filter->upload_due = true;
                 ++filter->completed;
                 if (mode == "depth_anything_v2")
                     ++filter->depth_completed;
                 if (mode == "teed") {
                     ++filter->teed_completed;
-                    if(teed_relay)++filter->teed_relay_completed;
                 }
+                if(relay_edge)++filter->teed_relay_completed;
                 if (mode == "pidinet" || mode == "scribble_pidinet")
                     ++filter->pidinet_completed;
                 if (mode == "hed" || mode == "scribble_hed")
                     ++filter->hed_completed;
             } else {
-                if(mode=="rtmw_pose"||mode=="normal_moge2"||(mode=="teed"&&teed_relay)||
+                if(mode=="rtmw_pose"||mode=="normal_moge2"||relay_edge||
                    (mode=="depth_anything_v2"&&depth_processor.uses_da3())){
                     std::lock_guard out_lock(filter->output_mutex);
                     filter->output_pixels.clear();filter->upload_due=false;
@@ -1238,11 +1242,13 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
         obs_property_set_visible(p, mode == "color_palette");
     if (auto *p = obs_properties_get(properties, "depth_model_path"))
         obs_property_set_visible(p, mode == "depth_anything_v2");
-    for (const char *key : {"teed_model_path", "teed_resolution", "teed_safe_steps","teed_execution"})
+    for (const char *key : {"teed_model_path", "teed_resolution", "teed_safe_steps"})
         if (auto *p = obs_properties_get(properties, key))
             obs_property_set_visible(p, mode == "teed");
+    const bool edge_model=mode=="teed"||mode=="pidinet"||mode=="scribble_pidinet";
+    visible("teed_execution",edge_model);
     for(const char*key:{"teed_relay_pairing","teed_relay_status","teed_relay_refresh"})
-        if(auto* prop=obs_properties_get(properties,key))obs_property_set_visible(prop,mode=="teed"&&relay);
+        if(auto* prop=obs_properties_get(properties,key))obs_property_set_visible(prop,edge_model&&relay);
     for (const char *key : {"pidinet_model_path", "pidinet_resolution", "pidinet_safe"})
         if (auto *p = obs_properties_get(properties, key))
             obs_property_set_visible(p, mode == "pidinet" ||
@@ -1338,7 +1344,7 @@ obs_properties_t *properties(void *data)
     obs_properties_add_path(p, "depth_model_path", "Depth Anything V2 ONNX",
                             OBS_PATH_FILE, "ONNX models (*.onnx)", sight_preferences::directory().c_str());
 #endif
-    auto* execution=obs_properties_add_list(p,"teed_execution","TEED inference",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+    auto* execution=obs_properties_add_list(p,"teed_execution","Edge inference backend",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(execution,"Local (CPU/GPU)","local");
     obs_property_list_add_string(execution,"Synapse Relay (paired phone)","relay");
     obs_property_set_modified_callback(execution,modified_mode);
