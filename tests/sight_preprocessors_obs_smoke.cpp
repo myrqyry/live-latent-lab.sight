@@ -261,6 +261,25 @@ size_t changed(const std::vector<uint8_t> &a, const std::vector<uint8_t> &b)
             ++diff;
     return diff;
 }
+// OBS defers video-source updates until its next video tick. Wait for the
+// source's update signal before sampling counters for the new generation.
+bool apply_video_update(obs_source_t *filter, obs_data_t *settings)
+{
+    std::atomic<bool> applied{false};
+    auto *handler = obs_source_get_signal_handler(filter);
+    auto callback = [](void *data, calldata_t *) {
+        static_cast<std::atomic<bool> *>(data)->store(true);
+    };
+    signal_handler_connect(handler, "update", callback, &applied);
+    obs_source_update(filter, settings);
+    for (int i = 0; i < 100 && !applied.load(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    signal_handler_disconnect(handler, "update", callback, &applied);
+    if (!applied.load())
+        std::cerr << "FAIL: deferred OBS settings update was not applied\n";
+    return applied.load();
+}
+
 int64_t stat(obs_source_t *filter, const char *key)
 {
     calldata_t args;
@@ -1896,8 +1915,9 @@ int main(int argc, char **argv)
         obs_data_set_string(bad, "mode_id", "teed");
         obs_data_set_string(bad, "teed_model_path",
                             "/nonexistent/sight-teed-should-not-exist.onnx");
-        obs_source_update(filter, bad);
+        const bool applied = apply_video_update(filter, bad);
         obs_data_release(bad);
+        if (!applied) return 1;
         const auto before_failed = stat(filter, "failed");
         const auto before_teed = stat(filter, "teed_completed");
         bool rejected = false, passed_through = false;
@@ -2009,8 +2029,9 @@ int main(int argc, char **argv)
         obs_data_set_string(setting, "mode_id", "pidinet");
         obs_data_set_string(setting, "pidinet_model_path",
                             "/nonexistent/sight-pidinet-should-not-exist.onnx");
-        obs_source_update(filter, setting);
+        const bool applied = apply_video_update(filter, setting);
         obs_data_release(setting);
+        if (!applied) return 1;
         const auto before_failed = stat(filter, "failed");
         const auto before_pidi = stat(filter, "pidinet_completed");
         bool rejected = false, passed_through = false;
@@ -2024,7 +2045,9 @@ int main(int argc, char **argv)
         if (!rejected || !passed_through ||
             stat(filter, "pidinet_completed") != before_pidi) {
             std::cerr << "FAIL: invalid PiDiNet ONNX path did not fail "
-                         "with passthrough and no inference completion\n";
+                         "with passthrough and no inference completion"
+                      << " rejected=" << rejected << " passthrough=" << passed_through
+                      << " before=" << before_pidi << " after=" << stat(filter, "pidinet_completed") << "\n";
             return 1;
         }
     }
@@ -2084,14 +2107,15 @@ int main(int argc, char **argv)
     }
 
     if (std::getenv("SIGHT_PREPROCESSORS_HED_BAD_MODEL_CASE")) {
-        const auto previous = stat(filter, "hed_completed");
-        const auto failures = stat(filter, "failed");
         auto *data = obs_data_create();
         obs_data_set_string(data, "mode_id", "hed");
         obs_data_set_string(data, "hed_model_path",
                             "/nonexistent/sight-hed-should-not-exist.onnx");
-        obs_source_update(filter, data);
+        const bool applied = apply_video_update(filter, data);
         obs_data_release(data);
+        if (!applied) return 1;
+        const auto previous = stat(filter, "hed_completed");
+        const auto failures = stat(filter, "failed");
         bool pass_through = false, rejected = false;
         for (int attempt = 0; attempt < 110; ++attempt) {
             if (!render(source, output)) break;
@@ -2112,8 +2136,9 @@ int main(int argc, char **argv)
         obs_data_set_string(bad, "mode_id", "depth_anything_v2");
         obs_data_set_string(bad, "depth_model_path",
                             "/nonexistent/sight-depth-should-not-exist.onnx");
-        obs_source_update(filter, bad);
+        const bool applied = apply_video_update(filter, bad);
         obs_data_release(bad);
+        if (!applied) return 1;
         const auto before_failed = stat(filter, "failed");
         const auto before_depth = stat(filter, "depth_completed");
         bool rejected = false, passed_through = false;
