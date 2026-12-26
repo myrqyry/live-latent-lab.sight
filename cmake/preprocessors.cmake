@@ -19,7 +19,11 @@ target_sources(live-latent-lab-sight PRIVATE
     src/core/pidinet_scribble.cpp
     src/core/onnx_hed_processor.cpp)
 target_include_directories(live-latent-lab-sight SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(live-latent-lab-sight PRIVATE ${OpenCV_LIBS})
+find_package(OpenSSL REQUIRED COMPONENTS Crypto SSL)
+target_link_libraries(live-latent-lab-sight PRIVATE ${OpenCV_LIBS} OpenSSL::SSL OpenSSL::Crypto)
+if(WIN32)
+    target_link_libraries(live-latent-lab-sight PRIVATE ws2_32)
+endif()
 if(SIGHT_ENABLE_MOGE AND TARGET sight_litert_runtime)
     # Verify the exact optional MoGe export before opening it with LiteRT.
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -300,6 +304,15 @@ if(SIGHT_ENABLE_RUST_PREPROCESSOR_CORE)
         sight_rust_frame_core dl pthread m)
     target_compile_definitions(sight_teed_model_test PRIVATE
         SIGHT_HAVE_RUST_FRAME_CORE=1)
+endif()
+
+add_executable(sight_relay_teed_test tests/relay_teed_test.cpp src/core/onnx_teed_processor.cpp)
+target_include_directories(sight_relay_teed_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SIGHT_ORT_INCLUDE}")
+target_link_libraries(sight_relay_teed_test PRIVATE "${SIGHT_ORT_LIBRARY}" OpenSSL::SSL OpenSSL::Crypto)
+set_target_properties(sight_relay_teed_test PROPERTIES BUILD_RPATH "${SIGHT_ORT_LIB_DIR}")
+target_compile_options(sight_relay_teed_test PRIVATE -UNDEBUG)
+if(WIN32)
+    target_link_libraries(sight_relay_teed_test PRIVATE ws2_32)
 endif()
 
 set(SIGHT_TEED_MODEL "" CACHE FILEPATH

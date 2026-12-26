@@ -107,7 +107,8 @@ the global OBS procedure handler. They are read-only diagnostics; all except the
 | --- | --- | --- |
 | sight_preprocessor_stats_v1 | captures, completed, skipped, failed, depth_completed, exact_reuses | Captured/processed/skipped/failed frames, successful Depth Anything V2 processing, certified unchanged-output reuses |
 | sight_preprocessor_buffer_stats_v1 | growths, uploads | Cumulative capacity growth of instrumented capture/output pixel vectors and completed texture uploads; not a global allocation counter |
-| sight_preprocessor_teed_stats_v1 | teed_completed | Successful local TEED processing |
+| sight_preprocessor_teed_stats_v1 | teed_completed | Successful TEED processing, local or selected phone backend |
+| sight_preprocessor_relay_stats_v1 | relay_completed, status | Successful remote TEED frames; 0 unchecked, 1 configured, 2 invalid pairing/model, 3 succeeded, 4 unavailable |
 | sight_preprocessor_pidinet_stats_v1 | pidinet_completed | Successful local PiDiNet processing (including Scribble) |
 | sight_preprocessor_hed_stats_v1 | hed_completed | Successful local five-scale HED model processing (including Scribble HED) |
 | sight_preprocessor_temporal_stats_v1 | reused_pixels | Pixel count accepted for history blending in the latest completed temporal result; retained for identical captures, reset on settings change; not a cumulative counter |

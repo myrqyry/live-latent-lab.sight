@@ -17,6 +17,7 @@
 #include "core/depth_backend.hpp"
 #include <graphics/vec4.h>
 #include "core/onnx_teed_processor.hpp"
+#include "core/relay_teed_processor.hpp"
 #include "core/onnx_pidinet_processor.hpp"
 #include "core/onnx_hed_processor.hpp"
 #include "core/face_control_map.hpp"
@@ -104,7 +105,10 @@ struct Filter {
     std::string mode_id = "off";
     std::string camera_profile_path,stereo_profile_path;
     std::string depth_model_path;
-    std::string teed_model_path;
+    std::string teed_model_path,teed_relay_pairing;
+    bool teed_relay=false;
+    std::atomic<int> teed_relay_status{0};
+    std::atomic<uint64_t> teed_relay_completed{0};
     std::string pidinet_model_path;
     std::string hed_model_path;
     std::string face_model_path,face_runtime_path;
@@ -227,7 +231,8 @@ bool depth_from_rgba(lll::DepthBackend &processor,
 // The actual TEED ONNX detector uses raw RGB8 values (0..255), four
 // float32 edge maps, sigmoid and safe-step quantization. Both model execution
 // and resizing happen on the worker; the OBS render thread only sees pixels.
-bool teed_from_rgba(lll::OnnxTeedProcessor &processor,
+template<class Processor>
+bool teed_from_rgba(Processor &processor,
                     const std::vector<uint8_t> &input, uint32_t w, uint32_t h,
                     int resolution, int safe_steps, std::vector<uint8_t> &output, Workspace& work)
 {
@@ -373,6 +378,9 @@ void worker_main(Filter *filter)
     std::string loaded_path;
     uint64_t last_attempt_generation = 0;
     lll::OnnxTeedProcessor teed_processor;
+    lll::RelayTeedProcessor relay_teed;
+    uint64_t relay_teed_generation=0;
+    std::string relay_error;
     std::string teed_loaded_path;
     uint64_t teed_last_attempt_generation = 0;
     lll::OnnxPidiNetProcessor pidinet_processor;
@@ -413,7 +421,8 @@ void worker_main(Filter *filter)
     for (;;) {
         std::string mode;
         preprocessors::Settings settings;
-        std::string depth_model_path, teed_model_path, pidinet_model_path;
+        std::string depth_model_path, teed_model_path, pidinet_model_path,teed_relay_pairing;
+        bool teed_relay=false;
         std::string hed_model_path,camera_profile_path,stereo_profile_path,face_model_path,face_runtime_path;
 #ifdef SIGHT_HAVE_RTMW
         std::string pose_model_path,pose_detector_path;
@@ -483,6 +492,7 @@ void worker_main(Filter *filter)
             settings = filter->settings;
             depth_model_path = filter->depth_model_path;
             teed_model_path = filter->teed_model_path;
+            teed_relay=filter->teed_relay;teed_relay_pairing=filter->teed_relay_pairing;
             teed_resolution = filter->teed_resolution;
             teed_safe_steps = filter->teed_safe_steps;
             pidinet_model_path = filter->pidinet_model_path;
@@ -511,6 +521,7 @@ void worker_main(Filter *filter)
         }
         const auto old_capacity=result.capacity();
         bool valid = false;
+        if((mode!="teed"||!teed_relay)&&relay_teed_generation){relay_teed.reset();relay_teed_generation=0;}
         if(mode!="mediapipe_face"&&face_tracker.ready()){face_tracker.unload();face_generation=0;}
         uint64_t reused=0,stereo_pixels=0;
         bool camera_accepted=false;
@@ -673,6 +684,25 @@ void worker_main(Filter *filter)
                          depth_processor.last_error().c_str());
                 }
             }
+        } else if (mode == "teed" && teed_relay) {
+            // Explicit backend: never load or run the local TEED model for a
+            // phone request. All socket I/O is on this existing worker lane.
+            if(teed_processor.ready()){teed_processor.load("");teed_loaded_path.clear();teed_last_attempt_generation=0;}
+            if(relay_teed_generation!=request_generation){
+                relay_teed_generation=request_generation;relay_error.clear();
+                bool configured=relay_teed.load(teed_relay_pairing,teed_model_path,
+                    [filter,request_generation]{return filter->stopping.load()||filter->generation!=request_generation;});
+                if(filter->generation==request_generation)filter->teed_relay_status.store(configured?1:2);
+            }
+            if(relay_teed.ready()){
+                valid=teed_from_rgba(relay_teed,input,width,height,
+                    std::min(teed_resolution,int(synapse_relay::maxSide)),teed_safe_steps,result,work);
+                if(filter->generation==request_generation)filter->teed_relay_status.store(valid?3:4);
+            }
+            if(!valid&&relay_error!=relay_teed.last_error()){
+                relay_error=relay_teed.last_error();
+                blog(LOG_WARNING,"[Sight/Preprocessors] Synapse Relay TEED: %s",relay_error.c_str());
+            }
         } else if (mode == "teed") {
             if (!teed_model_path.empty() &&
                 teed_loaded_path != teed_model_path &&
@@ -794,19 +824,21 @@ void worker_main(Filter *filter)
                 filter->output_generation = request_generation;
                 filter->output_revision=request_revision;
                 filter->output_captured=request_when;
-                filter->output_when = (mode=="temporal_denoise"||mode=="stereo_depth")?request_when:std::chrono::steady_clock::now();
+                filter->output_when = (mode=="temporal_denoise"||mode=="stereo_depth"||(mode=="teed"&&teed_relay))?request_when:std::chrono::steady_clock::now();
                 filter->upload_due = true;
                 ++filter->completed;
                 if (mode == "depth_anything_v2")
                     ++filter->depth_completed;
-                if (mode == "teed")
+                if (mode == "teed") {
                     ++filter->teed_completed;
+                    if(teed_relay)++filter->teed_relay_completed;
+                }
                 if (mode == "pidinet" || mode == "scribble_pidinet")
                     ++filter->pidinet_completed;
                 if (mode == "hed" || mode == "scribble_hed")
                     ++filter->hed_completed;
             } else {
-                if(mode=="rtmw_pose"||mode=="normal_moge2"||
+                if(mode=="rtmw_pose"||mode=="normal_moge2"||(mode=="teed"&&teed_relay)||
                    (mode=="depth_anything_v2"&&depth_processor.uses_da3())){
                     std::lock_guard out_lock(filter->output_mutex);
                     filter->output_pixels.clear();filter->upload_due=false;
@@ -880,6 +912,12 @@ void teed_stats_proc(void *data, calldata_t *args)
     auto *f = static_cast<Filter *>(data);
     calldata_set_int(args, "teed_completed",
                      static_cast<int64_t>(f->teed_completed.load()));
+}
+
+void relay_stats_proc(void *data,calldata_t *args){
+    auto*f=static_cast<Filter*>(data);
+    calldata_set_int(args,"relay_completed",f->teed_relay_completed.load());
+    calldata_set_int(args,"status",f->teed_relay_status.load());
 }
 
 void pidinet_stats_proc(void *data, calldata_t *args)
@@ -979,6 +1017,9 @@ void update(void *data, obs_data_t *settings)
         f->stereo_profile_path=obs_data_get_string(settings,"stereo_profile_path");
         f->depth_model_path = obs_data_get_string(settings, "depth_model_path");
         f->teed_model_path = obs_data_get_string(settings, "teed_model_path");
+        f->teed_relay=std::string(obs_data_get_string(settings,"teed_execution"))=="relay";
+        f->teed_relay_pairing=obs_data_get_string(settings,"teed_relay_pairing");
+        f->teed_relay_status.store(0);
         f->teed_resolution = std::clamp(
             int(obs_data_get_int(settings, "teed_resolution")), 128, 768);
         f->teed_safe_steps = std::clamp(
@@ -1030,6 +1071,9 @@ void *create(obs_data_t *settings, obs_source_t *source)
     proc_handler_add(obs_source_get_proc_handler(source),
         "void sight_preprocessor_teed_stats_v1(out int teed_completed)",
         teed_stats_proc, f.get());
+    proc_handler_add(obs_source_get_proc_handler(source),
+        "void sight_preprocessor_relay_stats_v1(out int relay_completed, out int status)",
+        relay_stats_proc, f.get());
     proc_handler_add(obs_source_get_proc_handler(source),
         "void sight_preprocessor_pidinet_stats_v1(out int pidinet_completed)",
         pidinet_stats_proc, f.get());
@@ -1111,6 +1155,8 @@ void defaults(obs_data_t *settings)
 
     obs_data_set_default_string(settings, "depth_model_path", "");
     obs_data_set_default_string(settings, "teed_model_path", "");
+    obs_data_set_default_string(settings,"teed_execution","local");
+    obs_data_set_default_string(settings,"teed_relay_pairing","");
     obs_data_set_default_int(settings, "teed_resolution", 256);
     obs_data_set_default_int(settings, "teed_safe_steps", 2);
     obs_data_set_default_string(settings, "pidinet_model_path", "");
@@ -1148,7 +1194,7 @@ void defaults(obs_data_t *settings)
         "Other model-backed preprocessors remain unimplemented.");
 }
 
-void set_control_visibility(obs_properties_t *properties, const std::string &mode,[[maybe_unused]] bool relight)
+void set_control_visibility(obs_properties_t *properties, const std::string &mode,[[maybe_unused]] bool relight,bool relay)
 {
     const bool edge = mode == "canny" || mode == "pyracanny" ||
                       mode == "scribble_canny" || mode == "scribble_xdog" ||
@@ -1192,9 +1238,11 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
         obs_property_set_visible(p, mode == "color_palette");
     if (auto *p = obs_properties_get(properties, "depth_model_path"))
         obs_property_set_visible(p, mode == "depth_anything_v2");
-    for (const char *key : {"teed_model_path", "teed_resolution", "teed_safe_steps"})
+    for (const char *key : {"teed_model_path", "teed_resolution", "teed_safe_steps","teed_execution"})
         if (auto *p = obs_properties_get(properties, key))
             obs_property_set_visible(p, mode == "teed");
+    for(const char*key:{"teed_relay_pairing","teed_relay_status","teed_relay_refresh"})
+        if(auto* prop=obs_properties_get(properties,key))obs_property_set_visible(prop,mode=="teed"&&relay);
     for (const char *key : {"pidinet_model_path", "pidinet_resolution", "pidinet_safe"})
         if (auto *p = obs_properties_get(properties, key))
             obs_property_set_visible(p, mode == "pidinet" ||
@@ -1207,7 +1255,7 @@ void set_control_visibility(obs_properties_t *properties, const std::string &mod
 bool modified_mode(obs_properties_t *properties, obs_property_t *,
                    obs_data_t *settings)
 {
-    set_control_visibility(properties,obs_data_get_string(settings,kMode),obs_data_get_bool(settings,"moge_relight"));
+    set_control_visibility(properties,obs_data_get_string(settings,kMode),obs_data_get_bool(settings,"moge_relight"),std::string(obs_data_get_string(settings,"teed_execution"))=="relay");
     return true; // OBS refreshes widgets after this callback safely unwinds.
 }
 
@@ -1290,6 +1338,21 @@ obs_properties_t *properties(void *data)
     obs_properties_add_path(p, "depth_model_path", "Depth Anything V2 ONNX",
                             OBS_PATH_FILE, "ONNX models (*.onnx)", sight_preferences::directory().c_str());
 #endif
+    auto* execution=obs_properties_add_list(p,"teed_execution","TEED inference",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(execution,"Local (CPU/GPU)","local");
+    obs_property_list_add_string(execution,"Synapse Relay (paired phone)","relay");
+    obs_property_set_modified_callback(execution,modified_mode);
+    auto* pairing=obs_properties_add_path(p,"teed_relay_pairing","Synapse desktop pairing file",OBS_PATH_FILE,"Synapse pairing (*.pairing)",nullptr);
+    obs_property_set_long_description(pairing,"Select the private obs.pairing file from the Synapse Relay desktop gateway. Phone mode never falls back to the local model.");
+    auto* relay_label=obs_properties_add_text(p,"teed_relay_status","Phone: not checked",OBS_TEXT_INFO);
+    obs_property_text_set_info_word_wrap(relay_label,true);
+    if(data)obs_properties_add_button2(p,"teed_relay_refresh","Refresh phone status",
+        [](obs_properties_t* props,obs_property_t*,void* opaque){
+            auto* f=static_cast<Filter*>(opaque);auto* label=obs_properties_get(props,"teed_relay_status");
+            if(!f||!label)return false;
+            const char* status[]={"Phone: not checked","Phone: pairing configured; waiting for a frame","Phone: invalid pairing or model file","Phone: inference succeeded","Phone: unavailable, busy, or model changed. Original video passes through."};
+            int state=std::clamp(f->teed_relay_status.load(),0,4);obs_property_set_description(label,status[state]);return true;
+        },nullptr);
     obs_properties_add_path(p, "teed_model_path", "TEED ONNX model",
                             OBS_PATH_FILE, "ONNX models (*.onnx)", sight_preferences::directory().c_str());
     obs_properties_add_int_slider(p, "teed_resolution",
@@ -1343,16 +1406,16 @@ obs_properties_t *properties(void *data)
 #endif
     obs_properties_add_text(p, "backend_status", "Available backends", OBS_TEXT_INFO);
     std::string selected = "standard_lineart";
-    bool relight_selected=false;
+    bool relight_selected=false,relay_selected=false;
     if (auto *f = static_cast<Filter *>(data)) {
         std::lock_guard lock(f->input_mutex);
-        selected = f->mode_id;
+        selected = f->mode_id;relay_selected=f->teed_relay;
 #ifdef SIGHT_HAVE_MOGE
         relight_selected=f->relight.enabled;
         obs_property_set_description(status,sight_backend::plain(f->moge_status).c_str());
 #endif
     }
-    set_control_visibility(p,selected,relight_selected);
+    set_control_visibility(p,selected,relight_selected,relay_selected);
     return p;
 }
 

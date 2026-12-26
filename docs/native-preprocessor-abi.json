@@ -205,6 +205,13 @@
         "stereo_valid_pixels",
         "accepted"
       ]
+    },
+    "sight_preprocessor_relay_stats_v1": {
+      "callback": "relay_stats_proc",
+      "outputs": [
+        "relay_completed",
+        "status"
+      ]
     }
   }
 }
