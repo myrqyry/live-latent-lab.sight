@@ -322,6 +322,23 @@ if(WIN32)
     target_link_libraries(sight_relay_pidinet_test PRIVATE ws2_32)
 endif()
 
+# Model-free real TLS regression for the worker adapter. Keep separate from
+# physical Android/ONNX parity tests; requires only Python and OpenSSL CLI.
+find_program(SIGHT_RELAY_TEST_PYTHON NAMES python3)
+find_program(SIGHT_RELAY_TEST_OPENSSL NAMES openssl)
+if(SIGHT_RELAY_TEST_PYTHON AND SIGHT_RELAY_TEST_OPENSSL)
+    add_executable(sight_relay_discovery_test tests/relay_discovery_test.cpp)
+    target_include_directories(sight_relay_discovery_test PRIVATE src)
+    target_link_libraries(sight_relay_discovery_test PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    if(WIN32)
+        target_link_libraries(sight_relay_discovery_test PRIVATE ws2_32)
+    endif()
+    add_test(NAME sight_relay_discovery_tls
+        COMMAND "${SIGHT_RELAY_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_relay_discovery.py"
+            "$<TARGET_FILE:sight_relay_discovery_test>" "${SIGHT_RELAY_TEST_OPENSSL}")
+    set_tests_properties(sight_relay_discovery_tls PROPERTIES TIMEOUT 45)
+endif()
+
 set(SIGHT_TEED_MODEL "" CACHE FILEPATH
     "Optional locally exported TEED ONNX checkpoint for native model/OBS tests")
 if(SIGHT_TEED_MODEL)
